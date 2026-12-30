@@ -197,6 +197,7 @@ from sage.services.selective_embedding import (
     StaleAttemptError,
     embed_selected,
     embedding_coverage,
+    paragraphs_were_split,
     passage_division_mark,
     reindex_passages,
     restore_selected_vectors,
@@ -3153,6 +3154,7 @@ class IngestionService:
             doc = Document(
                 **{**base, **field_updates, "media_properties": projection.media_properties}
             )
+            self._split_for_type(projection, doc.doc_type)
             identity = self._coverage_identity(doc, merged_config)
             # New admission stores its first fence in the same INSERT as the
             # checkpoint/status. Keep this own token across all later awaits.
@@ -3486,7 +3488,8 @@ class IngestionService:
                 adapter_tier3=adapter_tier3,
                 source_modified_at=source_modified_at,
             )
-            await compose(checked)
+            retyped = (await compose(checked)).get("doc_type", checked.doc_type)
+            self._split_for_type(projection, retyped)
             if reason is None:
                 # One reason for the whole call, so checking again opens nothing
                 # more. The attempt tells a config set again later from a retry.
@@ -3495,12 +3498,18 @@ class IngestionService:
                     f"{canonical_configuration_hash(request.config or {})} after attempt "
                     f"{checked.processing_coverage.attempt}"
                 )
-            if (request.config or None) != checked.adapter_config and self._config_changes_effect(
-                checked, projection
+            if (
+                (request.config or None) != checked.adapter_config
+                and self._config_changes_effect(checked, projection)
+            ) or (
+                retyped != checked.doc_type
+                and projection.split_paragraphs
+                != paragraphs_were_split(checked.processing_coverage)
             ):
-                # Naming another configuration for this document is the decision
-                # to process it again. An adapter upgrade alone is not, nor is
-                # another spelling of the configuration it already has.
+                # Naming another configuration for this document, or a type whose
+                # paragraphs are split otherwise, is the decision to process it
+                # again. An adapter upgrade alone is not, nor is another spelling
+                # of the configuration it already has, nor a type's changed setting.
                 await self._open_allowances(document_id, reason)
             try:
                 await self._refuse_uncovered_indexing(checked, projection, written_hash=stored_hash)
@@ -3520,6 +3529,12 @@ class IngestionService:
                 ):
                     continue
                 field_updates = await compose(current)
+                if (
+                    self._splits(projection, field_updates.get("doc_type", current.doc_type))
+                    != projection.split_paragraphs
+                ):
+                    # Given another type since, for which nothing was checked.
+                    continue
                 updates: dict[str, object] = {
                     "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
                     "pipeline_error": None,
@@ -5159,7 +5174,12 @@ class IngestionService:
         )
 
     async def _refuse_uncovered_indexing(
-        self, doc: Document, projection: ProjectionResult, *, written_hash: str | None = None
+        self,
+        doc: Document,
+        projection: ProjectionResult,
+        *,
+        written_hash: str | None = None,
+        identity: ProcessingIdentity | None = None,
     ) -> None:
         """Refuse to process a projection the document's allowances were not opened for.
 
@@ -5172,13 +5192,17 @@ class IngestionService:
 
         ``written_hash`` is the digest of the copy this call retained, or None
         when it retained none and the recorded copy is the one that was read.
+        ``identity`` is ``_embedding_identity`` of the same two, already read by a
+        caller that holds the document's lock.
 
         Raises:
             ProcessingAllowanceUnavailableError: an allowance was opened for
                 another adapter version, configuration, limit or embedder, or
                 for a retained copy that something other than SAGE replaced.
         """
-        if not await self._embedding_scope_covers(doc, projection):
+        if identity is None:
+            identity = await self._embedding_identity(doc, projection)
+        if not await self._content_store.embedding_scope_is_compatible(doc.id, identity):
             raise ProcessingAllowanceUnavailableError(doc.id, "embedding", "changed")
         if (
             self._config.abstraction.enabled
@@ -5243,12 +5267,44 @@ class IngestionService:
         )
         return True
 
-    async def _embedding_scope_covers(self, doc: Document, projection: ProjectionResult) -> bool:
-        """Whether the document's embedding allowance was opened for this projection."""
+    def _splits(self, projection: ProjectionResult, doc_type: str | None) -> bool:
+        """Whether a projection's paragraphs are stored apart for a document of this type.
+
+        Passages an adapter supplies are kept as it made them, and a recording
+        has no text to split.
+        """
+        return (
+            projection.passages is None
+            and projection.text_bearing
+            and any(
+                entry.split_paragraphs
+                for entry in self._config.document_types.doc_types
+                if entry.value == doc_type
+            )
+        )
+
+    def _split_for_type(self, projection: ProjectionResult, doc_type: str | None) -> None:
+        """Settle on the projection how it is divided, by the type as declared now.
+
+        The projection carries the answer to the work it is queued for, so a later
+        change to the type or the document reaches only processing asked for after it.
+        """
+        projection.split_paragraphs = self._splits(projection, doc_type)
+
+    async def _embedding_identity(
+        self, doc: Document, projection: ProjectionResult
+    ) -> ProcessingIdentity:
+        """The scope an embedding allowance must have been opened for to cover this projection."""
         selection = await _run_passage_work(
             lambda: select_passages([], projection, self._embedding, doc.source_content_hash)
         )
-        return await self._content_store.embedding_scope_is_compatible(doc.id, selection.identity)
+        return selection.identity
+
+    async def _embedding_scope_covers(self, doc: Document, projection: ProjectionResult) -> bool:
+        """Whether the document's embedding allowance was opened for this projection."""
+        return await self._content_store.embedding_scope_is_compatible(
+            doc.id, await self._embedding_identity(doc, projection)
+        )
 
     async def _keep_served_abstract(
         self, document_id: str, attempt: int, refusal: AbstractAllowanceUnavailable
@@ -5475,116 +5531,140 @@ class IngestionService:
                         evidence_store=None if vault_source_store.has_local_tree else self._store,
                         on_mismatch=refuse_changed_source,
                     )
-            guard = {}
-            if only_if_changed:
-                if TEXT_RECOGNITION_FAILED in projection.projection_limitations:
-                    # Recording this reader's version would end the search for
-                    # documents whose pages it has yet to read.
-                    return {"status": "recognition_failed", "document_id": document_id}
-                requires_abstract = self._config.abstraction.enabled and bool(
-                    projection.text.strip()
-                )
-                coverage = doc.processing_coverage
-                comparison = await self.compare_passages(document_id, projection)
-                gaps = set(projection.projection_limitations)
-                if (
-                    projection.projection_complete is False
-                    or (doc.source_type == "xlsx" and projection.projection_complete is None)
-                    or any(
-                        str(t).endswith(":truncated")
-                        for t in projection.metadata.get("adapter_tags", [])
+            doc_type = doc.doc_type
+            while True:
+                # Judged again when the type is edited meanwhile to one that
+                # splits paragraphs otherwise.
+                self._split_for_type(projection, doc_type)
+                guard = {}
+                if only_if_changed:
+                    if TEXT_RECOGNITION_FAILED in projection.projection_limitations:
+                        # Recording this reader's version would end the search for
+                        # documents whose pages it has yet to read.
+                        return {"status": "recognition_failed", "document_id": document_id}
+                    requires_abstract = self._config.abstraction.enabled and bool(
+                        projection.text.strip()
                     )
-                ):
-                    gaps.add("adapter_projection_limited")
-                settled = doc.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE or (
-                    doc.pipeline_status == PipelineStatus.ABSTRACTION_SKIPPED
-                    and not requires_abstract
-                )
-                current = await self._store.get_document(document_id)
-                if current is None:
-                    raise DocumentNotFoundError(document_id)
-                if (
-                    current.processing_coverage.attempt != coverage.attempt
-                    or current.pipeline_status != doc.pipeline_status
-                ):
-                    raise RecomputePipelineAlreadyInFlightError(
-                        document_id, start_time, overtaken=True
+                    coverage = doc.processing_coverage
+                    comparison = await self.compare_passages(
+                        document_id, projection, as_recorded=False
                     )
-                if (
-                    settled
-                    and comparison == "same"
-                    and gaps.issubset(coverage.projection.limitations)
-                    # Only a new publication clears it, even when no text was gained.
-                    and TEXT_RECOGNITION_FAILED not in coverage.projection.limitations
-                    and "abstract_not_regenerated_allowance_spent"
-                    not in coverage.abstraction_evidence.limitations
-                    and _LOST_VECTOR_LIMITATIONS.isdisjoint(coverage.passage_embeddings.limitations)
-                ):
-                    await self._stamp_examined(
-                        document_id, projection.adapter_version, expected=doc
+                    gaps = set(projection.projection_limitations)
+                    if (
+                        projection.projection_complete is False
+                        or (doc.source_type == "xlsx" and projection.projection_complete is None)
+                        or any(
+                            str(t).endswith(":truncated")
+                            for t in projection.metadata.get("adapter_tags", [])
+                        )
+                    ):
+                        gaps.add("adapter_projection_limited")
+                    settled = doc.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE or (
+                        doc.pipeline_status == PipelineStatus.ABSTRACTION_SKIPPED
+                        and not requires_abstract
                     )
-                    return {"status": "unchanged", "document_id": document_id}
-                guard["expected_pipeline_status"] = doc.pipeline_status
-            admission = (
-                self._content_store.recompute_admission(self._store, document_id)
-                if only_if_changed and reprocessing_decision is not None
-                else contextlib.nullcontext()
-            )
-            async with admission:
-                if reprocessing_decision is not None:
-                    if only_if_changed:
-                        try:
-                            await self._open_allowances(
-                                document_id,
-                                reprocessing_decision,
-                                expected_attempt=doc.processing_coverage.attempt,
-                            )
-                        except DocumentNotFoundError:
-                            if await self._store.get_document(document_id) is None:
-                                raise
-                            raise RecomputePipelineAlreadyInFlightError(
-                                document_id, start_time, overtaken=True
-                            ) from None
-                    else:
-                        await self._open_allowances(document_id, reprocessing_decision)
-                try:
-                    await self._refuse_uncovered_indexing(doc, projection)
-                    if only_if_changed and requires_abstract:
-                        await self._refuse_uncovered_abstract(doc, projection.discovery_evidence)
-                except ProcessingAllowanceUnavailableError as refusal:
-                    # A row that is gone reads as an allowance for another scope.
-                    try:
-                        current = await self._store.get_document(document_id)
-                    except Exception:
-                        raise refusal from None
+                    current = await self._store.get_document(document_id)
                     if current is None:
-                        raise DocumentNotFoundError(document_id) from None
-                    raise
-                # Against the row this call read: work accepted since keeps the document.
-                held.before, held.admitting = doc.processing_coverage.attempt, True
-                admitted = await self._store.update_document(
-                    document_id,
-                    {
-                        "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
-                        "pipeline_error": None,
-                        "adapter_version": projection.adapter_version,
-                        "projected_at": start_time.isoformat(),
-                        "updated_at": start_time.isoformat(),
-                        # Written even when null, so none outlives its projection.
-                        "media_properties": projection.media_properties,
-                    },
-                    advance_version=False,
-                    processing_stage="indexing",
-                    expected_processing_attempt=held.before,
-                    **guard,
-                )
-                if admitted is None:
-                    held.admitting = False
-                    if await self._store.get_document(document_id) is None:
                         raise DocumentNotFoundError(document_id)
-                    raise RecomputePipelineAlreadyInFlightError(
-                        document_id, start_time, overtaken=True
+                    if self._splits(projection, current.doc_type) != projection.split_paragraphs:
+                        doc_type = current.doc_type
+                        continue
+                    if (
+                        current.processing_coverage.attempt != coverage.attempt
+                        or current.pipeline_status != doc.pipeline_status
+                    ):
+                        raise RecomputePipelineAlreadyInFlightError(
+                            document_id, start_time, overtaken=True
+                        )
+                    if (
+                        settled
+                        and comparison == "same"
+                        and gaps.issubset(coverage.projection.limitations)
+                        # Only a new publication clears it, even when no text was gained.
+                        and TEXT_RECOGNITION_FAILED not in coverage.projection.limitations
+                        and "abstract_not_regenerated_allowance_spent"
+                        not in coverage.abstraction_evidence.limitations
+                        and _LOST_VECTOR_LIMITATIONS.isdisjoint(
+                            coverage.passage_embeddings.limitations
+                        )
+                    ):
+                        await self._stamp_examined(
+                            document_id, projection.adapter_version, expected=doc
+                        )
+                        return {"status": "unchanged", "document_id": document_id}
+                    guard["expected_pipeline_status"] = doc.pipeline_status
+                # Before the lock: it waits for the worker every document shares.
+                identity = await self._embedding_identity(doc, projection)
+                admission = (
+                    self._content_store.recompute_admission(self._store, document_id)
+                    if only_if_changed and reprocessing_decision is not None
+                    else contextlib.nullcontext()
+                )
+                # Locked first, as every other writer of the document's row does.
+                async with self._locks.lock(document_id), admission:
+                    current = await self._store.get_document(document_id)
+                    if current is None:
+                        raise DocumentNotFoundError(document_id)
+                    if self._splits(projection, current.doc_type) != projection.split_paragraphs:
+                        doc_type = current.doc_type
+                        continue
+                    if reprocessing_decision is not None:
+                        if only_if_changed:
+                            try:
+                                await self._open_allowances(
+                                    document_id,
+                                    reprocessing_decision,
+                                    expected_attempt=doc.processing_coverage.attempt,
+                                )
+                            except DocumentNotFoundError:
+                                if await self._store.get_document(document_id) is None:
+                                    raise
+                                raise RecomputePipelineAlreadyInFlightError(
+                                    document_id, start_time, overtaken=True
+                                ) from None
+                        else:
+                            await self._open_allowances(document_id, reprocessing_decision)
+                    try:
+                        await self._refuse_uncovered_indexing(doc, projection, identity=identity)
+                        if only_if_changed and requires_abstract:
+                            await self._refuse_uncovered_abstract(
+                                doc, projection.discovery_evidence
+                            )
+                    except ProcessingAllowanceUnavailableError as refusal:
+                        # A row that is gone reads as an allowance for another scope.
+                        try:
+                            current = await self._store.get_document(document_id)
+                        except Exception:
+                            raise refusal from None
+                        if current is None:
+                            raise DocumentNotFoundError(document_id) from None
+                        raise
+                    # Against the row this call read: work accepted since keeps the document.
+                    held.before, held.admitting = doc.processing_coverage.attempt, True
+                    admitted = await self._store.update_document(
+                        document_id,
+                        {
+                            "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
+                            "pipeline_error": None,
+                            "adapter_version": projection.adapter_version,
+                            "projected_at": start_time.isoformat(),
+                            "updated_at": start_time.isoformat(),
+                            # Written even when null, so none outlives its projection.
+                            "media_properties": projection.media_properties,
+                        },
+                        advance_version=False,
+                        processing_stage="indexing",
+                        expected_processing_attempt=held.before,
+                        **guard,
                     )
+                    if admitted is None:
+                        held.admitting = False
+                        if await self._store.get_document(document_id) is None:
+                            raise DocumentNotFoundError(document_id)
+                        raise RecomputePipelineAlreadyInFlightError(
+                            document_id, start_time, overtaken=True
+                        )
+                break
             self._record_admission(held, admitted.processing_coverage.attempt)
             # Keep the served generation during replacement work.
             self._hand_over(
@@ -5617,6 +5697,11 @@ class IngestionService:
         that as an attempt failure
         and ultimately stamps FAILED. ``checkpoint=False`` leaves the stored
         stage as it is until there is a projection to index.
+
+        Interrupted work did not keep how it was to split paragraphs. Its
+        allowance tells: the type's setting as it is now, if the allowance covers
+        that, and otherwise the way the stored passages were made. Restoring lost
+        vectors (``checkpoint=False``) always keeps the stored way.
         """
         await self._stamp_pipeline_status(
             document_id,
@@ -5652,7 +5737,13 @@ class IngestionService:
                     retained_doc=doc,
                     evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
-        if not await self._embedding_scope_covers(doc, projection):
+        recorded = paragraphs_were_split(doc.processing_coverage)
+        current = self._splits(projection, doc.doc_type)
+        for split in (current, recorded) if checkpoint else (recorded,):
+            projection.split_paragraphs = split
+            if await self._embedding_scope_covers(doc, projection):
+                break
+        else:
             # Before the stamp: the served passages stay, and so does the
             # version of the adapter that made them.
             raise EmbeddingScopeChangedError
@@ -6563,8 +6654,10 @@ class IngestionService:
     ) -> bool:
         """Re-divide one document's stored sections under the embedder's bound.
 
-        The division is ``divide_sections``, the one ingest applies, so
-        the rewritten passages are exactly those a fresh ingest would write. A
+        The division is ``divide_sections``, the one ingest applies, and it
+        splits paragraphs or not as the stored passages did, so the rewritten
+        passages are those the document's own ingest would write, except that a
+        paragraph already divided keeps the cuts it has. A
         passage's derived fields -- its indexed structure and the document
         scalars stamped on it -- are carried from its section, and the document's
         passages are re-embedded together, since they are replaced together.
@@ -6577,11 +6670,15 @@ class IngestionService:
             Whether the passages were rewritten.
         """
         async with self._locks.lock(document_id):
-            if await self._store.get_document(document_id) is None:
+            doc = await self._store.get_document(document_id)
+            if doc is None:
                 return False
+            split = paragraphs_were_split(doc.processing_coverage)
             stored = await self._content_store.get_all_chunks(document_id)
             divided = await _run_passage_work(
-                lambda: redivide_stored(self._embedding, document_id, stored)
+                lambda: redivide_stored(
+                    self._embedding, document_id, stored, split_paragraphs=split
+                )
             )
             if divided is None:
                 return False
@@ -6609,11 +6706,22 @@ class IngestionService:
 
         Its stored evidence recorded that. A document without any predates the
         record, and its next recompute runs under the configuration now in force.
+        Whether its paragraphs were split is recorded with the passages.
         """
         evidence = await self._content_store.read_abstraction_evidence(doc.id)
-        if evidence is not None:
-            return json.loads(evidence.identity.configuration_json)
-        return self._current_configuration(doc)
+        configuration = (
+            self._current_configuration(doc)
+            if evidence is None
+            else json.loads(evidence.identity.configuration_json)
+        )
+        return self._as_split(doc, configuration)
+
+    @staticmethod
+    def _as_split(doc: Document, configuration: dict) -> dict:
+        """``configuration``, naming the way the document's passages were split."""
+        if paragraphs_were_split(doc.processing_coverage):
+            return {**configuration, "split_paragraphs": True}
+        return configuration
 
     def _current_configuration(self, doc: Document) -> dict:
         """The configuration a recompute of this document would run under now."""
@@ -6818,8 +6926,20 @@ class IngestionService:
             for opening in section_openings.values()
         )
 
-    async def compare_passages(self, document_id: str, projection: ProjectionResult) -> str:
-        """Compare the ordered passage fields used by text and keyword retrieval."""
+    async def compare_passages(
+        self, document_id: str, projection: ProjectionResult, *, as_recorded: bool = True
+    ) -> str:
+        """Compare the ordered passage fields used by text and keyword retrieval.
+
+        The projection is split the way the stored passages were, so that only its
+        text is judged. A caller that has already settled the split for new
+        processing passes ``as_recorded=False``.
+        """
+        if as_recorded:
+            doc = await self._store.get_document(document_id)
+            projection.split_paragraphs = doc is not None and paragraphs_were_split(
+                doc.processing_coverage
+            )
         fresh = await _run_passage_work(lambda: self._chunk_projection(document_id, projection))
         stored = await self._content_store.get_all_chunks(document_id)
         if fresh and not stored:
@@ -6840,7 +6960,8 @@ class IngestionService:
     ) -> bool | str:
         """Make a document's stored passages the ones its adapter now writes.
 
-        The source is re-projected and chunked exactly as ingest chunks it. Where
+        The source is re-projected and chunked as ingest chunks it, with paragraphs
+        split or not as the stored passages were. Where
         the stored passages already read as that result, nothing is written.
         Otherwise the fresh passages replace them: ordinarily the only difference
         is the text before the first heading, added as the first passage with
@@ -6900,6 +7021,8 @@ class IngestionService:
                 adapter.VERSION,
                 "recognition now reads more of its pages; recompute_pipeline indexes them",
             )
+        # The migration excludes what could change this before the lock is taken.
+        projection.split_paragraphs = paragraphs_were_split(doc.processing_coverage)
         fresh = await _run_passage_work(lambda: self._chunk_projection(document_id, projection))
 
         async with self._locks.lock(document_id):
@@ -6927,7 +7050,7 @@ class IngestionService:
                 current,
                 fresh,
                 adapter_version=projection.adapter_version,
-                configuration=self._current_configuration(doc),
+                configuration=self._as_split(doc, self._current_configuration(doc)),
                 decision=(
                     f"{reprocessing_decision}:{current.source_content_hash}:{current.adapter_version}->{adapter.VERSION}"
                     if reprocessing_decision is not None

@@ -55,6 +55,7 @@ from sage.models.enums import (
     SourceType,
     StalenessBasis,
     TraversalDirection,
+    VaultUnavailableReason,
 )
 from sage.models.error_contract import build_models as _build_error_models
 from sage.models.error_contract import select_detail as _select_error_detail
@@ -6913,11 +6914,44 @@ class VaultSummary(BaseModel):
     )
 
 
-class VaultListResponse(BaseModel):
-    """The vaults registered with the running server."""
+class UnavailableVault(BaseModel):
+    """A vault that exists but is not being served."""
 
-    vaults: list[VaultSummary] = Field(description="Every registered vault.")
+    id: VaultIdStr = Field(description="Vault id.")
+    reason: VaultUnavailableReason = Field(
+        description=(
+            "Why the vault is unavailable. `configuration_missing`: no stored "
+            "configuration. `configuration_invalid`: the stored configuration "
+            "fails validation. `storage_outdated`: the vault's storage schema "
+            "lacks required tables or keys. `load_failed`: any other failure to load at "
+            "startup. `storage_absent`: the vault's storage is gone. "
+            "`storage_error`: its storage failed while the listing was read. "
+            "The server log carries the failure itself."
+        )
+    )
+
+
+class VaultListResponse(BaseModel):
+    """The vaults known to the running server."""
+
+    vaults: list[VaultSummary] = Field(description="Every vault being served.")
     count: int = Field(ge=0, description="Number of vaults in `vaults`.")
+    unavailable_vaults: list[UnavailableVault] = Field(
+        default_factory=list,
+        description=(
+            "Vaults that exist but are not being served, by id. Always present, "
+            "and empty when there are none. Such a vault needs repair, not a "
+            "replacement."
+        ),
+    )
+    inventory_complete: bool = Field(
+        default=True,
+        description=(
+            "False when the server could not read its vault inventory at "
+            "startup, so vaults may exist that neither list names. Always "
+            "present, and stays false until the server restarts."
+        ),
+    )
     read_meta: ReadMeta = Field(
         default_factory=ReadMeta.bodiless,
         description=(

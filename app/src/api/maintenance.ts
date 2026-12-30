@@ -23,7 +23,8 @@ function isReabstractEvent(data: Record<string, unknown>): boolean {
  * Start a reabstract-deferred run via SSE stream. Calls onEvent for each
  * 'progress' (per-document) and 'summary' (final) event. Resolves when the
  * stream ends. Rejects with ApiError before opening the stream if the route
- * returns 404 (vault_not_found) or 409 (reabstract_already_in_flight).
+ * returns 404 (vault_not_found), 409 (reabstract_already_in_flight) or 503
+ * (vault_unavailable).
  */
 export async function startReabstract(
   vaultId: string,

@@ -22,7 +22,7 @@ from sage.api.dependencies import (
     get_vault_registry_service,
 )
 from sage.api.errors import unknown_parameter_names
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     CreateVaultRequest,
@@ -127,6 +127,7 @@ async def get_stack_config() -> dict:
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def list_edge_types(
@@ -149,6 +150,7 @@ async def list_edge_types(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def vault_stats(
@@ -174,6 +176,7 @@ async def vault_stats(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def hash_check(
@@ -196,6 +199,7 @@ async def hash_check(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def get_vault_config(
@@ -258,15 +262,12 @@ async def get_vault_config(
             ),
         },
         422: invalid_parameter_422(),
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_schema_busy`: the vault's storage schema needs a change that "
-                "could not take its locks while the vault is in use. Nothing is written "
-                "and the vault keeps serving from its current services; the same "
-                "request may succeed on a later attempt. Detail carries `vault_id`."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_schema_busy`: the vault's storage schema needs a change that "
+            "could not take its locks while the vault is in use. Nothing is written "
+            "and the vault keeps serving from its current services; the same "
+            "request may succeed on a later attempt. Detail carries `vault_id`."
+        ),
     },
 )
 async def update_vault_config(

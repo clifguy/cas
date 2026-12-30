@@ -1,4 +1,4 @@
-"""An unregistered vault is refused on the same terms on every surface.
+"""A vault that cannot be served is refused on the same terms on every surface.
 
 CAS-ADR-052 makes refusal part of the contract: both request surfaces refuse
 the same request with the same code, status and detail. A well-formed
@@ -12,6 +12,10 @@ the same request with the same code, status and detail. A well-formed
 - VN-3 holds each vault-addressed tool's ``Error modes:`` block to the code.
 - VN-4 pins the typed error's own shape.
 - VN-5 holds every vault-scoped published operation to declaring the refusal.
+
+A vault that exists but was skipped at startup is refused as
+``vault_unavailable`` (503) instead, with its reason code. VN-1, VN-2, VN-3 and
+VN-5 each hold that refusal to the same terms.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from sage import mcp_server
 from sage.adapters.stubs import StubContentStore
 from sage.api.errors import VaultNotFoundError
 from sage.config import VaultConfig
+from sage.models.enums import VaultUnavailableReason
+from sage.storage_binding import PostgresVaultStorageProvisioner
 from tests.helpers.docstring_blocks import error_modes_block
 from tests.helpers.pipeline_wait import drain_vaults
 from tests.helpers.spec_loading import load_yaml
@@ -40,6 +46,7 @@ _SPECS: Final[dict[str, Path]] = {
     "cas_app": _REPO_ROOT / "docs" / "fs" / "cas_app_api.openapi.yaml",
 }
 GHOST: Final[str] = "ghost_vault"
+SKIPPED: Final[str] = "skipped_vault"
 _DOCUMENT_ID: Final[str] = "deadbeef_absent_document"
 _EDGE_ID: Final[str] = "00000000-0000-4000-8000-000000000000"
 _ALIAS_VAULT: Final[str] = "aaa_alias_vault"
@@ -80,6 +87,20 @@ async def shared_app(
                 services = registry.pop(vault_id)
                 services.close_timing()
                 await services.close_storage()
+
+
+@pytest.fixture
+async def skipped_vault(shared_app, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """A vault startup left out of the shared app, whose storage still exists."""
+
+    async def holds_vault(self, vault_id: str) -> bool:
+        return vault_id == SKIPPED
+
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "holds_vault", holds_vault)
+    service = mcp_server.get_vault_registry_service()
+    await service.record_skipped(SKIPPED, RuntimeError("failed to load"))
+    yield SKIPPED
+    service.forget_startup()
 
 
 def _client(app: FastAPI) -> AsyncClient:
@@ -165,6 +186,44 @@ async def test_unregistered_vault_is_refused_alike_on_both_surfaces(
     assert via_tool["message"] == via_route["message"]
     assert GHOST in via_route["message"]
     assert vault_id in via_route["message"]
+
+
+@pytest.mark.parametrize(
+    "tool, mount, arguments, method, path, body",
+    _PAIRS,
+    ids=[pair[0] for pair in _PAIRS],
+)
+async def test_skipped_vault_is_refused_alike_on_both_surfaces(
+    shared_app,
+    skipped_vault: str,
+    tool_payload: Callable[[object], dict],
+    tool: str,
+    mount: str,
+    arguments: dict[str, Any],
+    method: str,
+    path: str,
+    body: dict[str, Any] | None,
+) -> None:
+    """VN-1: a vault that exists but was skipped is not reported as absent."""
+    app, _ = shared_app
+    if body is not None and "vault_id" in body:
+        body = {**body, "vault_id": skipped_vault}
+
+    via_tool = tool_payload(
+        await app.state.mcp_mounts[mount].call_tool(tool, {"vault_id": skipped_vault, **arguments})
+    )
+    async with _client(app) as client:
+        resp = await client.request(method, path.replace(GHOST, skipped_vault), json=body)
+
+    assert resp.status_code == 503, resp.text
+    via_route = resp.json()
+    assert via_tool["error"] == via_route["code"] == "vault_unavailable"
+    expected_detail = {
+        "vault_id": skipped_vault,
+        "reason": VaultUnavailableReason.LOAD_FAILED.value,
+    }
+    assert via_tool["detail"] == via_route["detail"] == expected_detail
+    assert via_tool["message"] == via_route["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +312,22 @@ async def test_every_vault_addressed_tool_refuses_an_unregistered_vault(
     assert vault_id in payload["detail"]["available_vaults"]
 
 
+@pytest.mark.parametrize("tool", sorted(_MINIMAL_ARGS))
+async def test_every_vault_addressed_tool_refuses_a_skipped_vault(
+    shared_app, skipped_vault: str, tool_payload: Callable[[object], dict], tool: str
+) -> None:
+    """VN-2: the same sweep for a vault that exists but was skipped at startup."""
+    app, _ = shared_app
+    mount = await _mount_for(app, tool)
+
+    payload = tool_payload(
+        await mount.call_tool(tool, {"vault_id": skipped_vault, **_MINIMAL_ARGS[tool]})
+    )
+
+    assert payload.get("error") == "vault_unavailable", payload
+    assert payload["detail"] == {"vault_id": skipped_vault, "reason": "load_failed"}
+
+
 async def test_the_sweep_covers_every_vault_addressed_tool_on_the_mounts(shared_app) -> None:
     """VN-2a: the argument table, the registry and the live mounts name the same tools."""
     app, _ = shared_app
@@ -277,12 +352,15 @@ async def test_the_sweep_covers_every_vault_addressed_tool_on_the_mounts(shared_
 
 
 @pytest.mark.parametrize("tool", sorted(_VAULT_ADDRESSED))
-def test_vault_addressed_tool_docstrings_declare_vault_not_found(tool: str) -> None:
+def test_vault_addressed_tool_docstrings_declare_the_vault_refusals(tool: str) -> None:
     """VN-3: the Error modes block a caller reads names the refusal it will receive."""
     block = error_modes_block(_VAULT_ADDRESSED[tool])
 
     assert re.search(r"``vault_not_found`` \(404\b", block), (
         f"{tool} resolves a vault_id but its Error modes: block does not declare vault_not_found"
+    )
+    assert re.search(r"``vault_unavailable`` \(503\b", block), (
+        f"{tool} resolves a vault_id but its Error modes: block does not declare vault_unavailable"
     )
     assert "``unknown_vault``" not in block, f"{tool} still declares the retired unknown_vault"
 
@@ -353,7 +431,7 @@ _VAULT_SCOPED_OPERATIONS: Final[list[tuple[str, str, dict[str, Any]]]] = _vault_
     _VAULT_SCOPED_OPERATIONS,
     ids=[f"{surface}-{op_id}" for surface, op_id, _ in _VAULT_SCOPED_OPERATIONS],
 )
-def test_vault_scoped_operations_declare_vault_not_found(
+def test_vault_scoped_operations_declare_the_vault_refusals(
     surface: str, operation_id: str, operation: dict[str, Any]
 ) -> None:
     """VN-5: a caller reading the operation learns the refusal and its detail."""
@@ -364,6 +442,12 @@ def test_vault_scoped_operations_declare_vault_not_found(
     )
     assert "`detail.available_vaults`" in description
     assert "ault not found" not in description.replace("`vault_not_found`", "")
+
+    unavailable = (operation.get("responses") or {}).get("503", {}).get("description", "")
+    assert "`vault_unavailable`" in unavailable, (
+        f"{surface}.{operation_id} resolves a vault but its 503 does not declare vault_unavailable"
+    )
+    assert "`detail.reason`" in unavailable
 
 
 def test_the_operation_roster_is_not_vacuous() -> None:

@@ -39,7 +39,7 @@ from app.backend.models import (
 )
 from app.backend.scan_service import ScanService
 from sage.api.dependencies import refuse_undeclared_parameters
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 
 router = APIRouter(
@@ -67,6 +67,7 @@ router = APIRouter(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def scan_endpoint(
@@ -111,6 +112,7 @@ async def scan_endpoint(
                 "entry is refused as `undeclared_key` (400) instead."
             ),
         ),
+        503: vault_unavailable_503(),
     },
 )
 async def ingest_endpoint(

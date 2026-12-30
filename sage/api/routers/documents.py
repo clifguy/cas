@@ -17,7 +17,7 @@ from sage.api.dependencies import (
     get_ingestion_service,
     get_vault_id,
 )
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     DocumentDownloadUrlResponse,
@@ -66,6 +66,7 @@ router = APIRouter(route_class=WireRoute, tags=["Document Metadata"])
                 "SAGE runs headless."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def open_document(
@@ -117,6 +118,7 @@ async def open_document(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def recompute_abstract(
@@ -184,7 +186,8 @@ async def recompute_abstract(
                 "recompute is still wanted; the answer is for the document as it "
                 "then is.\n\n"
                 "`processing_allowance_unavailable`: the adapter version or the "
-                "effective configuration is not the one the document's embedding or "
+                "effective configuration, the `split_paragraphs` setting of the "
+                "document's doc_type included, is not the one the document's embedding or "
                 "abstract allowance was opened for; a `reprocessing_decision` not "
                 "already given for it continues. Or the retained bytes are not "
                 "those ingested (`source_changed`), which no decision covers. The "
@@ -205,14 +208,11 @@ async def recompute_abstract(
                 "status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve that read just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve that read just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def recompute_pipeline(
@@ -270,14 +270,11 @@ async def recompute_pipeline(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def get_document_download_url(
@@ -312,14 +309,11 @@ async def get_document_download_url(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def get_document_content(
@@ -407,14 +401,11 @@ async def get_document_content(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def get_document(

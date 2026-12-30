@@ -13,7 +13,12 @@ from sage.adapters.interfaces import (
     EmbeddingScopeChangedError,
     ProcessingOvertakenError,
 )
-from sage.models.coverage import TITLE_NOT_EMBEDDED, CoverageDimension, ProcessingIdentity
+from sage.models.coverage import (
+    TITLE_NOT_EMBEDDED,
+    CoverageDimension,
+    ProcessingCoverage,
+    ProcessingIdentity,
+)
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
 from sage.models.schemas import Document
 from sage.services.discovery_selection import select_discovery
@@ -100,6 +105,17 @@ def passage_division_mark(provider: EmbeddingProvider, content_hash: str) -> str
     return f"{tokenizer_identity(provider)}/division:{PASSAGE_DIVISION_RULE}@{content_hash}"
 
 
+def paragraphs_were_split(coverage: ProcessingCoverage) -> bool:
+    """Whether a document's stored passages are its paragraphs, by its own record.
+
+    Written with the passages themselves, so it says how they were made whatever
+    the document's type asks for now. Passages stored before there was a choice
+    carry no such record and were not split.
+    """
+    identity = coverage.projection.identity
+    return identity is not None and identity.configuration.get("split_paragraphs") is True
+
+
 def passage_allowance(config: SelectionConfig) -> dict[str, int]:
     """The allowance and the part of it withheld from passages, as admission takes them.
 
@@ -183,6 +199,7 @@ def select_passages(
         - allowance["reserved_inputs"]
         - (title_cost is not None),
         token_limit=allowance["max_tokens"] - allowance["reserved_tokens"] - (title_cost or 0),
+        split_paragraphs=projection.split_paragraphs,
     )
     return PassageSelection(package, config)
 
@@ -443,7 +460,8 @@ async def reindex_passages(
     The allowance is opened for the adapter version and configuration that made
     these passages, so a later recompute under the same ones finds it open.
     ``configuration`` has no default because a wrong one is not noticed until
-    then. ``adapter_version`` defaults to the document's.
+    then. It names ``split_paragraphs`` where the passages are paragraphs.
+    ``adapter_version`` defaults to the document's.
 
     With ``spare_abstraction``, a document whose abstract is pending or running
     raises ``AbstractionUnderwayError`` and is not written.
@@ -460,6 +478,7 @@ async def reindex_passages(
         doc.source_content_hash,
         adapter_version or doc.adapter_version or "unknown",
         doc.title or "",
+        split_paragraphs=configuration.get("split_paragraphs") is True,
     )
     selection = select_passages(
         chunks,

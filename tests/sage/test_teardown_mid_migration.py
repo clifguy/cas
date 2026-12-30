@@ -275,7 +275,7 @@ async def test_listing_defers_eviction_mid_migration(registry, monkeypatch, capl
     task, backfill, _ = await hold_migration(services)
 
     with caplog.at_level(logging.WARNING, logger="sage.services.vault_registry"):
-        listed = await registry_service.list_vaults()
+        listed = (await registry_service.vault_list()).vaults
 
     assert [v.id for v in listed] == []
     await _assert_serving_the_migration(services, vaults)
@@ -284,7 +284,7 @@ async def test_listing_defers_eviction_mid_migration(registry, monkeypatch, capl
     assert not any(m.startswith("Registry reconcile") for m in messages)
 
     await release_migration(task, backfill)
-    await registry_service.list_vaults()
+    await registry_service.vault_list()
     assert VAULT not in vaults
 
 
@@ -347,7 +347,7 @@ async def test_stale_migration_after_eviction_is_vault_not_found(registry, monke
     old = vaults[VAULT]
     stale = old.maintenance_service
     _vanish(registry_service, old, monkeypatch)
-    await registry_service.list_vaults()
+    await registry_service.vault_list()
     assert VAULT not in vaults
 
     with pytest.raises(VaultNotFoundError) as excinfo:

@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.stubs import SeededEmbeddingProvider
 from sage.models.abstraction_evidence import encode_package
+from sage.models.coverage import CoverageDimension, ProcessingCoverage
 from sage.models.schemas import DiscoverRequest
 from sage.services.document_surface import compose_document_surface
 from sage.services.ingestion import IngestionService
@@ -108,6 +109,36 @@ async def test_rebuild_equals_what_ingestion_would_store(
     expected = await execute(stored, query)
     assert len(expected) > 1 and any(row[-1] for row in expected)
     assert await execute(rebuilt, query) == expected
+
+
+@pytest.mark.parametrize("split", [True, False])
+async def test_a_document_keeps_the_split_it_was_stored_with(copies, monkeypatch, split):
+    from scripts.private_evaluation import rebuilding
+
+    seen = []
+    reindex = rebuilding.reindex_passages
+
+    async def observe(*args, configuration):
+        seen.append(configuration)
+        return await reindex(*args, configuration=configuration)
+
+    monkeypatch.setattr(rebuilding, "reindex_passages", observe)
+    _, rebuilt = copies
+    projection = ProjectionResult("", [], HASH, "1", "Oriole", split_paragraphs=split)
+    identity = select_passages([], projection, PROVIDER, HASH).identity
+    coverage = ProcessingCoverage(projection=CoverageDimension(identity=identity))
+    await execute(
+        rebuilt,
+        "UPDATE documents SET processing_coverage=%s WHERE id=%s",
+        Jsonb(coverage.model_dump(mode="json")),
+        ALPHA,
+    )
+    await execute(rebuilt, "UPDATE chunks SET content=%s", "marsh\n\nwren")
+    await run(rebuilt)
+    assert await execute(rebuilt, "SELECT content FROM chunks ORDER BY chunk_index") == (
+        [("marsh\n\n",), ("wren",)] if split else [("marsh\n\nwren",)]
+    )
+    assert seen[0].get("split_paragraphs", False) is split
 
 
 async def test_no_source_vector_survives(copies, monkeypatch):

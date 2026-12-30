@@ -312,6 +312,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Document Lifecycle and Metadata
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/lifecycles:
     post:
@@ -455,6 +464,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/metadata:
     post:
@@ -585,6 +603,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Ingestion
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/documents:
     post:
@@ -946,10 +973,12 @@ paths:
 
             `processing_allowance_unavailable`: `force: true` and the
             document's embedding or abstract allowance was opened for another
-            adapter version, vault default configuration or limit, judged as the
+            adapter version, vault default configuration or limit, or before its
+            doc_type's `split_paragraphs` setting changed, judged as the
             document is when the call writes it. The document's content and
             metadata are unchanged; `recompute_pipeline` with a `reprocessing_decision`
-            continues. A `config` with another effect opens one fresh
+            continues. A `config` with another effect, or a new `doc_type` that
+            splits paragraphs otherwise, opens one fresh
             allowance for the call; it is refused only if other work then takes
             the document under another configuration. Detail carries `document_id`, `allowance` and
             `reason`.
@@ -1102,6 +1131,11 @@ paths:
             other work on the document was accepted before each of its writes:
             the document's content and metadata were not changed, and the same
             call may be retried.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -1298,6 +1332,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/documents/{document_id}:
     get:
@@ -1488,6 +1531,11 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, or a transient backend
             signal. The same request may succeed on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -1625,6 +1673,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/traverse:
     post:
@@ -1711,6 +1768,15 @@ paths:
             path from the top of the request, with a list position as its
             index, `detail.value` carries it, and `detail.constraint` states
             the rule it broke.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -1816,6 +1882,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/preconditions/{document_id}:
     get:
@@ -1901,6 +1976,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Utilities
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/documents/{document_id}/export:
     post:
@@ -2003,6 +2087,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/eval-retrieval:
     post:
@@ -2093,6 +2186,11 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, or a transient backend
             signal. The same request may succeed on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -2162,14 +2260,25 @@ paths:
   # ---------------------------------------------------------------------------
   # Vault Management
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults:
     get:
       operationId: list_vaults
       summary: List all vaults registered with the running SAGE instance.
       description: >-
-        Returns `vaults`, a VaultSummary for every vault in the in-memory
-        registry.
+        Returns `vaults`, a VaultSummary for every vault being served, and
+        `unavailable_vaults`, the vaults that exist but cannot be served, each
+        with a `reason` code; do not create a replacement.
+        `inventory_complete` is false when others may exist unlisted.
         Each summary includes the vault's identity, its document count
         across every lifecycle state, configured doc types, lifecycle
         states, registered source adapters, and the set of distinct
@@ -2182,7 +2291,7 @@ paths:
       tags: [Vault Management]
       responses:
         "200":
-          description: The registered vaults (possibly none).
+          description: The known vaults (possibly none).
           content:
             application/json:
               schema:
@@ -2418,6 +2527,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/stats:
     get:
@@ -2483,6 +2601,15 @@ paths:
           description: >-
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -2569,6 +2696,15 @@ paths:
           description: >-
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -2696,6 +2832,11 @@ paths:
             could not take its locks while the vault is in use. Nothing is written
             and the vault keeps serving from its current services; the same
             request may succeed on a later attempt. Detail carries `vault_id`.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -2790,6 +2931,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Staging Edges (Tier 2 review queue)
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/staging-edges:
     get:
@@ -2830,6 +2980,15 @@ paths:
           description: >-
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -2939,6 +3098,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/staging-edges/{edge_id}/confirm:
     post:
@@ -3044,6 +3212,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss:
     post:
@@ -3112,6 +3289,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Pending Metadata
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/pending-metadata:
     get:
@@ -3224,6 +3410,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/parse-filename:
     post:
@@ -3302,6 +3497,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Document Operations (read endpoints + local OS open)
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/documents/{document_id}/open:
     post:
@@ -3367,6 +3571,15 @@ paths:
             `local_open_only`: the host OS opener is a local-profile
             affordance and is gated off under the cloud profile, where
             SAGE runs headless.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -3469,6 +3682,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/documents/{document_id}/recompute-pipeline:
     post:
@@ -3476,11 +3698,12 @@ paths:
       summary: Re-run the full ingestion pipeline against an existing document.
       description: >-
         Operator repair for a document stuck at
-        `pipeline_status=projection_complete` with no chunks, the state left
-        when background indexing is lost. Projection re-runs from the
+        `pipeline_status=projection_complete` with no chunks, as after
+        lost indexing. Applies the doc_type's current
+        `split_paragraphs`. Projection re-runs from the
         document's `source_path` within this call, so a source or adapter
-        failure is refused here. Indexing and abstraction then run as a
-        background task, and the call returns without waiting for them.
+        failure is refused here. Indexing and abstraction then run in the
+        background, after the call returns.
 
 
         The document can be read and patched throughout; only passage search
@@ -3564,7 +3787,8 @@ paths:
             then is.
 
             `processing_allowance_unavailable`: the adapter version or the
-            effective configuration is not the one the document's embedding or
+            effective configuration, the `split_paragraphs` setting of the
+            document's doc_type included, is not the one the document's embedding or
             abstract allowance was opened for; a `reprocessing_decision` not already
             given for it continues. Or the retained bytes are not
             those ingested (`source_changed`), which no decision covers. The
@@ -3605,6 +3829,11 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve that read just now -- throttling, or a transient backend
             signal. The same request may succeed on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -3681,6 +3910,11 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, or a transient backend
             signal. The same request may succeed on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -3767,6 +4001,11 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, or a transient backend
             signal. The same request may succeed on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -3827,6 +4066,15 @@ paths:
 
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -3913,6 +4161,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/documents/{document_id}/headings:
     get:
@@ -3984,6 +4241,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Edge Deletion (unlink)
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/edges/{edge_id}:
     delete:
@@ -4083,6 +4349,15 @@ paths:
   # ---------------------------------------------------------------------------
   # Maintenance / Admin (CAS-ADR-029)
   # ---------------------------------------------------------------------------
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/maintenance/reload:
     post:
@@ -4151,6 +4426,11 @@ paths:
             could not take its locks while the vault is in use. Nothing was changed
             and the vault keeps serving from its current services; the same
             request may succeed on a later attempt. Detail carries `vault_id`.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -4205,6 +4485,15 @@ paths:
           description: >-
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -4310,6 +4599,11 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, or a transient backend
             signal. The same request may succeed on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -4477,6 +4771,11 @@ paths:
             serve the operation just now -- throttling, a transient backend
             signal, an upload session it expired. The same request may succeed
             on a later attempt.
+
+
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -4557,6 +4856,15 @@ paths:
 
             `vault_migration_in_flight`: another `migrate_vault` is running
             on this vault. Detail carries `vault_id` and the time it started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -4688,6 +4996,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/maintenance/optimize-content-store:
     post:
@@ -4765,6 +5082,15 @@ paths:
             path from the top of the request, with a list position as its
             index, `detail.value` carries it, and `detail.constraint` states
             the rule it broke.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_unavailable`: the vault exists but was skipped when the server
+            started, so nothing was done. `detail.reason` says why. It needs repair
+            and a server restart, not a replacement vault.
           content:
             application/json:
               schema:
@@ -9156,20 +9482,62 @@ components:
             documents. Derived from the project metadata field at
             response time.
 
+    UnavailableVault:
+      type: object
+      required: [id, reason]
+      description: A vault that exists but is not being served.
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+          description: Vault id.
+        reason:
+          type: string
+          enum:
+            - configuration_missing
+            - configuration_invalid
+            - storage_outdated
+            - load_failed
+            - storage_absent
+            - storage_error
+          description: >-
+            Why the vault is unavailable. `configuration_missing`: no stored
+            configuration. `configuration_invalid`: the stored configuration
+            fails validation. `storage_outdated`: the vault's storage schema
+            lacks required tables or keys. `load_failed`: any other failure to load at
+            startup. `storage_absent`: the vault's storage is gone.
+            `storage_error`: its storage failed while the listing was read.
+            The server log carries the failure itself.
+
     VaultListResponse:
       type: object
       required: [vaults, count]
-      description: Response body for the vault-listing endpoint; the vaults registered with the running server.
+      description: Response body for the vault-listing endpoint; the vaults known to the running server.
       properties:
         vaults:
           type: array
           items:
             $ref: "#/components/schemas/VaultSummary"
-          description: Every registered vault.
+          description: Every vault being served.
         count:
           type: integer
           minimum: 0
           description: Number of vaults in `vaults`.
+        unavailable_vaults:
+          type: array
+          items:
+            $ref: "#/components/schemas/UnavailableVault"
+          description: >-
+            Vaults that exist but are not being served, by id. Always present,
+            and empty when there are none. Such a vault needs repair, not a
+            replacement.
+        inventory_complete:
+          type: boolean
+          default: true
+          description: >-
+            False when the server could not read its vault inventory at
+            startup, so vaults may exist that neither list names. Always
+            present, and stays false until the server restarts.
         read_meta:
           $ref: "#/components/schemas/ReadMeta"
 
@@ -16699,6 +17067,47 @@ components:
           $ref: '#/components/schemas/VaultSourceStoreUnavailableErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    VaultUnavailableErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - vault_id
+      - reason
+      properties:
+        vault_id:
+          type: string
+          description: Vault id.
+        reason:
+          type: string
+          enum:
+          - configuration_missing
+          - configuration_invalid
+          - storage_outdated
+          - load_failed
+          - storage_absent
+          - storage_error
+          description: Why the vault is unavailable.
+      description: Additional context for this refusal.
+    VaultUnavailableError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: vault_unavailable
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/VaultUnavailableErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     WritePathExistsErrorDetail:
       type: object
       additionalProperties: false
@@ -16917,6 +17326,7 @@ components:
             - vault_source_path_refused
             - vault_source_store_refused
             - vault_source_store_unavailable
+            - vault_unavailable
             - write_path_exists
             - write_path_invalid
           description: Machine-readable error code selecting this envelope.
@@ -16997,6 +17407,7 @@ components:
         - vault_source_path_refused
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         chain:
         - ambiguous_document_identifier
         - document_not_found
@@ -17009,6 +17420,7 @@ components:
         - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         create_edges:
         - document_not_found
         - edge_anchor_policy_violation
@@ -17033,6 +17445,7 @@ components:
         - undeclared_key
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         create_vault:
         - internal_error
         - invalid_parameter
@@ -17050,6 +17463,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         export_projection:
         - caller_filesystem_unavailable
         - document_not_found
@@ -17063,6 +17477,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         get_default_vault_config:
         - internal_error
         - invalid_parameter
@@ -17087,6 +17502,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         - write_path_exists
         - write_path_invalid
         get_filename_metadata:
@@ -17097,6 +17513,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         get_stack_config:
         - internal_error
         - invalid_parameter
@@ -17109,6 +17526,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         get_vault_stats:
         - internal_error
         - invalid_parameter
@@ -17116,6 +17534,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         ingest_document:
         - adapter_config_invalid
         - adapter_not_found
@@ -17181,6 +17600,7 @@ components:
         - vault_source_path_refused
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         list_directory:
         - caller_filesystem_unavailable
         - internal_error
@@ -17190,6 +17610,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         list_headings:
         - ambiguous_document_identifier
         - document_not_found
@@ -17202,6 +17623,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         list_pending_metadata:
         - internal_error
         - invalid_parameter
@@ -17209,6 +17631,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         list_staging_edges:
         - internal_error
         - invalid_parameter
@@ -17216,6 +17639,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         list_edge_types:
         - internal_error
         - invalid_parameter
@@ -17223,6 +17647,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         list_vaults:
         - internal_error
         - invalid_parameter
@@ -17239,6 +17664,7 @@ components:
         - unknown_parameter
         - vault_migration_in_flight
         - vault_not_found
+        - vault_unavailable
         optimize_vault_content_store:
         - internal_error
         - invalid_parameter
@@ -17246,6 +17672,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         read_projection:
         - ambiguous_document_identifier
         - delivery_conflict
@@ -17262,6 +17689,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         - write_path_exists
         - write_path_invalid
         read_section:
@@ -17277,6 +17705,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         recompute_abstract:
         - adapter_not_found
         - document_not_found
@@ -17302,6 +17731,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         recompute_deferred_vault_abstracts:
         - adapter_not_found
         - document_not_found
@@ -17327,6 +17757,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         recompute_pipeline:
         - adapter_config_invalid
         - adapter_not_found
@@ -17352,6 +17783,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         recompute_views:
         - caller_filesystem_unavailable
         - internal_error
@@ -17360,6 +17792,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         reload_vault:
         - internal_error
         - invalid_parameter
@@ -17371,6 +17804,7 @@ components:
         - vault_migration_in_flight
         - vault_not_found
         - vault_schema_busy
+        - vault_unavailable
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -17396,6 +17830,7 @@ components:
         - vault_source_path_refused
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         search:
         - document_not_found
         - heading_not_found
@@ -17421,6 +17856,7 @@ components:
         - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         traverse:
         - ambiguous_document_identifier
         - document_not_found
@@ -17434,6 +17870,7 @@ components:
         - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         update_lifecycles:
         - ambiguous_document_identifier
         - document_not_found
@@ -17462,6 +17899,7 @@ components:
         - unexpected_successor_id
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         update_metadata:
         - ambiguous_document_identifier
         - document_not_found
@@ -17489,6 +17927,7 @@ components:
         - undeclared_key
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         update_staging_edge:
         - internal_error
         - invalid_action
@@ -17503,6 +17942,7 @@ components:
         - tbd_policy_edge
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         update_vault_config:
         - destructive_config_change
         - internal_error
@@ -17519,6 +17959,7 @@ components:
         - vault_migration_in_flight
         - vault_not_found
         - vault_schema_busy
+        - vault_unavailable
         verify_hashes:
         - internal_error
         - invalid_parameter
@@ -17527,6 +17968,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         verify_preconditions:
         - document_not_found
         - internal_error
@@ -17536,6 +17978,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         verify_vault_drift:
         - internal_error
         - invalid_parameter
@@ -17543,6 +17986,7 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        - vault_unavailable
         verify_vault_retrieval:
         - assertions_file_invalid
         - assertions_file_not_found
@@ -17556,6 +18000,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
         verify_vault_source_files:
         - document_scope_unmatched
         - internal_error
@@ -17567,6 +18012,7 @@ components:
         - vault_not_found
         - vault_source_store_refused
         - vault_source_store_unavailable
+        - vault_unavailable
       description: Error envelope selected by code. Known codes require their declared detail; rejected input values remain arbitrary JSON. Extension codes cannot bypass a known family.
       oneOf:
       - $ref: '#/components/schemas/AdapterConfigInvalidError'
@@ -17713,6 +18159,7 @@ components:
       - $ref: '#/components/schemas/VaultSourcePathRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreUnavailableError'
+      - $ref: '#/components/schemas/VaultUnavailableError'
       - $ref: '#/components/schemas/WritePathExistsError'
       - $ref: '#/components/schemas/WritePathInvalidError'
       - $ref: '#/components/schemas/ExtensionError'
@@ -17863,6 +18310,7 @@ components:
           vault_source_path_refused: '#/components/schemas/VaultSourcePathRefusedError'
           vault_source_store_refused: '#/components/schemas/VaultSourceStoreRefusedError'
           vault_source_store_unavailable: '#/components/schemas/VaultSourceStoreUnavailableError'
+          vault_unavailable: '#/components/schemas/VaultUnavailableError'
           write_path_exists: '#/components/schemas/WritePathExistsError'
           write_path_invalid: '#/components/schemas/WritePathInvalidError'
       properties:

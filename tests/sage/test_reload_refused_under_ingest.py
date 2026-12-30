@@ -29,6 +29,7 @@ from sage.models.enums import SourceType
 from sage.models.error_contract import tool_error_schema
 from sage.models.schemas import IngestRequest, UpdateVaultConfigRequest
 from sage.services import batch_ingest
+from sage.services import ingestion as ingestion_module
 from sage.services.batch_ingest import BatchIngestService, FileDescriptor
 from tests.helpers.pipeline_wait import drain_abstraction_queue
 from tests.helpers.writer_schedules import Seam, outcome
@@ -128,7 +129,7 @@ async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
         return False
 
     async def act():
-        return await (service.list_vaults() if how == "list" else _replace(how, service, old))
+        return await (service.vault_list() if how == "list" else _replace(how, service, old))
 
     seam = Seam(monkeypatch, old.graph_store, "insert_document")
     async with seam.holding(old.ingestion_service.ingest(IngestRequest(**REQUEST))) as writer:
@@ -139,7 +140,7 @@ async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
             torn_down.setattr(old.graph_store, "storage_present", gone)
             refused = await outcome(act())
         if how == "list":
-            assert refused == []
+            assert (refused.vaults, refused.unavailable_vaults) == ([], [])
             assert "eviction deferred" in caplog.text
             assert "Registry reconcile" not in caplog.text
         else:
@@ -151,7 +152,10 @@ async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
 
     monkeypatch.setattr(old.graph_store, "storage_present", gone)
     ended = await outcome(act())
-    assert ended == [] if how == "list" else isinstance(ended, VaultNotFoundError)
+    if how == "list":
+        assert (ended.vaults, ended.unavailable_vaults) == ([], [])
+    else:
+        assert isinstance(ended, VaultNotFoundError)
     assert "test_vault" not in vaults
 
 
@@ -187,14 +191,15 @@ async def test_refused_while_a_re_ingest_shares_a_running_repairs_claim(
     """Rival: reading a claim that carries an attempt as work already queued.
 
     The re-ingest joins the claim and records its own attempt on it while the
-    repair request still runs.
+    repair request still runs. A recompute is held while it reads the source,
+    because it writes under the document's lock, which a re-ingest needs.
     """
     service, vaults = registry
     old = vaults["test_vault"]
     ingestion = old.ingestion_service
     document = (await ingestion.ingest(IngestRequest(**REQUEST))).document
     target, held = (
-        (old.graph_store, "update_document")
+        (ingestion_module, "_run_inspected_projection")
         if operation == "recompute_pipeline"
         else (ingestion, "_stamp_pipeline_status")
     )

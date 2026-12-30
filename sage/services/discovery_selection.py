@@ -39,8 +39,13 @@ def selection_identity(
     adapter_configuration: dict | None = None,
     fact_configuration: dict | None = None,
     inspected_source_hash: str | None = None,
+    split_paragraphs: bool = False,
 ) -> SelectionIdentity:
-    """Capture effective immutable configuration; reject an unusable identity early."""
+    """Capture effective immutable configuration; reject an unusable identity early.
+
+    ``split_paragraphs`` is named only when set, so work done without it keeps
+    the identity it always had.
+    """
     from sage.source_adapters.structure import FactLimits
 
     source_hash = _SOURCE_HASH_ADAPTER.validate_python(
@@ -58,6 +63,8 @@ def selection_identity(
         "adapter": adapter_configuration or {},
         "facts": fact_configuration if fact_configuration is not None else asdict(FactLimits()),
     }
+    if split_paragraphs:
+        configuration["split_paragraphs"] = True
 
     check_configuration_tree(configuration)
     configuration_json = json.dumps(
@@ -142,6 +149,7 @@ def select_discovery(
     inspected_source_hash: str | None = None,
     excerpt_limit: int | None = None,
     token_limit: int | None = None,
+    split_paragraphs: bool = False,
 ) -> EvidencePackage:
     """Inspect bounded facts, deduplicate full inputs, then fairly select authored text.
 
@@ -183,6 +191,7 @@ def select_discovery(
         adapter_configuration=adapter_configuration,
         fact_configuration=fact_configuration,
         inspected_source_hash=inspected_source_hash,
+        split_paragraphs=split_paragraphs,
     )
     candidates: dict[str, _Candidate] = {}
     priorities: list[tuple[int, str]] = []
@@ -226,7 +235,8 @@ def select_discovery(
             boundary = fact.location
             regions.add(fact.region)
             fields.add(group)
-            classification = classify(fact.value)
+            # A paragraph is a passage to be found, even one that is only a number.
+            classification = "text" if split_paragraphs else classify(fact.value)
             inventory[(*group, classification)] += 1
             # Machine-shaped scalar values contribute observations. Their authored
             # field paths remain attached to retained text; no domain meaning applies.

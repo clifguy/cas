@@ -759,14 +759,24 @@ def test_core_api_vault_reads_fails_on_wrong_shape() -> None:
 
 
 @_NEEDS_RUNTIME
-def test_core_api_vault_reads_skips_when_no_vault_available() -> None:
+@pytest.mark.parametrize(
+    "listing",
+    [
+        '{"vaults":[],"count":0}',
+        '{"vaults":[],"count":0,"unavailable_vaults":[{"id":"cas","reason":"load_failed"}],'
+        '"inventory_complete":true}',
+    ],
+    ids=["none", "only-an-unavailable-vault"],
+)
+def test_core_api_vault_reads_skips_when_no_vault_available(listing: str) -> None:
     """An empty vault registry is vault_load's failure to report, not this
-    check's -- it SKIPs so one root cause does not over-paint the matrix.
+    check's -- it SKIPs so one root cause does not over-paint the matrix. A
+    vault the server lists as unavailable is not one the sweep can read.
     """
 
     def empty_vaults(method: str, path: str, body: bytes) -> tuple[int, str, dict[str, str]]:
         if path.split("?", 1)[0] == "/sage_vaults":
-            return 200, '{"vaults":[],"count":0}', {}
+            return 200, listing, {}
         return _green(method, path, body)
 
     with serve(empty_vaults) as url:

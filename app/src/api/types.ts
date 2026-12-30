@@ -123,9 +123,25 @@ export interface VaultSummary {
   projects: string[];
 }
 
+export type VaultUnavailableReason =
+  | 'configuration_missing'
+  | 'configuration_invalid'
+  | 'storage_outdated'
+  | 'load_failed'
+  | 'storage_absent'
+  | 'storage_error';
+
+export interface UnavailableVault {
+  id: string;
+  reason: VaultUnavailableReason;
+}
+
 export interface VaultListResponse {
   vaults: VaultSummary[];
   count: number;
+  unavailable_vaults: UnavailableVault[];
+  // False when the server could not read its vault inventory at startup.
+  inventory_complete: boolean;
   // Names the build that answered; no configuration fingerprint, since the
   // list spans every vault.
   read_meta?: ReadMeta;

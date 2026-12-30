@@ -51,8 +51,8 @@ TOOL_CEILINGS: Final[dict[str, int]] = {
 
 #: Ceiling on the summed presented size of every tool a surface registers.
 SURFACE_CEILINGS: Final[dict[str, int]] = {
-    "sage": 107_182,
-    "sage_maint": 34_598,
+    "sage": 107_939,
+    "sage_maint": 34_801,
 }
 
 #: A named or surface ceiling further than this above its measurement is slack.
