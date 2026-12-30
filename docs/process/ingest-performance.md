@@ -32,6 +32,12 @@ its own context so embedding waits can be compared with bulk work.
 | Stage | What is measured |
 | --- | --- |
 | `pipeline.queue` | Enqueued job creation through processing entry |
+| `retain.lookup` | Graph lookup of a document already holding the delivered bytes |
+| `store.stat` | Check whether a candidate file name is taken in the document store |
+| `store.upload` | Upload of the source to the document store, including any retry |
+| `store.collision_hash` | Download and hash of the file already holding a candidate name |
+| `store.exists` | Check that a retained source is present before reading it for projection |
+| `store.read_back` | Download of a retained source for projection |
 | `projection.queue/execute` | Executor entry wait and projection work |
 | `passages.queue/execute` | Executor entry wait and passage construction/sizing |
 | `sizing.tokenizer_lock/tokenize` | Lock wait and actual sizing tokenization |
@@ -55,6 +61,13 @@ Transaction exit success is recorded only after the real exit returns; commit
 failure is recorded as failure. Status counters distinguish failed pipelines even
 when the service returns its document rather than raising.
 
+The `store.*` stages time requests to the document store. Where the filesystem holds
+the sources, only `store.exists` can appear, when a retained file is missing. For a
+newly uploaded Markdown file the record also counts whether the store's own
+`quickXorHash` agrees with the file that was sent, as `store.upload_hash.match`,
+`store.upload_hash.mismatch` or `store.upload_hash.absent`. The count is an
+observation and does not affect the ingest.
+
 Token totals come from actual preprocessing attention masks, after the model's
 configured truncation and excluding padding; they are not an estimate from bytes.
 Sizing is a different operation. Token length minimum/maximum and aggregate totals
@@ -62,11 +75,12 @@ are bounded observations, not a retained per-passage histogram. Missing values a
 unknown. Provider input/output usage is recorded when returned. Server-side prefill,
 decode and SDK-internal retry counts are not inferred from request wall time.
 
-Each operation retains at most 32 named stage/count/range keys plus an overflow
-bucket, rather than a record per passage. No text, paths, exception messages or
-credentials are included. A cancelled request's summary waits for already-submitted
-worker work to drain; its outcome remains cancelled. The existing timing setting
-can disable these observations. Measure enabled/disabled overhead before accepting
+Each operation retains at most 64 named stage/count/range keys plus an overflow
+bucket, rather than a record per passage. The limit is kept above the number of
+stage names in the code, so no stage falls into the overflow. No text, paths,
+exception messages or credentials are included. A cancelled request's summary waits
+for already-submitted worker work to drain; its outcome remains cancelled. The
+existing timing setting can disable these observations. Measure enabled/disabled overhead before accepting
 Azure throughput results. Normal console-log retention/ingestion charges still apply.
 
 ## Model-call benchmark

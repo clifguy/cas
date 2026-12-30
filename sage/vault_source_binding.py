@@ -41,6 +41,7 @@ from typing import ContextManager, Protocol, runtime_checkable
 
 from sage.adapters.interfaces import source_path_key
 from sage.config import SageCoreConfig, StackDocumentStoreConfig
+from sage.instrumentation.performance import span
 
 logger = logging.getLogger(__name__)
 
@@ -1440,13 +1441,18 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         ``create`` a free name is left free, and the answer is False.
         """
         client = self._get_client()
-        if client.source_item(vault_id, rel) is None:  # type: ignore[attr-defined]
+        with span("store.stat"):
+            free = client.source_item(vault_id, rel) is None  # type: ignore[attr-defined]
+        if free:
             if not create:
                 return False
             kwargs = {} if created is None else {"created": lambda version: created(rel, version)}
-            if client.upload_source(vault_id, rel, source_path, new=True, **kwargs):  # type: ignore[attr-defined]
+            with span("store.upload"):
+                stored = client.upload_source(vault_id, rel, source_path, new=True, **kwargs)  # type: ignore[attr-defined]
+            if stored:
                 return True
-        return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
+        with span("store.collision_hash"):
+            return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
 
     def write_source(
         self, vault_id: str, storage_root: Path, source_path: str, source_file: Path
