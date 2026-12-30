@@ -53,7 +53,7 @@ def test_a2_enabled_block_round_trips_and_forbids_unknown_keys() -> None:
     assert cfg.auth.audience == "api://sage"
     # Defaults preserved.
     assert cfg.auth.required_scopes == ["Sage.Access"]
-    assert cfg.auth.required_roles == ["Sage.ReadWrite", "Sage.Reader"]
+    assert cfg.auth.required_roles == ["Sage.ReadWrite"]
 
     with pytest.raises(ValidationError):
         SageCoreConfig.model_validate({"auth": {"enabled": True, "bogus": 1}})
