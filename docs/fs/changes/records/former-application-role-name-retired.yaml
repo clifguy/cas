@@ -10,4 +10,7 @@ for_callers: >-
   the default, or applications are refused with a 403. Deploy it with
   auth.required_roles set to Sage.ReadWrite and Sage.Reader, rename the role, wait 24
   hours for tokens carrying the old name to expire, and only then remove the setting.
+  To restore a release before 3.17 after the rename, first set auth.required_roles to
+  both names and leave the role as it is; this replaces the advice in 3.17 to rename
+  the role back first.
   Follow "Renaming the application role" in docs/process/entra-app-registrations.md.
