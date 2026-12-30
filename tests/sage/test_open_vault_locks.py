@@ -201,6 +201,15 @@ async def _has_table(conn, schema: str, table: str) -> bool:
             id="bootstrap-trigger",
         ),
         pytest.param(
+            'DROP TRIGGER trg_documents_named_write_time ON "{schema}".documents; '
+            'DROP TRIGGER trg_documents_keep_named_write_time ON "{schema}".documents',
+            [
+                (_has_trigger, "documents", "trg_documents_named_write_time"),
+                (_has_trigger, "documents", "trg_documents_keep_named_write_time"),
+            ],
+            id="named-write-time-triggers",
+        ),
+        pytest.param(
             'DROP TABLE "{schema}".chunks',
             [
                 (_has_table, "chunks"),
@@ -255,6 +264,12 @@ _TRIGGER_TEXTS = {
     "trg_tier3_chain_head_on_supersedes": (
         "982551a67aac38c4d42489a1ed476fffecd129edb4e988b5f16d36f9e3b7cc66"
     ),
+    "trg_documents_named_write_time": (
+        "4cf8fb4873a1d6509443d2c94bd4a7b7d1e4d5979043188faadf4e3f9d929744"
+    ),
+    "trg_documents_keep_named_write_time": (
+        "ad655049c4babb92ed8627b0e0a68888b9eecab9cd402c56bbad2a626e514647"
+    ),
 }
 
 
@@ -263,6 +278,7 @@ def test_a_trigger_keeps_its_text_or_takes_a_new_name():
         statement
         for statement in (
             *schema_module.EDGE_TYPE_FUNCTIONS_AND_TRIGGERS,
+            *schema_module.NAMED_WRITE_TIME_FUNCTIONS_AND_TRIGGERS,
             graph_store_module._CHAIN_HEAD_TRIGGER_DDL,
         )
         if statement.lstrip().startswith("CREATE OR REPLACE TRIGGER")

@@ -2888,11 +2888,14 @@ class PostgresGraphStore(GraphStore):
             # One row per key: its named writes first, newest first, so an
             # unnamed later write does not hide an earlier name. Timestamps are
             # stored as ISO text and compared as timestamps, not as strings.
+            # A modification counts from its named write: ``updated_at`` also moves
+            # when a document is processed, which names no one.
             rows = await self._fetch_tuples(
                 "SELECT DISTINCT ON (key) key, name FROM ("
                 "SELECT created_by AS key, created_by_name AS name, created_at AS ts "
                 "FROM documents "
-                "UNION ALL SELECT last_modified_by, last_modified_by_name, updated_at "
+                "UNION ALL SELECT last_modified_by, last_modified_by_name, "
+                "COALESCE(last_modified_at, updated_at) "
                 "FROM documents "
                 "UNION ALL SELECT created_by, created_by_name, created_at "
                 "FROM edges WHERE created_by IS NOT NULL"

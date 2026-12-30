@@ -175,6 +175,7 @@ CREATE TABLE IF NOT EXISTS documents (
     last_modified_client text,
     last_modified_agent jsonb,
     updated_at text NOT NULL,
+    last_modified_at text,
     projected_at text,
     indexed_at text,
     source_modified_at text,
@@ -310,6 +311,48 @@ CREATE OR REPLACE TRIGGER trg_edges_edge_type_writable
 CREATE OR REPLACE TRIGGER trg_staging_edges_edge_type_writable
     AFTER INSERT OR UPDATE OF edge_type ON staging_edges
     FOR EACH ROW EXECUTE FUNCTION trg_fn_edge_type_writable();
+""",
+)
+
+# When ``last_modified_by`` last wrote a document. ``updated_at`` cannot say,
+# because processing moves it without naming a writer. The two agree until
+# processing first moves ``updated_at``, so null means "still ``updated_at``":
+# a new row needs nothing here, and neither does a row from before the column.
+#
+# Triggers keep it rather than each statement that writes a document, so a write
+# added later, or one from an older server on the same vault, is covered too.
+# A column trigger fires on being assigned, not on changing, so a second write
+# by the same person counts. Either trigger may fire first: the named write
+# always sets the time, and the other only fills in a missing one.
+NAMED_WRITE_TIME_FUNCTIONS_AND_TRIGGERS = (
+    """\
+CREATE OR REPLACE FUNCTION trg_fn_documents_named_write_time() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+    NEW.last_modified_at := NEW.updated_at;
+    RETURN NEW;
+END;
+$fn$;
+""",
+    """\
+CREATE OR REPLACE FUNCTION trg_fn_documents_keep_named_write_time() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+    NEW.last_modified_at := OLD.updated_at;
+    RETURN NEW;
+END;
+$fn$;
+""",
+    """\
+CREATE OR REPLACE TRIGGER trg_documents_named_write_time
+    BEFORE UPDATE OF last_modified_by ON documents
+    FOR EACH ROW EXECUTE FUNCTION trg_fn_documents_named_write_time();
+""",
+    """\
+CREATE OR REPLACE TRIGGER trg_documents_keep_named_write_time
+    BEFORE UPDATE OF updated_at ON documents
+    FOR EACH ROW WHEN (NEW.last_modified_at IS NULL)
+    EXECUTE FUNCTION trg_fn_documents_keep_named_write_time();
 """,
 )
 
@@ -664,6 +707,10 @@ ADDITIVE_COLUMNS: tuple[str, ...] = (
     # default records. A constant default is catalog-only, so this is safe on
     # every vault open whatever the table's size.
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS version_token bigint NOT NULL DEFAULT 1;",
+    # The time of the last named write, where processing has moved ``updated_at``
+    # since. Nullable with no default: null is what "``updated_at`` still is that
+    # time" means, so an existing vault needs no backfill.
+    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS last_modified_at text;",
 )
 
 
@@ -866,6 +913,7 @@ def schema_statements(
     statements.append(vault_config_table_ddl(schema))
     statements += ddl_statements()
     statements.extend(EDGE_TYPE_FUNCTIONS_AND_TRIGGERS)
+    statements.extend(NAMED_WRITE_TIME_FUNCTIONS_AND_TRIGGERS)
     return statements
 
 

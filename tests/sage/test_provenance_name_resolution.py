@@ -21,21 +21,33 @@ Anti-coincidental-pass discipline:
   client fields shows as a resolution hint.
 * The facet label test slices to a document written under the former name, so
   labels read from the slice or from the stored snapshot fail.
+* Every test of an unnamed write first shows that the write moved
+  ``updated_at`` past the newer named write, so one that moved nothing fails
+  rather than passing.
+* A named write that also creates a document or an edge would name its writer
+  through the new record alone, so the time kept on the modified row is checked
+  as well as the name.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from sage.adapters.content_store_postgres import PostgresContentStore
+from sage.adapters.interfaces import Chunk
 from sage.auth import AuthenticatedPrincipal
 from sage.config import SageCoreConfig, StackAuthConfig, VaultConfig
 from sage.models.enums import EdgeType, PipelineStatus, SourceType
-from sage.models.schemas import AssertedAgent, Document
-from tests.helpers.pipeline_wait import drain_vaults
+from sage.models.schemas import AssertedAgent, Document, IngestRequest
+from sage.storage.postgres.graph_store import PostgresGraphStore
+from sage.storage.postgres.pool import pool_from_conninfo
+from tests.helpers.pipeline_wait import drain_abstraction_queue, drain_vaults
 from tests.helpers.write_attribution import (
     VAULT,
     client,
@@ -47,6 +59,7 @@ from tests.helpers.write_attribution import (
     seed,
 )
 from tests.sage.conftest import stored_test_edge
+from tests.sage.test_open_vault_locks import _open, _private_schema
 
 _OWNER = "owner-o"
 _TID = "tid-1"
@@ -125,10 +138,12 @@ async def _ingest(app, token: str, tmp_vault_dir, name: str) -> str:
             f"/sage_vaults/{VAULT}/documents", json={"source": source, "source_type": "markdown"}
         )
     assert resp.status_code in (200, 201), resp.text
-    # Processing moves ``updated_at``, which orders the names these tests read,
-    # so each document is finished before the next write.
-    await drain_vaults(app.state.vault_registry, [VAULT])
     return resp.json()["document"]["id"]
+
+
+async def _processed(app) -> None:
+    """Wait until every document is indexed, which only a passage search needs."""
+    await drain_vaults(app.state.vault_registry, [VAULT])
 
 
 async def _retitle(app, token: str, doc_id: str) -> None:
@@ -342,6 +357,8 @@ async def test_t5_a_latest_name_resolves_to_the_key_and_finds_former_name_writes
     auth_app, tmp_vault_dir, surface, search_mode
 ) -> None:
     docs = await _renamed_alice(auth_app, tmp_vault_dir)
+    if "query" in search_mode:
+        await _processed(auth_app)
 
     body = {
         **search_mode,
@@ -400,6 +417,8 @@ async def test_t8_a_key_filters_exactly_and_reports_no_resolution(
     auth_app, tmp_vault_dir, body
 ) -> None:
     docs = await _renamed_alice(auth_app, tmp_vault_dir)
+    if "query" in body:
+        await _processed(auth_app)
 
     response = await _search(
         auth_app, "rest", {**body, "filters": {"provenance": {"created_by": _ALICE}}}
@@ -540,3 +559,346 @@ async def test_t14_the_search_description_states_both_paths(auth_app) -> None:
     assert "facet_fields" in description
     assert "created_by" in description
     assert "last_modified_by" in description
+
+
+# --------------------------------------------------------------------------
+# Order: names follow the time of the named write, not of later processing
+# --------------------------------------------------------------------------
+
+
+async def _times(store, doc_id: str) -> tuple[datetime | None, datetime]:
+    """When the stored writer wrote, if kept apart, and when the row last changed."""
+    row = await store._fetch_one(
+        "SELECT last_modified_at, updated_at FROM documents WHERE id = %s", (doc_id,)
+    )
+    named = row["last_modified_at"]
+    return (
+        None if named is None else datetime.fromisoformat(named),
+        datetime.fromisoformat(row["updated_at"]),
+    )
+
+
+async def _updated_at(store, doc_id: str) -> datetime:
+    return (await store.get_document(doc_id)).updated_at
+
+
+class _Surface:
+    """One client surface, so a test makes every call through the same one."""
+
+    def __init__(self, app, name: str) -> None:
+        self.app, self.name = app, name
+
+    async def ingest(self, token: str, source: str) -> str:
+        body = {"source": source, "source_type": "markdown"}
+        if self.name == "mcp":
+            result = await mcp_call(self.app, token, "ingest_document", {"vault_id": VAULT, **body})
+            return result["id"]
+        return (await self._post(token, "/documents", body))["document"]["id"]
+
+    async def recompute(self, token: str, doc_id: str) -> None:
+        if self.name == "mcp":
+            result = await mcp_call(
+                self.app, token, "recompute_pipeline", {"vault_id": VAULT, "document_id": doc_id}
+            )
+            assert "error" not in result, result
+            return
+        await self._post(token, f"/documents/{doc_id}/recompute-pipeline", None)
+
+    async def search(self, body: dict) -> dict:
+        if self.name == "mcp":
+            return await mcp_call(self.app, "svc", "search", {"vault_id": VAULT, **body})
+        return await self._post("svc", "/discover", body)
+
+    async def _post(self, token: str, path: str, body: dict | None) -> dict:
+        async with client(self.app, token, _CLAUDE_UA) as c:
+            resp = await c.post(f"/sage_vaults/{VAULT}{path}", json=body)
+        assert resp.is_success, resp.text
+        return resp.json()
+
+
+async def _assert_resolves_to_the_current_name(surface: _Surface, found: set[str]) -> None:
+    def by_name(name: str) -> dict:
+        return {
+            "mode": "catalog",
+            "limit": 100,
+            "filters": {"provenance": {"created_by": name}},
+        }
+
+    assert _ids(await surface.search(by_name(_ALICE_NEW))) == found
+    assert _ids(await surface.search(by_name(_ALICE_OLD))) == set()
+    facets = await surface.search({"target": "facets", "facet_fields": ["created_by"]})
+    (row,) = facets["results"]
+    assert row["labels"][_ALICE] == _ALICE_NEW
+
+
+@_SURFACES
+async def test_t15_recomputing_an_old_document_does_not_bring_back_a_former_name(
+    auth_app, tmp_vault_dir, surface
+) -> None:
+    store = auth_app.state.vault_registry[VAULT].graph_store
+    async with AsyncExitStack() as stack:
+        if surface == "mcp":
+            await stack.enter_async_context(mcp_running(auth_app))
+        calls = _Surface(auth_app, surface)
+        old = await calls.ingest("alice-old", seed(tmp_vault_dir, "old.md"))
+        renamed = await calls.ingest("alice-new", seed(tmp_vault_dir, "new.md"))
+        await _processed(auth_app)
+
+        await calls.recompute("svc", old)
+        await _processed(auth_app)
+
+        assert await _updated_at(store, old) > await _updated_at(store, renamed)
+        await _assert_resolves_to_the_current_name(calls, {old, renamed})
+
+
+@_SURFACES
+async def test_t16_a_rename_during_processing_outlasts_the_processing(
+    auth_app, tmp_vault_dir, monkeypatch, surface
+) -> None:
+    services = auth_app.state.vault_registry[VAULT]
+    store = services.graph_store
+    entered, release = asyncio.Event(), asyncio.Event()
+    async with AsyncExitStack() as stack:
+        if surface == "mcp":
+            await stack.enter_async_context(mcp_running(auth_app))
+        calls = _Surface(auth_app, surface)
+        other = await calls.ingest("bob", seed(tmp_vault_dir, "bob.md"))
+        await _processed(auth_app)
+
+        embed = services.ingestion_service._embed_chunks
+
+        async def held(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await embed(*args, **kwargs)
+
+        monkeypatch.setattr(services.ingestion_service, "_embed_chunks", held)
+        try:
+            old = await calls.ingest("alice-old", seed(tmp_vault_dir, "old.md"))
+            await asyncio.wait_for(entered.wait(), 10)
+            # The rename shows on a finished document, so nothing is processed
+            # after ``old`` that could move the newer name's time as well.
+            await _retitle(auth_app, "alice-new", other)
+            assert await _updated_at(store, old) < await _updated_at(store, other)
+        finally:
+            release.set()
+        await _processed(auth_app)
+
+        assert await _updated_at(store, old) > await _updated_at(store, other)
+        await _assert_resolves_to_the_current_name(calls, {old})
+
+
+async def _recompute(service, content, doc_id: str) -> None:
+    await service.recompute_pipeline(doc_id)
+    await drain_abstraction_queue(service)
+
+
+async def _reabstract(service, content, doc_id: str) -> None:
+    await service.reabstract(doc_id)
+    await drain_abstraction_queue(service)
+
+
+async def _stamp_status(service, content, doc_id: str) -> None:
+    attempt = (await service._store.get_document(doc_id)).processing_coverage.attempt
+    await service._stamp_pipeline_status(
+        doc_id, PipelineStatus.FAILED, {"pipeline_error": "x"}, expected_attempt=attempt
+    )
+
+
+async def _stamp_status_unfenced(service, content, doc_id: str) -> None:
+    await service._stamp_pipeline_status(doc_id, PipelineStatus.ABSTRACTION_COMPLETE)
+
+
+async def _under_way(service, doc_id: str) -> None:
+    """Leave the document mid-processing without moving ``updated_at``."""
+    await service._store.update_document(
+        doc_id,
+        {"pipeline_status": PipelineStatus.ABSTRACTION_IN_PROGRESS.value},
+        advance_version=False,
+    )
+
+
+async def _settle_interrupted(service, content, doc_id: str) -> None:
+    await _under_way(service, doc_id)
+    await service._restamp_interrupted({doc_id: None})
+
+
+async def _rewrite_artifacts(service, content, doc_id: str) -> None:
+    await _under_way(service, doc_id)
+    await content.index_chunks(
+        doc_id, [Chunk(document_id=doc_id, heading_path="H", content="again", chunk_index=0)]
+    )
+
+
+async def _publish_abstract(service, content, doc_id: str) -> None:
+    await service.update_semantic_abstract(doc_id, "A replacement abstract.")
+
+
+async def _unnamed_sql(service, content, doc_id: str) -> None:
+    """A write nobody has written yet, which knows nothing of names."""
+    async with service._store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE documents SET updated_at = %s WHERE id = %s",
+            (datetime.now(timezone.utc).isoformat(), doc_id),
+        )
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        _recompute,
+        _reabstract,
+        _stamp_status,
+        _stamp_status_unfenced,
+        _settle_interrupted,
+        _rewrite_artifacts,
+        _publish_abstract,
+        _unnamed_sql,
+    ],
+)
+async def test_t17_a_write_without_a_writer_keeps_the_time_of_the_named_write(
+    ingestion_service, pg_pool, tmp_vault_dir, write
+) -> None:
+    service, store = ingestion_service, ingestion_service._store
+    content = service._content_store = PostgresContentStore(pg_pool)
+    source = tmp_vault_dir / "old.md"
+    source.write_text("# Old\n\nBody.")
+    doc_id = (await service.ingest(IngestRequest(source=str(source)))).document.id
+    await drain_abstraction_queue(service)
+
+    async def named(name: str) -> datetime:
+        at = datetime.now(timezone.utc)
+        updates = {"last_modified_by": _ALICE, "last_modified_by_name": name}
+        target = doc_id if name == _ALICE_OLD else "0000abcd_d_new"
+        await store.update_document(target, {**updates, "updated_at": at.isoformat()})
+        return at
+
+    await store.insert_document(_doc("0000abcd_d_new", _T0))
+    written = await named(_ALICE_OLD)
+    renamed = await named(_ALICE_NEW)
+    assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
+
+    # As on a new row, or one from before the column: no time is kept yet.
+    async with store._pool.connection() as conn:
+        await conn.execute("UPDATE documents SET last_modified_at = NULL WHERE id = %s", (doc_id,))
+
+    # Twice, because the second finds the time already kept.
+    for _ in range(2):
+        before = await _updated_at(store, doc_id)
+        await write(service, content, doc_id)
+        assert await _updated_at(store, doc_id) > max(before, renamed), "control: it moved"
+
+    assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
+    assert (await _times(store, doc_id))[0] == written
+
+
+_NAMED_WRITES = {
+    "force-reingest": lambda old, other: (
+        "/documents",
+        {"source": "old.md", "source_type": "markdown", "force": True},
+    ),
+    "metadata": lambda old, other: (
+        "/metadata",
+        {"items": [{"document_id": old, "title": "Retitled"}]},
+    ),
+    "lifecycle": lambda old, other: (
+        "/lifecycles",
+        {"items": [{"document_id": old, "action": "complete"}]},
+    ),
+    "lifecycle-supersede": lambda old, other: (
+        "/lifecycles",
+        {"items": [{"document_id": old, "action": "supersede", "successor_id": other}]},
+    ),
+    "ingest-supersede": lambda old, other: (
+        "/documents",
+        {"source": "next.md", "source_type": "markdown", "predecessor_id": old},
+    ),
+    "new-document": lambda old, other: (
+        "/documents",
+        {"source": "next.md", "source_type": "markdown"},
+    ),
+}
+
+
+@pytest.mark.parametrize("write", _NAMED_WRITES)
+async def test_t18_a_later_named_write_still_sets_the_latest_name(
+    auth_app, tmp_vault_dir, write
+) -> None:
+    """Alice's name goes back to the former one, on a document processed since."""
+    store = auth_app.state.vault_registry[VAULT].graph_store
+    docs = await _renamed_alice(auth_app, tmp_vault_dir)
+    await _processed(auth_app)
+    calls = _Surface(auth_app, "rest")
+    assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
+    kept, _ = await _times(store, docs["old"])
+    assert kept is not None, "control: the time is already kept apart"
+
+    seed(tmp_vault_dir, "next.md")
+    began = datetime.now(timezone.utc)
+    path, body = _NAMED_WRITES[write](docs["old"], docs["other"])
+    result = await calls._post("alice-old", path, body)
+    assert not result.get("failure_count"), result
+    await _processed(auth_app)
+
+    assert (await store.latest_principal_names())[_ALICE] == _ALICE_OLD
+    named, _ = await _times(store, docs["old"])
+    assert (named == kept) if write == "new-document" else (named >= began)
+
+
+async def test_t18b_a_named_write_nobody_has_written_yet_sets_the_latest_name(
+    ingestion_service,
+) -> None:
+    """Plain SQL that knows nothing of the kept time, by the writer already stored."""
+    store = ingestion_service._store
+    row = {"last_modified_by": _ALICE, "last_modified_by_name": _ALICE_NEW}
+    await store.insert_document(_doc("0000abcd_d_other", _at(2), **row))
+    row["last_modified_by_name"] = _ALICE_OLD
+    await store.insert_document(_doc("0000abcd_d_target", _at(1), **row))
+    await store.update_document("0000abcd_d_target", {"updated_at": _at(3).isoformat()})
+    assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
+
+    async with store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE documents SET last_modified_by = %s, updated_at = %s WHERE id = %s",
+            (_ALICE, _at(4).isoformat(), "0000abcd_d_target"),
+        )
+
+    assert (await store.latest_principal_names())[_ALICE] == _ALICE_OLD
+    assert await _times(store, "0000abcd_d_target") == (_at(4), _at(4))
+
+
+async def test_t19_a_vault_from_before_the_time_was_kept_opens_and_keeps_its_order(
+    pg_dsn,
+) -> None:
+    """No step beyond opening it, and no order changed by opening it."""
+    former = ("0000abcd_d_old", _at(1), _ALICE_OLD)
+    current = ("0000abcd_d_new", _at(2), _ALICE_NEW)
+    async with _private_schema(pg_dsn) as schema:
+        pool = pool_from_conninfo(pg_dsn, search_path=f"{schema},public")
+        await pool.open()
+        try:
+            store = PostgresGraphStore(pool)
+            for doc_id, at, name in (former, current):
+                await store.insert_document(
+                    _doc(doc_id, at, last_modified_by=_ALICE, last_modified_by_name=name)
+                )
+            async with pool.connection() as conn:
+                # Dropping the column takes no trigger with it unless the trigger
+                # names the column, so both go by name.
+                cursor = await conn.execute(
+                    "SELECT tgname FROM pg_trigger "
+                    "WHERE tgrelid = 'documents'::regclass AND NOT tgisinternal"
+                )
+                for (name,) in await cursor.fetchall():
+                    await conn.execute(f'DROP TRIGGER "{name}" ON documents CASCADE')
+                await conn.execute("ALTER TABLE documents DROP COLUMN last_modified_at")
+
+            await _open(pg_dsn, schema)
+
+            assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
+            assert await _times(store, former[0]) == (None, former[1])
+            await store.update_document(former[0], {"updated_at": _at(9).isoformat()})
+            assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
+            assert await _times(store, former[0]) == (former[1], _at(9))
+        finally:
+            await pool.close()
