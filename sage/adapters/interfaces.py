@@ -1008,7 +1008,8 @@ class BoundedEvidenceText(str):
     text; the package builder preserves the prior authored/context baseline.
 
     ``names_value_kinds`` records that a field label names kinds of value the
-    field holds, which a provider answers with one more instruction.
+    field holds, which a provider answers with one more instruction and a
+    reminder after the source.
     """
 
     def __new__(

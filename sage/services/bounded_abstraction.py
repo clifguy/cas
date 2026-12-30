@@ -138,8 +138,10 @@ def abstraction_request(
         )
 
     def cost(value: str, excerpts: tuple) -> int:
-        system = _format_system_prompt(doc_type, bounded=True, value_kinds=names_kinds(excerpts))
-        return len((system + wrap_source_document(value)).encode()) + 1024
+        kinds = names_kinds(excerpts)
+        system = _format_system_prompt(doc_type, bounded=True, value_kinds=kinds)
+        sent = wrap_source_document(BoundedEvidenceText(value, names_value_kinds=kinds))
+        return len((system + sent).encode()) + 1024
 
     def request_cost(excerpts: tuple) -> int:
         plain = cost(render(excerpts), excerpts)

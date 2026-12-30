@@ -359,9 +359,11 @@ reports the values as missing. The label of such a field therefore names the kin
 holds, as in `Source field: column:2 (numbers)`, or in a `value_type` key of a hybrid
 record. It gives no count and no value, and nulls are not named. Any field with such a value is
 labelled, including a prose section or a notes column where one bare number stands among
-supplied text. An instruction to
-describe the field by what it records is added to the prompt only when such a label is
-present, and both count toward the prompt allowance. The kinds are not authored text:
+supplied text. When such a label is present, and only then, an instruction to describe
+the field by what it records is added to the prompt, and a short reminder that the source
+does give those values follows the framed source. The reminder repeats the point because
+a model otherwise tends to describe the heading it has just read as empty. The label,
+instruction and reminder all count toward the prompt allowance. The kinds are not authored text:
 they cannot attest an acronym expansion.
 
 A Word template is a deliberate exception to "authored": its content is mostly its
