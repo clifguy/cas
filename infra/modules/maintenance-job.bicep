@@ -75,6 +75,15 @@ param keyVaultUri string
 @description('Claude model id the hosted abstraction provider generates with. Threaded from the same deploy parameter the container apps receive, so the job and the running stack cannot drift to different models.')
 param abstractionModel string
 
+@description('Route the hosted abstraction provider takes: anthropic or foundry.')
+param abstractionProvider string
+
+@description('Name of the Foundry resource; empty unless that route is selected.')
+param foundryResourceName string
+
+@description('Largest input one abstraction request may carry; zero unless the Foundry route is selected.')
+param abstractionMaxInputTokens int
+
 // The SAGE identity's name is the Postgres role the job connects as, derived from
 // the identity resource id — the same derivation the container-apps and bootstrap
 // modules apply for each app's libpq user.
@@ -170,21 +179,29 @@ resource maintenanceJob 'Microsoft.App/jobs@2024-03-01' = {
               name: 'SHAREPOINT_ROOT_PATH'
               value: vaultSourceRootPath
             }
-            // Abstraction coordinates for the bulk reabstract command. The API
-            // key itself is never carried here: the job reads it from Key Vault
-            // under the SAGE identity, whose grant the container-apps module
-            // already declares.
+            // Abstraction coordinates for the bulk reabstract command. No
+            // credential is carried here: the job runs as the SAGE identity,
+            // which reads the API key from Key Vault on one route and is itself
+            // authorized on the Foundry resource on the other.
             {
               name: 'SAGE_KEY_VAULT_URI'
               value: keyVaultUri
             }
             {
               name: 'ABSTRACTION_PROVIDER'
-              value: 'anthropic'
+              value: abstractionProvider
             }
             {
               name: 'ABSTRACTION_MODEL'
               value: abstractionModel
+            }
+            {
+              name: 'ABSTRACTION_FOUNDRY_RESOURCE'
+              value: foundryResourceName
+            }
+            {
+              name: 'ABSTRACTION_MAX_INPUT_TOKENS'
+              value: abstractionMaxInputTokens == 0 ? '' : string(abstractionMaxInputTokens)
             }
           ]
           // Matches the SAGE app's allocation, and for the same reason. The purge

@@ -1240,6 +1240,22 @@ class AbstractionInputTooLargeError(NonRetryableAbstractionError):
         self.budget_tokens = budget_tokens
 
 
+class AbstractionThrottledError(Exception):
+    """The provider was still refusing requests for rate after a bounded wait.
+
+    Retryable: nothing about the document caused it, so the same work succeeds
+    once the provider's allowance has room.
+    """
+
+    def __init__(self, model_id: str, waited_seconds: float) -> None:
+        super().__init__(
+            f"abstraction provider is throttling model {model_id!r}: no capacity after "
+            f"waiting {waited_seconds:.0f} s; try again later"
+        )
+        self.model_id = model_id
+        self.waited_seconds = waited_seconds
+
+
 class AbstractionMemoryExhaustedError(NonRetryableAbstractionError):
     """Accelerator memory was exhausted while generating an abstract.
 

@@ -274,7 +274,7 @@ def validate_backend(plan: dict, postgres: dict, stack_text: str) -> None:
     config = yaml.safe_load(stack_text)
     if (
         config.get("profile") != "cloud"
-        or config.get("abstraction", {}).get("provider") != "anthropic"
+        or config.get("abstraction", {}).get("provider") != "foundry"
     ):
         raise ValueError("trial requires the representative cloud profile")
     pg = config["postgres"]

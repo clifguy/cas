@@ -67,6 +67,7 @@ _EXPECTED_CHECKS: Final[frozenset[str]] = frozenset(
         "kv_wildcard_tls",
         "wildcard_tls_expiry",
         "kv_anthropic",
+        "foundry_deployment",
         "bff_liveness",
         "bff_auth_configured",
         "bff_custom_domain_tls",

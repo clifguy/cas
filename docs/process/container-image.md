@@ -83,7 +83,8 @@ A `SAGE_CONFIG_PATH` that names a missing file fails loud at startup (it does
 not silently fall back to defaults). The cloud `config.cloud.yaml` sets
 `profile: cloud`, `storage_backend: postgres` (plus the `postgres` connection
 block, host/user/sslmode), `abstraction.provider: anthropic` (plus a Claude
-model id) and an `auth` block with `enabled: true` — the cloud profile refuses to
+model id) or `foundry` (plus the model id, `foundry_resource` and
+`max_input_tokens`; it signs in by managed identity and needs no key) and an `auth` block with `enabled: true` — the cloud profile refuses to
 start without one. See the config schema at `docs/fs/sage/sage_core_config.schema.json`.
 A missing or unreadable secret fails closed with a clear error rather than
 booting a half-configured stack.

@@ -20,6 +20,7 @@ def test_bootstrapped_empty_groups_enter_real_foundation(tmp_path, monkeypatch):
 
     p = validate_plan(plan(), NOW)
     p["candidate"]["abstraction_model"] = "model"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
     receipt = {
         "schema_version": 1,
         "plan": p,
@@ -67,6 +68,7 @@ def test_bootstrapped_empty_groups_enter_real_foundation(tmp_path, monkeypatch):
 def test_unreceipted_groups_still_refused(tmp_path):
     p = validate_plan(plan(), NOW)
     p["candidate"]["abstraction_model"] = "model"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
     with pytest.raises(ValueError, match="partial foundation"):
         provision(
             p,
@@ -204,6 +206,7 @@ def bootstrap_input(tmp_path):
     raw_plan.pop("created_at")
     raw_plan.pop("expires_at")
     raw_plan["candidate"]["abstraction_model"] = "model"
+    raw_plan["candidate"]["abstraction_max_input_tokens"] = 40000
     source = tmp_path / "spec.json"
     source.write_text(json.dumps(raw_plan))
     sha = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -635,9 +638,9 @@ def test_actual_effects_do_not_grant_custom_subscription_writes(bootstrapped):
     rbac = "f58310d9-a9f6-439a-9e8d-f62e7b41a168"
     reader = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
     acr_pull = "7f951dda-4ed3-4680-a7ca-43fe172d538d"
-    vault_user = "4633458b-17de-408a-b874-0445c86b69e6"
+    model_user = "a97b65f3-24c7-4388-baec-2e87135dc908"
     blob = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
-    registry, vault = p["binding"]["registry_id"], p["binding"]["key_vault_id"]
+    registry, foundry = p["binding"]["registry_id"], p["binding"]["foundry_id"]
     expected = [
         (sub, orchestrator["Id"], None),
         (sub, quota["Id"], None),
@@ -646,8 +649,8 @@ def test_actual_effects_do_not_grant_custom_subscription_writes(bootstrapped):
         (registry, reader, None),
         (registry, acr_pull, None),
         (registry, rbac, acr_pull),
-        (vault, reader, None),
-        (vault + "/secrets/anthropic-api-key", rbac, vault_user),
+        (foundry, reader, None),
+        (foundry, rbac, model_user),
         (sub + "/resourceGroups/" + p["resource_group"], contributor, None),
         (sub + "/resourceGroups/" + p["resource_group"], rbac, contributor),
         (sub + "/resourceGroups/" + p["controller_group"], contributor, None),

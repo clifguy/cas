@@ -18,8 +18,11 @@ param imageDigest string
 param sourceGroup string
 @description('Existing registry name, read from the reference deployment.')
 param acrName string
-@description('Existing secret vault name, read from the reference deployment.')
-param keyVaultName string = ''
+@description('Existing Foundry resource name, read from the reference deployment.')
+param foundryName string = ''
+@minValue(1)
+@description('Input ceiling of the reference deployment.')
+param abstractionMaxInputTokens int = 1
 @description('Explicit SharePoint site scope.')
 param siteId string = ''
 @description('Explicit SharePoint drive scope.')
@@ -87,7 +90,7 @@ module sourceAccess './modules/performance-access.bicep' = if (configureAccess &
   scope: resourceGroup(sourceGroup)
   params: {
     acrName: acrName
-    keyVaultName: keyVaultName
+    foundryName: foundryName
     servicePrincipalId: accessPrincipals.servicePrincipalId
     bootstrapPrincipalId: accessPrincipals.bootstrapPrincipalId
   }
@@ -112,7 +115,8 @@ module stack './modules/performance-stack.bicep' = if (deployStack && !embedding
     bootstrapId: identities.outputs.bootstrapId
     bootstrapClientId: identities.outputs.bootstrapClientId
     bootstrapPrincipalId: accessPrincipals.bootstrapPrincipalId
-    keyVaultName: keyVaultName
+    foundryName: foundryName
+    abstractionMaxInputTokens: abstractionMaxInputTokens
     exportUrl: expiry.outputs.exportUrl
     siteId: siteId
     driveId: driveId

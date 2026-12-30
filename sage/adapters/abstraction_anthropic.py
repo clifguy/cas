@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -242,13 +243,23 @@ class AnthropicAbstractionProvider(AbstractionProvider):
         self._input_limit_warned = True
         logger.warning(message, *args)
 
+    async def _send[T](self, call: Callable[[], Awaitable[T]]) -> T:
+        """Send one counting or generation request.
+
+        The seam a route with its own admission limits overrides; here a
+        request is sent once and its outcome is the caller's.
+        """
+        return await call()
+
     async def _count_input_tokens(self, text: str, system_prompt: str) -> int:
         """Exact token count for the request this text would produce."""
         client = self._ensure_client()
-        counted = await client.messages.count_tokens(
-            model=self._model_id,
-            system=system_prompt,
-            messages=[{"role": "user", "content": wrap_source_document(text)}],
+        counted = await self._send(
+            lambda: client.messages.count_tokens(
+                model=self._model_id,
+                system=system_prompt,
+                messages=[{"role": "user", "content": wrap_source_document(text)}],
+            )
         )
         return counted.input_tokens
 
@@ -354,12 +365,14 @@ class AnthropicAbstractionProvider(AbstractionProvider):
             # and models that think by default charge their thinking against
             # it, which can exhaust it before any text is written.
             with span("abstraction.provider_request"):
-                response = await client.messages.create(
-                    model=self._model_id,
-                    max_tokens=max_tokens,
-                    thinking={"type": "disabled"},
-                    system=system_prompt,
-                    messages=[{"role": "user", "content": wrap_source_document(text)}],
+                response = await self._send(
+                    lambda: client.messages.create(
+                        model=self._model_id,
+                        max_tokens=max_tokens,
+                        thinking={"type": "disabled"},
+                        system=system_prompt,
+                        messages=[{"role": "user", "content": wrap_source_document(text)}],
+                    )
                 )
         except Exception as exc:
             if _reports_input_too_long(exc):

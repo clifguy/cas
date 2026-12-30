@@ -339,7 +339,12 @@ class TestSageGetVaultConfig:
         assert "provider" in result["abstraction"]
         assert "model" in result["abstraction"]
         # The provider must be one of the documented enum values.
-        assert result["abstraction"]["provider"] in {"local-mlx", "anthropic", "stub"}
+        assert result["abstraction"]["provider"] in {
+            "local-mlx",
+            "anthropic",
+            "foundry",
+            "stub",
+        }
 
     async def test_mcp_document_responses_do_not_leak_abstraction_provider_or_model(
         self, registered_vault

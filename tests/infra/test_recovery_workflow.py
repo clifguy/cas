@@ -249,6 +249,11 @@ class RecoveryRunner:
             "POSTGRES_AAD_ADMIN_PRINCIPAL_NAME": "test",
             "SHAREPOINT_SITE_ID": "test",
             "SHAREPOINT_DRIVE_ID": "test",
+            "ABSTRACTION_PROVIDER": "anthropic",
+            "FOUNDRY_ORGANIZATION_NAME": "",
+            "FOUNDRY_COUNTRY_CODE": "US",
+            "FOUNDRY_INDUSTRY": "other",
+            "FOUNDRY_CAPACITY": "40",
             "UPDATE_PGVECTOR_EXTENSION": "false",
         }
         self.env.pop("ACTIONS_ID_TOKEN_REQUEST_URL", None)
@@ -394,6 +399,8 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
     for service, root in selected.items():
         parameter = f"{service}Digest={runner.state['images'][root]}"
         assert parameter in apply["args"] and parameter in preview["args"]
+    for parameter in ("abstractionProvider=anthropic", "foundryCapacity=40"):
+        assert parameter in apply["args"] and parameter in preview["args"]
     calls = runner.calls()
     starts = [
         call[call.index("--name") + 1]
@@ -484,3 +491,17 @@ def test_recovery_workflow_refuses_before_apply(tmp_path, preparation, action, c
     if case == "preparation-scan-failed":
         assert not (tmp_path / "20-1-recovery").exists()
         assert sum(call[0] == "trivy" for call in runner.calls()) == 2
+
+
+def test_rollback_to_an_image_without_the_selected_route_stops_at_selection(tmp_path, preparation):
+    """The prepared pair is otherwise eligible; only its age is the obstacle."""
+    runner = RecoveryRunner(tmp_path)
+    for name, content in preparation:
+        (tmp_path / name).write_bytes(content)
+    runner.env.update(ABSTRACTION_PROVIDER="foundry", FOUNDRY_ORGANIZATION_NAME="An Organization")
+
+    failed, result = runner.event("rollback", "ok")
+
+    assert failed == "Select deployment images and verify recovery eligibility"
+    assert "predates this environment's ABSTRACTION_PROVIDER" in result.stderr
+    assert not (tmp_path / "create").exists()

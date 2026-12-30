@@ -11,6 +11,12 @@
                     ]
                 },
                 {
+                    "resource": "Microsoft.CognitiveServices/accounts.[variables('accountName')]",
+                    "check_ids": [
+                        "CKV_AZURE_134"
+                    ]
+                },
+                {
                     "resource": "Microsoft.ContainerRegistry/registries.[variables('acrName')]",
                     "check_ids": [
                         "CKV_AZURE_139",

@@ -9,7 +9,8 @@ param servicePrincipalId string
 param bootstrapId string
 param bootstrapClientId string
 param bootstrapPrincipalId string
-param keyVaultName string
+param foundryName string
+param abstractionMaxInputTokens int
 param exportUrl string
 param siteId string
 param driveId string
@@ -103,8 +104,10 @@ var config = join([
   'storage_backend: postgres'
   'vault_source_backend: document_store'
   'abstraction:'
-  '  provider: anthropic'
+  '  provider: foundry'
   '  model: ${abstractionModel}'
+  '  foundry_resource: ${foundryName}'
+  '  max_input_tokens: ${abstractionMaxInputTokens}'
   'postgres:'
   '  host: ${pg.outputs.postgresServerFqdn}'
   '  database: ${pg.outputs.postgresDatabaseName}'
@@ -151,7 +154,6 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (activateService) {
         env: [
           { name: 'AZURE_CLIENT_ID', value: serviceClientId }
           { name: 'SAGE_CONFIG_PATH', value: '/etc/perf/config.yaml' }
-          { name: 'SAGE_KEY_VAULT_URI', value: 'https://${keyVaultName}${environment().suffixes.keyvaultDns}' }
           { name: 'SAGE_INGRESS_KEY', secretRef: 'trial-ingress' }
           { name: 'PERF_RUN_ID', value: runId }
           { name: 'PERF_EXPIRES_AT', value: tags.expiresAt }

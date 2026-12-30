@@ -53,6 +53,7 @@ _TEMPLATE_ROLES: Final[dict[str, str]] = {
     "3913510d-42f4-4e42-8a64-420c390055eb": "Monitoring Metrics Publisher",
     "7f951dda-4ed3-4680-a7ca-43fe172d538d": "AcrPull",
     "4633458b-17de-408a-b874-0445c86b69e6": "Key Vault Secrets User",
+    "a97b65f3-24c7-4388-baec-2e87135dc908": "Cognitive Services User",
 }
 
 _BUILTINS: Final[list[str]] = [
@@ -68,6 +69,10 @@ _BUILTINS: Final[list[str]] = [
 _ALWAYS_REGISTERED: Final[frozenset[str]] = frozenset(
     {"Microsoft.Authorization", "Microsoft.Resources"}
 )
+
+# Namespaces a template uses without declaring a resource in them: the
+# Marketplace subscription Azure creates behind a Foundry partner model.
+_IMPLIED: Final[frozenset[str]] = frozenset({"Microsoft.SaaS"})
 
 #: What ``granted_state`` supplies: a call returns a fresh copy of that state.
 type _GrantedState = Callable[[], dict[str, Any]]
@@ -361,7 +366,7 @@ def test_registered_providers_track_the_templates() -> None:
     namespaces = _template_namespaces()
 
     assert namespaces, "found no resources in the templates; the parse is broken"
-    assert sorted(_script_array("RESOURCE_PROVIDERS")) == sorted(namespaces)
+    assert sorted(_script_array("RESOURCE_PROVIDERS")) == sorted(namespaces | _IMPLIED)
 
 
 def test_provider_gate_sees_a_new_namespace(
@@ -406,7 +411,7 @@ def test_apply_registers_the_template_providers(
     operator's rights, since the identity can no longer register one."""
     state = granted_state()
 
-    assert sorted(state["providers"]) == sorted(_template_namespaces())
+    assert sorted(state["providers"]) == sorted(_template_namespaces() | _IMPLIED)
 
 
 def test_apply_grants_the_narrowed_set(granted_state: _GrantedState) -> None:

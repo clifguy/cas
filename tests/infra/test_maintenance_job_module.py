@@ -54,6 +54,8 @@ _REQUIRED_ENV: Final[tuple[str, ...]] = (
     "SAGE_KEY_VAULT_URI",
     "ABSTRACTION_PROVIDER",
     "ABSTRACTION_MODEL",
+    "ABSTRACTION_FOUNDRY_RESOURCE",
+    "ABSTRACTION_MAX_INPUT_TOKENS",
 )
 
 # The maintenance workflow supplies the command and its request variables at

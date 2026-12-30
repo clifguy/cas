@@ -80,6 +80,20 @@ param deployClientId = 'REPLACE-WITH-DEPLOY-CLIENT-ID'
 // docs/process/postgres-entra-bootstrap.md.
 // param updatePgvectorExtension = false
 
+// --- Hosted abstraction route ----------------------------------------
+// abstractionProvider defaults to 'anthropic': the model publisher's own API,
+// with a key held in Key Vault. 'foundry' serves the same model from a Microsoft
+// Foundry resource this deployment creates, authorized by SAGE's managed
+// identity and billed to the subscription. Selecting it accepts the publisher's
+// Azure Marketplace offer for the organization named here. foundryCapacity is
+// thousands of tokens per minute, bounded by the subscription's quota. See
+// "Hosted abstraction model" in docs/process/azure-deployment.md.
+// param abstractionProvider = 'foundry'
+// param foundryOrganizationName = 'REPLACE-WITH-ORGANIZATION-LEGAL-NAME'
+// param foundryCountryCode = 'US'
+// param foundryIndustry = 'other'
+// param foundryCapacity = 40
+
 // --- Custom domains --------------------------------------------------
 // baseDomain is the owned zone the cas/sage hostnames derive from; the
 // wildcard certificate *.<baseDomain> (loaded as wildcard-tls) covers both.

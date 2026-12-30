@@ -2442,15 +2442,15 @@ paths:
         The response carries the whole loaded configuration. `profile` is the
         active deployment-profile marker, such as `local`: the stack-scope
         selection that co-binds the adapter ports. `abstraction` carries
-        `provider`, the dispatch key (`local-mlx`, `anthropic`, or `stub`),
-        and `model`, the identifier passed to the provider's factory, which is
+        `provider`, the dispatch key (`local-mlx`, `anthropic`, `foundry`, or
+        `stub`), and `model`, the identifier passed to the provider's factory,
         null when the stack is stub-only.
 
 
         A field the stack leaves unset is reported with a null value rather
         than omitted, and new top-level sections may be added without changing
         the contract of existing callers. The configuration is captured at
-        process start, so a change to it takes effect only after a restart;
+        process start, so a change takes effect only after a restart;
         reloading a vault does not re-read it.
       tags: [Maintenance]
       responses:
@@ -2477,7 +2477,7 @@ paths:
                     properties:
                       provider:
                         type: string
-                        enum: [local-mlx, anthropic, stub]
+                        enum: [local-mlx, anthropic, foundry, stub]
                         description: Dispatch key selecting the abstraction provider.
                       model:
                         type: [string, "null"]

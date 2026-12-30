@@ -322,6 +322,10 @@ def git():
         sys.stdout.write(Path(".trivyignore.yaml").read_text())
     elif args[0] == "show" and args[1].endswith("release_images.py"):
         print(f'VERSION = "{state["scanner"]}"')
+    elif args[0] == "show" and args[1].endswith("sage_core_config.schema.json"):
+        assert args[1].split(":")[0] == state["source"]
+        known = {"enum": ["local-mlx", "anthropic", "stub"]}
+        dump({"properties": {"abstraction": {"properties": {"provider": known}}}})
     elif args[0] == "archive":
         with tarfile.open(option("-o"), "w") as archive:
             for name in ("Dockerfile", "Dockerfile.bff"):

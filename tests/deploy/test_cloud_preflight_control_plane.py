@@ -14,6 +14,8 @@ import pytest
 from tests.deploy._preflight_harness import (
     _BASH_BIN_PARAMS,
     _NEEDS_RUNTIME,
+    _STACK_CONFIG_BODY,
+    _STACK_CONFIG_PATH,
     _base_env,
     _detail,
     _green,
@@ -200,6 +202,101 @@ def test_retired_admin_preflight_requires_live_supported_surface(
             "/.well-known/oauth-protected-resource/mcp_admin",
         ):
             assert observed[path] == {"", "Bearer test-token"}
+
+
+# --------------------------------------------------------------------------- #
+# II. The Foundry deployment (control-plane read through a seamed probe)       #
+# --------------------------------------------------------------------------- #
+_FOUNDRY_STACK = _STACK_CONFIG_BODY.replace(
+    '"provider":"anthropic","model":"claude-probe"',
+    '"provider":"foundry","model":"claude-probe","foundry_resource":"ai-probe",'
+    '"max_input_tokens":40000',
+)
+_FOUNDRY_CHECKS = "vault_load,kv_anthropic,foundry_deployment"
+
+
+def _foundry_run(
+    tmp_path: Path,
+    reading: str,
+    *,
+    exit_code: int = 0,
+    stack: str = _FOUNDRY_STACK,
+    arm: bool = True,
+) -> tuple[dict[str, str], str, str]:
+    """Verdicts, output and the arguments the probe was called with."""
+    called = tmp_path / "called"
+    script = tmp_path / "foundry-probe.sh"
+    script.write_text(
+        f"#!/usr/bin/env bash\nprintf '%s ' \"$@\" >{shlex.quote(str(called))}\n"
+        f"printf '%s\\n' {shlex.quote(reading)}\nexit {exit_code}\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    def responder(method: str, path: str, raw: bytes) -> tuple[int, str, dict[str, str]]:
+        if path.split("?", 1)[0] == _STACK_CONFIG_PATH:
+            return 200, stack, {}
+        return _green(method, path, raw)
+
+    with serve(responder) as url:
+        env = _base_env(url, PREFLIGHT_CHECKS=_FOUNDRY_CHECKS)
+        env["PREFLIGHT_RESOURCE_GROUP"] = "rg-cas-test"
+        env["PREFLIGHT_SAGE_IDENTITY"] = "id-sage-test"
+        if arm:
+            env["PREFLIGHT_FOUNDRY_PROBE_CMD"] = str(script)
+        proc = _run(env)
+    return _verdicts(proc.stdout), proc.stdout, called.read_text() if called.exists() else ""
+
+
+@_NEEDS_RUNTIME
+def test_foundry_deployment_passes_and_needs_no_key(tmp_path: Path) -> None:
+    """The probe is asked about the resource and model the tenant serves, and
+    the Key Vault check does not claim a key that route never reads."""
+    verdicts, out, called = _foundry_run(tmp_path, "Succeeded|claude-probe|disabled|1")
+
+    assert verdicts["foundry_deployment"] == "PASS", out
+    assert called.split() == ["rg-cas-test", "ai-probe", "claude-probe", "id-sage-test"]
+    assert verdicts["kv_anthropic"] == "SKIP", out
+
+
+@pytest.mark.parametrize(
+    "reading,named",
+    [
+        ("Failed|claude-probe|disabled|1", "Failed"),
+        ("Succeeded|claude-other|disabled|1", "claude-other"),
+        ("Succeeded|claude-probe|enabled|1", "key sign-in"),
+        ("Succeeded|claude-probe|disabled|0", "invocation"),
+        ("Succeeded|claude-probe|disabled|", "invocation"),
+        ("", "expected Succeeded"),
+    ],
+    ids=["not-provisioned", "other-model", "key-sign-in", "no-grant", "blank-grant", "blank"],
+)
+@_NEEDS_RUNTIME
+def test_foundry_deployment_fails_on_a_wrong_reading(
+    tmp_path: Path, reading: str, named: str
+) -> None:
+    verdicts, out, _ = _foundry_run(tmp_path, reading)
+
+    assert verdicts["foundry_deployment"] == "FAIL", out
+    assert named in _detail(out, "foundry_deployment"), out
+
+
+@_NEEDS_RUNTIME
+def test_foundry_deployment_fails_when_the_probe_errors(tmp_path: Path) -> None:
+    """A green-looking line from a probe that exited non-zero is not credited."""
+    verdicts, out, _ = _foundry_run(tmp_path, "Succeeded|claude-probe|disabled|1", exit_code=1)
+
+    assert verdicts["foundry_deployment"] == "FAIL", out
+
+
+@_NEEDS_RUNTIME
+def test_foundry_deployment_skips_for_another_provider_or_without_the_seam(tmp_path: Path) -> None:
+    verdicts, out, called = _foundry_run(tmp_path, "", stack=_STACK_CONFIG_BODY)
+    assert verdicts["foundry_deployment"] == "SKIP", out
+    assert called == ""
+
+    verdicts, out, _ = _foundry_run(tmp_path, "", arm=False)
+    assert verdicts["foundry_deployment"] == "SKIP", out
 
 
 @_NEEDS_RUNTIME

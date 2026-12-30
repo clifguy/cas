@@ -122,7 +122,12 @@ Use a separate resource group/environment/app/database and an empty `perf-...`
 vault. Tag trial resources with `benchmarkRun` equal to the run ID. Use a separate
 `performance/<run-id>` document-store root, with explicit approved site/drive scope.
 Match production region, architecture, model pin, one-replica ownership, hosted
-abstraction settings and database topology; record all differences. The trial
+abstraction settings and database topology; record all differences. The stack
+serves abstracts through the reference deployment's Microsoft Foundry resource
+(`binding.foundry_id`, with `candidate.abstraction_max_input_tokens` equal to its
+served ceiling), so the reference must be on that route. The
+model's quota is shared with that deployment: a trial can throttle production's
+abstracts, and throttling lengthens the trial's own provider timings. The trial
 runner verifies the app identity/image/resources/entrypoint/config mount, reads the
 selected mounted config secret in memory, checks its approved SHA-256, and verifies
 that config points to the owned PostgreSQL endpoint/database and isolated source

@@ -38,7 +38,15 @@ def test_canary_needs_only_image_model_evidence_and_expiry():
     values = {k: v["value"] for k, v in parameters["parameters"].items()}
     assert values["embeddingOnly"] is True
     assert (
-        not {"keyVaultName", "siteId", "driveId", "abstractionModel", "ingressKey"} & values.keys()
+        not {
+            "foundryName",
+            "abstractionMaxInputTokens",
+            "siteId",
+            "driveId",
+            "abstractionModel",
+            "ingressKey",
+        }
+        & values.keys()
     )
     definitions = bootstrap.role_definitions(p)
     assert len(definitions) == 1
@@ -53,7 +61,7 @@ def test_canary_needs_only_image_model_evidence_and_expiry():
         ]
     )
     assignments = bootstrap.expected_assignments(p, "22222222-2222-2222-2222-222222222222")
-    assert all("KeyVault" not in a["scope"] for a in assignments)
+    assert all("CognitiveServices" not in a["scope"] for a in assignments)
     assert len(assignments) == 9
 
 

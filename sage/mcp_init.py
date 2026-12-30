@@ -529,6 +529,24 @@ def _reject_opener_constraint_for_non_local(abstraction: StackAbstractionConfig)
     )
 
 
+def _reject_foundry_fields_for_other_providers(abstraction: StackAbstractionConfig) -> None:
+    """Fail loud when a Foundry-only field is set against another provider.
+
+    Only the Foundry provider reads them, so a configuration that sets one
+    elsewhere asserts a limit or a destination that is not in force.
+    """
+    if abstraction.provider == "foundry":
+        return
+    for name in ("foundry_resource", "max_input_tokens"):
+        if getattr(abstraction, name) is not None:
+            raise ValueError(
+                f"sage_core_config.abstraction.{name} is consumed only by the "
+                f"'foundry' provider, but abstraction.provider is "
+                f"{abstraction.provider!r} (CAS-ADR-030). Remove the field, or set "
+                "abstraction.provider to 'foundry'."
+            )
+
+
 def build_stack_abstraction_provider(stack_config: SageCoreConfig) -> AbstractionProvider:
     """Construct the SAGE-stack-wide abstraction provider (CAS-ADR-030).
 
@@ -553,6 +571,10 @@ def build_stack_abstraction_provider(stack_config: SageCoreConfig) -> Abstractio
          and provider is not "local-mlx" -> raise ValueError
       8. stack.abstraction.opener_constraint is True
          and provider is not "local-mlx" -> raise ValueError
+      9. stack.abstraction.foundry_resource or max_input_tokens is set
+         and provider is not "foundry" -> raise ValueError
+      10. stack.abstraction.provider == "foundry" -> raise ValueError; it
+         authorizes by managed identity, which only the cloud profile binds
 
     The env override remains the topmost short-circuit so that tests
     cannot load the local MLX model alongside the running MCP server.
@@ -569,6 +591,7 @@ def build_stack_abstraction_provider(stack_config: SageCoreConfig) -> Abstractio
     abstraction = stack_config.abstraction
     _reject_context_window_for_non_local(abstraction)
     _reject_opener_constraint_for_non_local(abstraction)
+    _reject_foundry_fields_for_other_providers(abstraction)
     if abstraction.provider == "stub":
         return StubAbstractionProvider()
     if abstraction.provider == "local-mlx":
@@ -607,6 +630,12 @@ def build_stack_abstraction_provider(stack_config: SageCoreConfig) -> Abstractio
         from sage.adapters.abstraction_anthropic import AnthropicAbstractionProvider
 
         return AnthropicAbstractionProvider(model_id=abstraction.model)
+    if abstraction.provider == "foundry":
+        raise ValueError(
+            "sage_core_config.abstraction.provider 'foundry' authorizes by managed "
+            "identity and is available in the cloud profile only (CAS-ADR-042). "
+            "Use 'local-mlx' or 'anthropic' in the local profile."
+        )
     raise ValueError(  # pragma: no cover - schema-validated upstream
         f"Unknown stack abstraction provider: {abstraction.provider!r}"
     )
@@ -711,8 +740,48 @@ profiles.register_binding(
 )
 
 
+async def _foundry_token() -> str:
+    """A current Entra token for Foundry, from the workload's managed identity.
+
+    Asks the process-wide credential on every call, which caches the token
+    until it nears expiry.
+    """
+    from sage.adapters.abstraction_foundry import FOUNDRY_SCOPE
+    from sage.storage.postgres.managed_identity import get_postgres_credential
+
+    return (await get_postgres_credential().get_token(FOUNDRY_SCOPE)).token
+
+
+def _foundry_abstraction_provider(abstraction: StackAbstractionConfig) -> AbstractionProvider:
+    """Build the Foundry provider, refusing an incomplete configuration."""
+    model, resource, limit = (
+        abstraction.model,
+        abstraction.foundry_resource,
+        abstraction.max_input_tokens,
+    )
+    if model is None or resource is None or limit is None:
+        missing = [
+            name
+            for name in ("model", "foundry_resource", "max_input_tokens")
+            if getattr(abstraction, name) is None
+        ]
+        raise ValueError(
+            "sage_core_config.abstraction is missing "
+            f"{', '.join(missing)}, required when abstraction.provider is "
+            "'foundry' (CAS-ADR-030)."
+        )
+    from sage.adapters.abstraction_foundry import FoundryAbstractionProvider
+
+    return FoundryAbstractionProvider(
+        model,
+        resource=resource,
+        max_input_tokens=limit,
+        token_provider=_foundry_token,
+    )
+
+
 def _cloud_abstraction_binding(stack_config: SageCoreConfig) -> AbstractionProvider:
-    """Cloud-profile abstraction binding: hosted Claude with a Key-Vault key.
+    """Cloud-profile abstraction binding: hosted Claude, by key or by identity.
 
     Same dispatch as the local binding -- the ``SAGE_TEST_STUB_PROVIDERS`` env
     override stays topmost (the F-8 guard, so the suite never loads a real
@@ -720,16 +789,21 @@ def _cloud_abstraction_binding(stack_config: SageCoreConfig) -> AbstractionProvi
     except the hosted ``anthropic`` provider receives its API key from the
     managed secret store via managed identity rather than from the environment.
     The key is passed to the provider directly so it never transits the process
-    environment. The hosted target ships no local MLX runtime, so a non-hosted
-    provider fails closed with a clear error.
+    environment. The hosted ``foundry`` provider needs no key: it is authorized
+    by the workload's managed identity and reads nothing from the secret store.
+    The hosted target ships no local MLX runtime, so a non-hosted provider fails
+    closed with a clear error.
     """
     if os.environ.get("SAGE_TEST_STUB_PROVIDERS") == "1":
         return StubAbstractionProvider()
     abstraction = stack_config.abstraction
     _reject_context_window_for_non_local(abstraction)
     _reject_opener_constraint_for_non_local(abstraction)
+    _reject_foundry_fields_for_other_providers(abstraction)
     if abstraction.provider == "stub":
         return StubAbstractionProvider()
+    if abstraction.provider == "foundry":
+        return _foundry_abstraction_provider(abstraction)
     if abstraction.provider == "anthropic":
         if abstraction.model is None:
             raise ValueError(
@@ -749,7 +823,7 @@ def _cloud_abstraction_binding(stack_config: SageCoreConfig) -> AbstractionProvi
         return AnthropicAbstractionProvider(model_id=abstraction.model, api_key=api_key)
     raise ValueError(
         "the cloud profile's abstraction binding supports the hosted "
-        f"'anthropic' provider (or 'stub'), not {abstraction.provider!r}: the "
+        f"'anthropic' and 'foundry' providers (or 'stub'), not {abstraction.provider!r}: the "
         "hosted target ships no local MLX runtime."
     )
 

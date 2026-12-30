@@ -1361,26 +1361,27 @@ class StackAbstractionConfig(BaseModel):
     the local MLX provider is enforced as a process-wide singleton.
     """
 
-    provider: Literal["local-mlx", "anthropic", "stub"] = Field(
+    provider: Literal["local-mlx", "anthropic", "foundry", "stub"] = Field(
         default="local-mlx",
         description=(
-            "Abstraction provider dispatch key (Abstraction Provider "
-            "Evaluation Framework §3.6, re-anchored at stack scope by "
-            "CAS-ADR-030). 'local-mlx' loads the local MLX provider "
-            "(Qwen3) with the model identifier from the 'model' field. "
-            "'anthropic' loads the hosted Claude provider with the model "
-            "identifier from the 'model' field. 'stub' loads the stub "
-            "provider (test/disabled stacks)."
+            "Abstraction provider dispatch key (Abstraction Provider Evaluation Framework "
+            "§3.6, re-anchored at stack scope by CAS-ADR-030). 'local-mlx' loads the local "
+            "MLX provider (Qwen3) with the model identifier from the 'model' field. "
+            "'anthropic' loads the hosted Claude provider with the model identifier from "
+            "the 'model' field. 'foundry' loads the same hosted Claude models through a "
+            "Microsoft Foundry resource, authorized by the workload's managed identity; it "
+            "is available in the cloud profile only. 'stub' loads the stub provider "
+            "(test/disabled stacks)."
         ),
     )
     model: str | None = Field(
         default=None,
         description=(
-            "LLM model identifier for abstract generation, passed to the "
-            "provider's factory. Required when provider is 'local-mlx' or "
-            "'anthropic' (startup fails loudly if null): a local model "
-            "identifier for 'local-mlx', a Claude model identifier for "
-            "'anthropic'. Ignored when provider is 'stub'."
+            "LLM model identifier for abstract generation, passed to the provider's "
+            "factory. Required when provider is 'local-mlx', 'anthropic' or 'foundry' "
+            "(startup fails loudly if null): a local model identifier for 'local-mlx', a "
+            "Claude model identifier for 'anthropic', the Foundry deployment name for "
+            "'foundry'. Ignored when provider is 'stub'."
         ),
     )
     revision: CommitHashStr | None = Field(
@@ -1394,6 +1395,27 @@ class StackAbstractionConfig(BaseModel):
             "local directory, which is loaded in place. In either case a model "
             "carrying Python files, or a config naming a model_file, is refused "
             "at load. Ignored by the other providers."
+        ),
+    )
+    foundry_resource: str | None = Field(
+        default=None,
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}[a-zA-Z0-9]$",
+        description=(
+            "Name of the Microsoft Foundry resource that serves the model; the endpoint is "
+            "derived from it. Required when provider is 'foundry' (startup fails loudly if "
+            "null), and refused at startup with any other provider."
+        ),
+    )
+    max_input_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Largest input in tokens one abstraction request may carry. Required when "
+            "provider is 'foundry' (startup fails loudly if null), because Foundry reports "
+            "no limit of its own, and refused at startup with any other provider. Set it no "
+            "higher than the deployment's tokens-per-minute allowance: a larger request can "
+            "never be admitted. Longer input is reduced to fit where the text may be "
+            "shortened, and is otherwise recorded as a permanent failure."
         ),
     )
     opener_constraint: bool = Field(

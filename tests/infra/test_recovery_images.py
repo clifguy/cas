@@ -348,12 +348,12 @@ def test_workflow_helpers_parse_with_runner_python():
         ("forward", []),
         ("original-preparation", ["registry", "target", "historical", "prepare"]),
         ("patched-preparation", ["registry", "target", "historical", "patch", "build", "prepare"]),
-        ("rollback", ["registry", "target", "historical", "preserve", "selection"]),
+        ("rollback", ["registry", "target", "historical", "route", "preserve", "selection"]),
         (
             "prepared-rollback",
-            ["registry", "target", "historical", "prepared", "preserve", "selection"],
+            ["registry", "target", "historical", "route", "prepared", "preserve", "selection"],
         ),
-        ("stale-preparation", ["registry", "target", "historical", "prepared"]),
+        ("stale-preparation", ["registry", "target", "historical", "route", "prepared"]),
         ("bad-attempt", []),
         ("branch", []),
     ],
@@ -398,6 +398,7 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
     monkeypatch.setattr(recovery, "rebuild", stage("build", new_roots))
     monkeypatch.setattr(recovery, "preparation", stage("prepare"))
     monkeypatch.setattr(recovery, "preserve_rollback_database", stage("preserve"))
+    monkeypatch.setattr(recovery, "require_abstraction_route", stage("route"))
     monkeypatch.setattr(
         recovery,
         "prepared_roots",
@@ -428,3 +429,36 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
         selected_roots = new_roots if case == "patched-preparation" else roots
         expected_patch = "security patch" if case == "patched-preparation" else ""
         assert calls[-1] == ("prepare", (source, selected_roots, expected_patch))
+
+
+@pytest.mark.parametrize(
+    "provider,known,refused",
+    [
+        ("foundry", ["local-mlx", "anthropic", "stub"], True),
+        ("foundry", ["local-mlx", "anthropic", "foundry", "stub"], False),
+        ("anthropic", ["local-mlx", "anthropic", "stub"], False),
+    ],
+)
+def test_rollback_refuses_an_image_that_cannot_load_the_selected_route(
+    monkeypatch, provider, known, refused
+):
+    import json
+
+    from deploy import recovery_images as recovery
+
+    schema = {"properties": {"abstraction": {"properties": {"provider": {"enum": known}}}}}
+    asked = []
+
+    def run(*args):
+        asked.append(args)
+        return json.dumps(schema)
+
+    monkeypatch.setattr(recovery, "run", run)
+    monkeypatch.setenv("ABSTRACTION_PROVIDER", provider)
+    if refused:
+        with pytest.raises(ValueError, match="abstraction provider"):
+            recovery.require_abstraction_route("1" * 40)
+    else:
+        recovery.require_abstraction_route("1" * 40)
+    sha_path = "1" * 40 + ":docs/fs/sage/sage_core_config.schema.json"
+    assert asked == [("git", "show", sha_path)]

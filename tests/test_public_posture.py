@@ -461,6 +461,7 @@ PUBLIC_GUID_ALLOWLIST: Final[dict[str, str]] = {
     "b24988ac-6180-42a0-ab88-20f7382dd24c": "built-in Azure role: Contributor",
     "7f951dda-4ed3-4680-a7ca-43fe172d538d": "built-in Azure role: AcrPull",
     "4633458b-17de-408a-b874-0445c86b69e6": "built-in Azure role: Key Vault Secrets User",
+    "a97b65f3-24c7-4388-baec-2e87135dc908": "built-in Azure role: Cognitive Services User",
     "db79e9a7-68ee-4b58-9aeb-b90e7c24fcba": "built-in Azure role: Key Vault Certificate User",
     "3913510d-42f4-4e42-8a64-420c390055eb": "built-in Azure role: Monitoring Metrics Publisher",
     "8e3af657-a8ff-443c-a75c-2fe8c4bcb635": "built-in Azure role: Owner",
