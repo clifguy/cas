@@ -778,6 +778,10 @@ async def test_t17_a_write_without_a_writer_keeps_the_time_of_the_named_write(
     renamed = await named(_ALICE_NEW)
     assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
 
+    # As on a new row, or one from before the column: no time is kept yet.
+    async with store._pool.connection() as conn:
+        await conn.execute("UPDATE documents SET last_modified_at = NULL WHERE id = %s", (doc_id,))
+
     # Twice, because the second finds the time already kept.
     for _ in range(2):
         before = await _updated_at(store, doc_id)
@@ -820,13 +824,11 @@ _NAMED_WRITES = {
 async def test_t18_a_later_named_write_still_sets_the_latest_name(
     auth_app, tmp_vault_dir, write
 ) -> None:
-    """Alice's name goes back to the former one, on a document since recomputed."""
+    """Alice's name goes back to the former one, on a document processed since."""
     store = auth_app.state.vault_registry[VAULT].graph_store
     docs = await _renamed_alice(auth_app, tmp_vault_dir)
     await _processed(auth_app)
     calls = _Surface(auth_app, "rest")
-    await calls.recompute("svc", docs["old"])
-    await _processed(auth_app)
     assert (await store.latest_principal_names())[_ALICE] == _ALICE_NEW
     kept, _ = await _times(store, docs["old"])
     assert kept is not None, "control: the time is already kept apart"
