@@ -32,6 +32,12 @@ its own context so embedding waits can be compared with bulk work.
 | Stage | What is measured |
 | --- | --- |
 | `pipeline.queue` | Enqueued job creation through processing entry |
+| `retain.lookup` | Graph lookup of a document already holding the delivered bytes |
+| `store.stat` | Check whether a candidate file name is taken in the document store |
+| `store.upload` | Upload of the source to the document store, including any retry |
+| `store.collision_hash` | Download and hash of the file already holding a candidate name |
+| `store.exists` | Check that a retained source is present before reading it for projection |
+| `store.read_back` | Download of a retained source for projection |
 | `projection.queue/execute` | Executor entry wait and projection work |
 | `passages.queue/execute` | Executor entry wait and passage construction/sizing |
 | `sizing.tokenizer_lock/tokenize` | Lock wait and actual sizing tokenization |
@@ -54,6 +60,12 @@ within a process; UTC timestamps join Azure metric intervals across processes.
 Transaction exit success is recorded only after the real exit returns; commit
 failure is recorded as failure. Status counters distinguish failed pipelines even
 when the service returns its document rather than raising.
+
+The `store.*` stages appear only when the document store holds the sources. For a
+newly uploaded Markdown file the record also counts whether the store's own
+`quickXorHash` agrees with the file that was sent, as `store.upload_hash.match`,
+`store.upload_hash.mismatch` or `store.upload_hash.absent`. The count is an
+observation and does not affect the ingest.
 
 Token totals come from actual preprocessing attention masks, after the model's
 configured truncation and excluding padding; they are not an estimate from bytes.

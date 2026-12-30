@@ -5863,19 +5863,22 @@ class IngestionService:
         # this falls through to a fresh retain -- the
         # fall-through-when-not-certain discipline the rest of this method
         # already follows.
-        existing_id = (
-            force_target.id
-            if force_target is not None
-            else (
-                await self._store.find_documents_by_hashes(
-                    [delivered_hash],
-                    prefer_lifecycle_statuses=(
-                        self._config.lifecycle.supersession_surviving_states()
-                    ),
-                )
-            ).get(delivered_hash)
-        )
-        existing = await self._store.get_document(existing_id) if existing_id is not None else None
+        with span("retain.lookup"):
+            existing_id = (
+                force_target.id
+                if force_target is not None
+                else (
+                    await self._store.find_documents_by_hashes(
+                        [delivered_hash],
+                        prefer_lifecycle_statuses=(
+                            self._config.lifecycle.supersession_surviving_states()
+                        ),
+                    )
+                ).get(delivered_hash)
+            )
+            existing = (
+                await self._store.get_document(existing_id) if existing_id is not None else None
+            )
         names = store.candidate_source_paths(vault_id, storage_root, source_path, delivered_hash)
         own_key = source_path_key(force_target.source_path) if force_target is not None else None
         held_names = names if existing is None else [*names, existing.source_path]
@@ -6049,9 +6052,12 @@ class IngestionService:
         staged = staging / Path(source_path).name
 
         def fetch() -> None:
-            if not store.source_exists(vault_id, storage_root, source_path):
+            with span("store.exists"):
+                present = store.source_exists(vault_id, storage_root, source_path)
+            if not present:
                 raise SourceFileNotFoundError(source_path)
-            staged.write_bytes(store.read_source(vault_id, storage_root, source_path))
+            with span("store.read_back"):
+                staged.write_bytes(store.read_source(vault_id, storage_root, source_path))
 
         try:
             await run_source_work(fetch)
