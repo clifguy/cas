@@ -343,6 +343,26 @@ async def test_concurrent_ingests_are_processed_one_at_a_time(vault):
     assert not vault.held.overlapped.is_set()
 
 
+async def test_recomputing_is_refused_until_processing_finishes(vault):
+    """A document still being processed says so, and one not yet indexed says that."""
+    first = await vault.ingest("rest", source=vault.write("first.md"))
+    queued = await vault.ingest("rest", source=vault.write("queued.md"))
+    await asyncio.wait_for(vault.held.entered.wait(), _RETURNS_WITHIN)
+
+    refused = {}
+    for name, document in (("indexed", first), ("queued", queued)):
+        for action in ("recompute-pipeline", "reabstract"):
+            response = await vault.client.post(f"{_DOCUMENTS}/{document['id']}/{action}")
+            refused[name, action] = (response.status_code, response.json()["code"])
+
+    assert refused == {
+        ("indexed", "recompute-pipeline"): (409, "recompute_pipeline_already_in_flight"),
+        ("indexed", "reabstract"): (409, "reabstract_document_already_in_flight"),
+        ("queued", "recompute-pipeline"): (409, "recompute_pipeline_already_in_flight"),
+        ("queued", "reabstract"): (404, "no_projection"),
+    }
+
+
 @pytest.mark.parametrize("entry", ["ingest_from_request", "ingest_from_caller"])
 def test_no_surface_can_choose_when_the_call_returns(entry):
     """The entry points surfaces share offer no say in it."""

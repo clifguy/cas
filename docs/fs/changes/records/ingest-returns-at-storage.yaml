@@ -17,9 +17,14 @@ for_callers: >-
   abstraction_complete, abstraction_skipped, failed or abstraction_interrupted before any
   step that needs what processing produces, and bound the wait. Processing failures now
   appear on the document rather than in the ingest response. Reading, patching, linking and
-  superseding the document need no wait. recompute_pipeline and recompute_abstract do: until
-  processing finishes they answer 409 recompute_pipeline_already_in_flight and
-  reabstract_document_already_in_flight, and migrate_vault answers 409
-  pipeline_work_in_flight. On links SAGE infers from the document's text,
-  created_by, created_by_name, created_client and created_agent are now null; read the
-  creator from the document itself. Links already stored keep theirs.
+  superseding the document need no wait. recompute_pipeline, recompute_abstract and
+  migrate_vault do. Until processing finishes, recompute_pipeline answers 409
+  recompute_pipeline_already_in_flight and migrate_vault 409 pipeline_work_in_flight;
+  recompute_abstract answers 404 no_projection until the document is indexed, then 409
+  reabstract_document_already_in_flight. Let processing finish before update_vault_config
+  or reload_vault too: they can succeed while a document is waiting and leave it at
+  abstraction_interrupted until recompute_pipeline or a restart takes it up. On links SAGE
+  infers from the document's text, created_by, created_by_name, created_client and
+  created_agent are now null; read the creator from the document itself. Links already
+  stored keep theirs. Where a user's display name changes while their document is still processing,
+  finishing it can make a lookup by name use the former name until their next write.
