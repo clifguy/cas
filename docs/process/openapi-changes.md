@@ -35,11 +35,11 @@ worse, stale prose that no gate catches. Work through the full blast radius.
 6. **Tests** — hard-coded spot-guards in `tests/sage/test_openapi_conformance.py`
    and body/attribute assertions in the app and service test suites.
 7. **Test-plan docs** — `tests/app/*.md` list response fields by name.
-8. **Change record** — add one under `docs/fs/changes/unreleased/` classifying
+8. **Change record** — add one under `docs/fs/changes/records/` classifying
    the change (see `docs/fs/changes/README.md`). A renamed or reshaped response
    field is a `minor` (`caller-adaptation`), and the contract comparison refuses a
-   `patch` record for it. Do not edit the manifest's versions or history: only the
-   release step moves them. If the change also touches an MCP tool's signature or
+   `patch` record for it. Leave `info.version` and the manifest's history alone: a
+   release is a tag and changes no file. If the change also touches an MCP tool's signature or
    docstring, regenerate the tool catalog with
    `python -m scripts.dump_mcp_catalog --write`.
 

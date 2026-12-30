@@ -345,18 +345,19 @@ def test_registration_urls_are_templated() -> None:
             )
 
 
-def _sage_reader_member_types(text: str) -> set[str]:
-    """The ``allowedMemberTypes`` tokens declared on the ``Sage.Reader`` app role.
+def _sage_role_member_types(text: str) -> set[str]:
+    """The ``allowedMemberTypes`` tokens declared on the ``Sage.ReadWrite`` app role.
 
     Both the runbook and the script embed the Graph PATCH body as escaped JSON
     inside a shell string, so backslash-escaped quotes are normalised before
-    matching. The span is anchored between the ``"appRoles": [`` JSON key and
-    ``Sage.Reader`` -- ``allowedMemberTypes`` precedes ``value`` in the role
-    object -- so an ``allowedMemberTypes`` belonging to some other role, or an
-    ``appRoles`` mention in a ``--query`` expression, could never satisfy it.
+    matching. The span stays inside one role object, from the ``"appRoles": [``
+    JSON key to ``Sage.ReadWrite`` -- ``allowedMemberTypes`` precedes ``value``
+    in the role object -- so an ``allowedMemberTypes`` belonging to some other
+    role, or an ``appRoles`` mention in a ``--query`` expression, could never
+    satisfy it.
     """
     plain = text.replace('\\"', '"')
-    role = re.search(r'"appRoles"\s*:\s*\[(.*?)Sage\.Reader', plain, re.S)
+    role = re.search(r'"appRoles"\s*:\s*\[\{([^{}]*)"Sage\.ReadWrite"', plain)
     if role is None:
         return set()
     array = re.search(r'"allowedMemberTypes"\s*:\s*\[([^\]]*)\]', role.group(1))
@@ -365,8 +366,8 @@ def _sage_reader_member_types(text: str) -> set[str]:
     return set(re.findall(r'"([A-Za-z]+)"', array.group(1)))
 
 
-def test_sage_reader_role_accepts_application_principals() -> None:
-    """The ``Sage.Reader`` app role accepts both user and application principals.
+def test_sage_role_accepts_application_principals() -> None:
+    """The ``Sage.ReadWrite`` app role accepts both user and application principals.
 
     ``Application`` is what makes the role assignable to a service principal, and
     so what makes a client-credentials token carrying the role obtainable at all.
@@ -385,14 +386,12 @@ def test_sage_reader_role_accepts_application_principals() -> None:
     for path in (BOOTSTRAP.with_name("entra-reconcile.py"), RUNBOOK):
         text = path.read_text(encoding="utf-8")
         if path.suffix == ".py":
-            definition = re.search(
-                r'"Sage.Reader",.*?"allowedMemberTypes": \[([^\]]*)\]', text, re.S
-            )
+            definition = re.search(r'SAGE_ROLE,.*?"allowedMemberTypes": \[([^\]]*)\]', text, re.S)
             member_types = set(re.findall(r'"([A-Za-z]+)"', definition[1])) if definition else set()
         else:
-            member_types = _sage_reader_member_types(text)
+            member_types = _sage_role_member_types(text)
         assert member_types == {"User", "Application"}, (
-            f"{path.name}: the Sage.Reader app role must declare allowedMemberTypes "
+            f"{path.name}: the Sage.ReadWrite app role must declare allowedMemberTypes "
             '["User", "Application"] -- "Application" is what makes the role '
             "assignable to a service principal, and so what makes the advertised "
             f"client_credentials grant honorable; got {sorted(member_types)!r}"
@@ -419,7 +418,7 @@ def test_runbook_gates_sage_resource() -> None:
     assert "servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo" in section, (
         "the section must assign the group on the SAGE service principal"
     )
-    assert "SAGE_READER_ROLE_ID" in section, "the group must be assigned to Sage.Reader"
+    assert "SAGE_READWRITE_ROLE_ID" in section, "the group must be assigned to Sage.ReadWrite"
     assert re.search(
         r'servicePrincipals/\$\{SAGE_SP_ID\}"[^`]*?appRoleAssignmentRequired\\?"\s*:\s*true',
         section,

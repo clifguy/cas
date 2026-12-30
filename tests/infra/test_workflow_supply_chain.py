@@ -61,6 +61,7 @@ _EXEMPT: Final[dict[tuple[str, str], str]] = {
 _EXPECTED_WORKFLOWS: Final[tuple[str, ...]] = (
     "build-images.yml",
     "ci.yml",
+    "dependency-audit.yml",
     "dependabot-triage.yml",
     "image-cache.yml",
     "image-cooldown.yml",

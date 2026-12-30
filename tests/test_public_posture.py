@@ -2594,11 +2594,9 @@ def test_t15_scan_scope_is_non_empty_and_honours_exclusions() -> None:
     assert not any(rel.startswith(_EXCLUDED_PREFIXES) for rel in substrate_scanned)
     # Workspace settings outside the review procedure's own tree are scanned.
     assert ".claude/settings.json" in substrate_scanned, ".claude/ settings are out of scope"
-    # Change records are published prose that the release step folds into the
-    # manifest and then deletes, so the directory may hold none at a given
-    # commit. The scope decision is asserted on the enumeration's own predicate
-    # rather than on whichever record happens to be tracked.
-    record = REPO_ROOT / "docs" / "fs" / "changes" / "unreleased" / "example-change.yaml"
+    # Change records are published prose. The scope decision is asserted on the
+    # enumeration's own predicate rather than on whichever record is tracked.
+    record = REPO_ROOT / "docs" / "fs" / "changes" / "records" / "example-change.yaml"
     assert record.suffix in (".yaml", ".yml", ".json") and not _is_excluded(record), (
         "change records are out of the substrate scan's scope"
     )

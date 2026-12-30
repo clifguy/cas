@@ -14,6 +14,7 @@ from sage.api.errors import (
 )
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest, UpdateMetadataRequest
+from sage.services import ingestion as ingestion_module
 from sage.services.cancellation import cancelled_once
 from sage.services.ingestion import _AbstractionJob
 from sage.services.metadata import MetadataService
@@ -770,13 +771,21 @@ async def test_an_edit_survives_a_cancelled_recompute_of_an_unfinished_document(
     vault,  # noqa: F811
     monkeypatch,
 ):
-    """The edit moves the stored attempt, so the call's own write cannot be told apart."""
+    """The edit moves the stored attempt, so the call's own write cannot be told apart.
+
+    It lands while the call reads the source; the call then holds the document's
+    lock until its write is done.
+    """
     await _interrupt(vault)
-    seam = _start(monkeypatch, vault.store, after=False)
+    reading = Seam(monkeypatch, ingestion_module, "_run_inspected_projection")
     writer = asyncio.create_task(vault.ingestion.recompute_pipeline(vault.new))
     async with asyncio.timeout(LIMIT):
-        await seam.reached.wait()
+        await reading.reached.wait()
     await vault.metadata._update_metadata(vault.new, UpdateMetadataRequest(title="Edited"))
+    seam = _start(monkeypatch, vault.store, after=False)
+    reading.release.set()
+    async with asyncio.timeout(LIMIT):
+        await seam.reached.wait()
     writer.cancel()
     assert isinstance(await outcome(writer), asyncio.CancelledError)
     await await_pipeline_idle(

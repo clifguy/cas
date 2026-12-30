@@ -58,6 +58,7 @@ from sage.source_adapters.base import (
     SourceBytes,
     SourceReadError,
     check_zip_package,
+    paragraph_starts,
     positive_int,
     respell_created_path,
 )
@@ -230,6 +231,19 @@ def _alt_text(shape) -> str | None:
     return descr
 
 
+class _Table(str):
+    """A rendered table, which is one paragraph however many lines it has."""
+
+
+def _starts(blocks: list[str]) -> tuple[int, ...]:
+    """Where paragraphs start in ``blocks`` joined by line ends."""
+    return paragraph_starts(
+        paragraph
+        for block in blocks
+        for paragraph in ([block] if isinstance(block, _Table) else block.split("\n"))
+    )
+
+
 def _render_table(table) -> list[str]:
     """Render a table as Markdown rows, treating the first row as the header."""
     lines: list[str] = []
@@ -238,7 +252,7 @@ def _render_table(table) -> list[str]:
         lines.append("| " + " | ".join(cells) + " |")
         if row_index == 0:
             lines.append("| " + " | ".join("---" for _ in cells) + " |")
-    return lines
+    return [_Table("\n".join(lines))] if lines else []
 
 
 def _render_shape(shape) -> list[str]:
@@ -483,7 +497,13 @@ class PptxAdapter(SourceAdapter):
                 has_text_free_slide = True
 
             headings.append(
-                HeadingNode(level=1, text=heading_text, path=heading_text, content=body)
+                HeadingNode(
+                    level=1,
+                    text=heading_text,
+                    path=heading_text,
+                    content=body,
+                    paragraph_starts=_starts(body_lines),
+                )
             )
             text_parts.append(f"# {heading_text}")
             if body:
@@ -498,6 +518,7 @@ class PptxAdapter(SourceAdapter):
                         text="Notes",
                         path=f"{heading_text}{HEADING_PATH_SEPARATOR}Notes",
                         content=notes,
+                        paragraph_starts=_starts([notes]),
                     )
                 )
                 text_parts.append("## Notes")

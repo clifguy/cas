@@ -218,24 +218,27 @@ _SALIENCE_ORDER: Final[str] = (
 # Deliberately not ``_SALIENCE_ORDER``: the two answer different questions, and
 # the lifecycle key and the date fallback below are where that shows.
 #
-# This one exists to mirror the retrieval layer's own reranking, because a cut
-# taken before that reranking runs should keep the rows the reranking would go
-# on to raise. That reranking resolves a document's date as ``document_date``
-# and falls back to ``source_modified_at``, so an undated but recently ingested
-# document is boosted there -- and ranking it last here would cut it before it
-# ever reached the boost. Both columns hold ISO-8601 text, so truncating the
+# This one arranges matches that are otherwise equally good, and the preference
+# is for the newer one: a reader who names a title or a tag several documents
+# share most often wants the latest of them. The caller scores title and tag
+# matches by their place in this order, so it is the one place a date affects
+# ranking. A document's date here is ``document_date``, falling back to
+# ``source_modified_at``, so an undated but recently modified document is not
+# cut as though it were old. Both columns hold ISO-8601 text, so truncating the
 # timestamp to its date leaves a value that compares lexically against
-# ``document_date``. A document with neither still sorts last.
+# ``document_date``. A document with neither sorts last.
 #
-# The lifecycle key follows the same reasoning. That reranking sorts last only
-# the documents something else now stands in for, which is the vault's to
-# declare, so the caller names the demoted states and this key binds them as
-# the one parameter it takes; every other state competes on the date that
-# follows. A browsing order has no such caller, and keeps putting active first.
+# The lifecycle key follows the retrieval layer's own final sort, because a cut
+# taken before that sort runs should not spend its places on documents the sort
+# would put last. That sort demotes only the documents something else now
+# stands in for, which is the vault's to declare, so the caller names the
+# demoted states and this key binds them as the one parameter it takes; every
+# other state competes on the date that follows. A browsing order has no such
+# caller, and keeps putting active first.
 #
 # The divergence is the point rather than an oversight: a browsing order should
-# not invent a date for a document that has none, and a cut that mirrors a
-# ranking must follow that ranking's own fallback.
+# not invent a date for a document that has none, while a cut has to choose, and
+# the modification date is the best evidence it has.
 _BOOST_CUT_DATE: Final[str] = "COALESCE(document_date, LEFT(source_modified_at, 10))"
 _BOOST_CUT_ORDER: Final[str] = (
     "CASE WHEN lifecycle_status = ANY(%s) THEN 1 ELSE 0 END, "
@@ -1641,10 +1644,10 @@ class PostgresGraphStore(GraphStore):
         holds or does not, so two tag matches are equally good matches -- and
         the caller truncates. ``_BOOST_CUT_ORDER`` decides which of them
         survive and ``_ORDER_TIEBREAK`` makes that decision reproducible: the
-        cut takes the documents the caller's own reranking would have raised
-        anyway, rather than whichever ones the scan reached first. Those keys
+        cut takes current documents before displaced ones and newer before
+        older, rather than whichever ones the scan reached first. Those keys
         sit behind the match-quality keys, not in front, so a better match
-        still outranks a more salient one.
+        still outranks a newer one.
 
         ``filters`` narrows what is ranked, not what is returned from a rank
         already taken -- so a caller constrained to a lifecycle this ordering

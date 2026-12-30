@@ -1,8 +1,8 @@
 """Opt-in gate, machine-wide lock, and release helper for real-model tests.
 
-A handful of tests load the real Qwen3 abstraction model through MLX. They are
-minutes of wall-clock and most of the machine's memory, and two concurrent
-loads exhaust unified memory outright. This module keeps them in a separate
+A handful of tests load real model weights. The largest, the Qwen3 abstraction
+model through MLX, takes minutes of wall-clock and most of the machine's memory,
+and two concurrent loads exhaust unified memory outright. This module keeps them in a separate
 tier:
 
 * ``requires_real_models`` skips them unless ``SAGE_TEST_REAL_MODELS=1``,
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 REAL_MODELS_ENV = "SAGE_TEST_REAL_MODELS"
 REAL_MODELS_SKIP_REASON = (
-    f"real-model tests are opt-in: set {REAL_MODELS_ENV}=1 (loads the Qwen3 MLX model)"
+    f"real-model tests are opt-in: set {REAL_MODELS_ENV}=1 (loads full model weights)"
 )
 REAL_MODEL_LOCK_PATH = Path(tempfile.gettempdir()) / "sage-test-real-models.lock"
 

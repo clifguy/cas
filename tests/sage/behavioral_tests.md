@@ -1738,28 +1738,37 @@ paid invoices -- below loosely related active candidates and cut it at
 `limit`, so the tier demotes only what something else now stands in for.
 
 
-### TEST-SAGE-BH-070: Recency boost in semantic retrieval
+### TEST-SAGE-BH-070: Dates do not affect content ranking
 
 **Artifact:** `sage/services/retrieval.py` (_rerank_salience)
 **Category:** retrieval, salience
 
-**Decision:** Documents with recent dates receive up to a 1.10x score multiplier
-via exponential decay with a 365-day half-life. Date resolution priority:
-`document_date` > `source_modified_at`. Documents with no date receive no
-recency boost.
+**Decision:** Neither `document_date` nor `source_modified_at` affects a
+document's score or its position in hybrid, vector-only or keyword-only search.
+One exception remains. When several titles or tags match a query equally well,
+the matches are taken newest first, which sets their scores. The same order
+decides which title, tag and abstract matches are kept when there are more than
+100.
 
-**Precondition:** Two documents indexed with identical content relevance.
-Doc A: `document_date="2026-04-01"` (recent). Doc B: `document_date="2020-01-01"` (old).
+**Precondition:** Two documents with identical content, neither matching the
+query by title, tag or abstract.
 
-**Input:** `discover(mode="semantic", query="matching query")`
+**Input:** `discover(mode="semantic"|"keyword", query="matching query")`
 
 **Expected:**
-- Both documents appear in results.
-- Doc A scores higher than Doc B (recency boost applied).
+- Giving either document a recent date, an old date or no date, in either field,
+  leaves both scores and both positions unchanged.
+- Repeating a request returns documents with equal scores in the same order.
+- A score that no title, tag or abstract match raises is the content score, so
+  `min_relevance` set just above it leaves the document out however new it is.
+- A replaced document ranks last (BH-069) even when it is the newer one and the
+  better match.
+- Two documents whose titles, or whose tags, match equally well come back newest
+  first.
 
-**Rationale:** Recency is a weak relevance signal in personal knowledge bases
-where newer documents tend to be more actionable. The half-life is long (365 days)
-to avoid penalizing reference material.
+**Rationale:** An earlier version raised scores by up to 10 percent for recent
+documents. Measured against judged queries, the boost moved right answers down
+more often than up, and did not reliably put similar documents in date order.
 
 
 ### TEST-SAGE-BH-071: Same-name same-content re-import returns existing path
@@ -2677,7 +2686,7 @@ relevance must not override access control or scope restrictions.
 
 **Decision:** Setting `use_abstract_prefilter = False` on `DiscoverRequest`
 disables the abstract boost entirely. Documents are ranked by chunk relevance
-alone (plus existing salience and metadata boosts).
+alone (plus the metadata boosts and the lifecycle order).
 
 **Precondition:** Two documents. Document A has a strongly matching abstract.
 Document B has identical chunk content but no matching abstract.
@@ -2752,10 +2761,9 @@ Both have identical chunk content and abstract text.
 - Both documents receive the abstract boost.
 - Document A ranks above Document B due to lifecycle tier sort (BH-069).
 
-**Rationale:** Salience reranking captures signals (recency, lifecycle) that are
-orthogonal to abstract relevance. The tier sort guarantees displaced documents
-surface last; within each tier, abstract-boosted scores and recency still
-differentiate.
+**Rationale:** Whether a document has been displaced is orthogonal to abstract
+relevance. The tier sort guarantees displaced documents surface last; within
+each tier, abstract-boosted scores still differentiate.
 
 ### TEST-SAGE-BH-112: document_ids filter constrains keyword search to specified documents
 
@@ -4233,3 +4241,51 @@ would pass whatever the default was.
 **Precondition:** Two documents made from different bytes whose records name one file.
 
 **Expected:** The audit names each one's partner under `path_shared_with`. A restore that would overwrite the file is refused with `source_path_shared`, changing no file and no record. A pinned forced re-ingest gives one document its own file, and a restore of the other then leaves both sources intact and the audit clean. An archived document stays archived. A forced re-ingest that names no document is refused with `source_path_shared` for either one, and stores nothing. Control: documents made from the same bytes are not reported, and are restored together.
+
+### TEST-SAGE-BH-205: A document type can store each paragraph as its own passage
+
+**Artifact:** `document_types.doc_types[].split_paragraphs`, `divide_sections`
+**Category:** passage division
+**Precondition:** Sections whose paragraphs are short, blank, surrounded by blank lines, longer than the embedder takes, and separated by LF, CR LF or CR; a heading path that crowds out its text.
+
+**Expected:** With the setting on, every paragraph that is not blank is a passage, however short. A blank line may hold spaces or tabs. In Word and PowerPoint each paragraph of the source is one, in an image each that recognition finds, and a table is one. Each row of a CSV file is one, and a PDF is cut where a page ends. Blank text stays with a neighbouring paragraph and the heading line is a paragraph of its own. A paragraph over the input limit is divided as it is without the setting. A section under a crowded heading stays whole. Passages keep their section's heading path and rejoin to its exact text. With the setting off or absent, passages and the identity they are recorded under equal fixed values taken before the setting existed.
+
+### TEST-SAGE-BH-206: The type a document ends up with decides how it is split
+
+**Artifact:** `ingest_document`
+**Category:** passage division, document type resolution
+**Precondition:** One doc_type has the setting on and another has it off.
+
+**Expected:** A type supplied by the caller, read from the filename, inherited from a predecessor or defaulted to `misc` each decides the split. Control: the same routes to a type with the setting off store whole sections.
+
+### TEST-SAGE-BH-207: Splitting paragraphs does not change what is read
+
+**Artifact:** `read_projection`, `read_section`, `list_headings`, `search` (deterministic)
+**Category:** passage division, reads
+**Precondition:** The same source stored with the setting on and off, and a spreadsheet.
+
+**Expected:** Projection text, headings and every section read are equal. A spreadsheet's passages and recorded identity are equal with the setting on or off.
+
+### TEST-SAGE-BH-208: Stored passages change only when a document is processed again
+
+**Artifact:** `update_metadata`, `recompute_pipeline`, `ingest_document` (`force`)
+**Category:** passage division, processing allowance
+**Precondition:** A processed document whose type's setting is then changed, or which is given a type with the other setting. Each case runs in both directions.
+
+**Expected:** The change alone leaves passages as they were. `recompute_pipeline` without a decision is refused with `processing_allowance_unavailable` and changes nothing; with one it applies the current type's setting. A forced re-ingest that changes to a type splitting differently proceeds. One that meets only a changed setting is refused. A type given to the document while a forced re-ingest or a recompute reads the source is the one judged, also when the recompute runs only if something changed. An edit to the document does not wait while its recompute waits for the worker that makes every document's passages. A change made while work is queued does not alter that work.
+
+### TEST-SAGE-BH-209: Maintenance keeps the way a document was split
+
+**Artifact:** `migrate_vault`, `scripts/reindex_chunks_with_heading_context.py`, `scripts/reproject_active_documents.py`, startup recovery
+**Category:** passage division, migration, recovery
+**Precondition:** One document stored split and one stored whole, after which the setting is changed for both.
+
+**Expected:** Dividing passages over the input limit, storing text before the first heading, the reindex and reprojection scripts, restoring lost vectors and comparing passages with a new projection all use the way each document was split. Interrupted indexing resumes under the split its allowance was opened for.
+
+### TEST-SAGE-BH-210: Paragraphs left without vectors are reported
+
+**Artifact:** `processing_coverage.passage_embeddings`
+**Category:** passage division, processing coverage
+**Precondition:** A split document with more paragraphs than its embedding allowance covers.
+
+**Expected:** Coverage is `limited`, counts the paragraphs with and without vectors, and carries `selection_budget`. Every paragraph is still stored and searchable by keyword. A paragraph that is only a number or a date is embedded like any other. Control: the same document stored whole is completely embedded.

@@ -94,6 +94,7 @@
         "docs/fs/sage/sage_core_config.schema.json",
         "versions.json",
         "scripts/bootstrap_postgres.py",
+        "scripts/private_evaluation/hosted.py",
         "sage/__main__.py",
         "app/backend/__main__.py",
         "sage/maintenance/*",

@@ -12,7 +12,7 @@ import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -22,7 +22,7 @@ from scripts.private_evaluation import __main__ as cli
 from scripts.private_evaluation import interruption, storage
 from scripts.private_evaluation.custody import digest
 from scripts.private_evaluation.refusals import Reason
-from scripts.private_evaluation.settings import parse_settings
+from scripts.private_evaluation.settings import new_approval, parse_settings
 from tests.helpers.private_evaluation import (
     ROOT,
     SENTINELS,
@@ -58,6 +58,7 @@ class Workspace:
         (self.source / "approval.json").unlink(missing_ok=True)
         done = self.call("approve", self.source, SENTINELS["reviewer"])
         assert done.returncode == 0, done.stderr
+        self.assert_contained(done)
 
     def run(self) -> subprocess.CompletedProcess[str]:
         return self.call("run", self.source, self.output)
@@ -93,11 +94,18 @@ def work(invented: InventedSource) -> Iterator[Workspace]:
         put(source / "password", SENTINELS["password"].encode())
         config = settings(vault=invented.vault, source=invented.source, postgres_bin=str(binaries))
         space = Workspace(base, source, output, config)
-        space.approve()
+        # Approved without starting the command, which most tests here do not
+        # exercise. A test of the command, or one that needs other settings
+        # approved, runs it.
+        put(source / "settings.json", config)
+        inputs = [(source / name).read_bytes() for name in ("settings.json", "queries.json")]
+        approval = new_approval(SENTINELS["reviewer"], *inputs, datetime.now(UTC))
+        put(source / "approval.json", approval)
         yield space
 
 
 def test_full_run_is_verifiable_and_contained(work: Workspace) -> None:
+    work.approve()
     before = {p.name: p.read_bytes() for p in work.source.iterdir()}
     done = work.run()
     folder = work.only_run()
@@ -315,6 +323,31 @@ def _start(
     pytest.fail(f"the run never started: {process.communicate()}")
 
 
+def test_an_error_is_outlined_with_its_causes_and_without_messages() -> None:
+    def fail() -> None:
+        try:
+            raise KeyError("zz-first")
+        except KeyError as first:
+            raise ValueError("zz-second") from first
+
+    def fail_again() -> None:
+        try:
+            fail()
+        except ValueError:
+            raise RuntimeError("zz-third")  # noqa: B904 -- an implicit cause
+
+    with pytest.raises(RuntimeError) as caught:
+        fail_again()
+    outline = cli._outline(caught.value)
+    assert [e["type"] for e in outline] == [
+        "builtins.RuntimeError",
+        "builtins.ValueError",
+        "builtins.KeyError",
+    ]
+    assert all(e["at"] for e in outline)
+    assert "zz-" not in json.dumps(outline)
+
+
 @pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: int) -> None:
     process, folder = _start(work)
@@ -326,7 +359,9 @@ def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: in
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     assert not (folder / "pg").exists() and not (folder / "tmp").exists()
-    assert json.loads((folder / "failed.json").read_text())["outcome"] == "interrupted"
+    failed = json.loads((folder / "failed.json").read_text())
+    assert failed["outcome"] == "interrupted"
+    assert failed["error"][0]["type"].endswith(".Interrupted")
     work.assert_contained(subprocess.CompletedProcess([], 1, out, err))
 
 

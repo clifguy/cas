@@ -1,6 +1,7 @@
-"""The security workflow's Python tools install from hash-locked uv projects.
+"""The security workflows' Python tools install from hash-locked uv projects.
 
-``security.yml`` runs pip-audit, zizmor and Checkov. Pinning a tool's own
+``dependency-audit.yml`` runs pip-audit; ``security.yml`` runs zizmor and
+Checkov. Pinning a tool's own
 version fixes only the top-level package: its dependencies resolve fresh on
 every run, so a compromised release of any one of them would run inside the job
 that is meant to catch exactly that. Each tool is therefore its own non-package
@@ -20,7 +21,9 @@ from typing import Final
 import yaml
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
-WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "security.yml"
+WORKFLOWS: Final[tuple[Path, ...]] = tuple(
+    REPO_ROOT / ".github" / "workflows" / name for name in ("security.yml", "dependency-audit.yml")
+)
 REQUIREMENTS_DIR: Final[Path] = REPO_ROOT / "requirements" / "security"
 DEPENDABOT: Final[Path] = REPO_ROOT / ".github" / "dependabot.yml"
 
@@ -28,9 +31,9 @@ _TOOLS: Final[tuple[str, ...]] = ("pip-audit", "zizmor", "checkov")
 
 
 def _run_blocks() -> list[str]:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     return [
         str(step.get("run") or "")
+        for workflow in (yaml.safe_load(path.read_text(encoding="utf-8")) for path in WORKFLOWS)
         for job in (workflow.get("jobs") or {}).values()
         for step in job.get("steps") or []
     ]
@@ -104,7 +107,7 @@ def test_workflow_installs_tools_from_their_locks_with_required_hashes() -> None
     for tool in _TOOLS:
         project = f"requirements/security/{tool}"
         blocks = [run for run in runs if project in run]
-        assert len(blocks) == 1, f"security.yml must install {tool} from {project} once"
+        assert len(blocks) == 1, f"exactly one workflow step must install {tool} from {project}"
         lines = blocks[0].splitlines()
         exports = [line for line in lines if "uv export" in line and project in line]
         assert exports, f"{tool}: install must export its lock"

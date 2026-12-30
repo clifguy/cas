@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -20,6 +21,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
+from sage.storage.postgres.login_rights import excess_rights
 from sage.storage.postgres.pool import pool_from_conninfo
 from sage.storage.postgres.schema import bootstrap_schema
 
@@ -35,6 +37,9 @@ if TYPE_CHECKING:
 _SOCKET_LIMIT = 104
 _SERVER_USER = "evaluation"
 _SERVER_PORT = 5432
+
+#: Seconds to wait for a dead server's children to let go of its memory.
+_PATIENCE = 10.0
 
 
 class SnapshotIdentity(NamedTuple):
@@ -52,39 +57,9 @@ SELECT transaction_timestamp()::text, pg_current_snapshot()::text, pg_backend_pi
        current_setting('transaction_isolation'), current_setting('transaction_read_only')
 """
 
-# Each check covers every role the login could switch to, inherited or not. It
-# starts from the login itself, since a role setting can hide the login's own
-# rights behind another role. It also covers
-# every schema of the database rather than the selected vault alone.
-_ROLES = "SELECT * FROM pg_roles WHERE pg_has_role(session_user, oid, 'MEMBER')"
-_ADMINISTERS = f"""
-SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
- WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
-    OR rolname IN ('pg_write_server_files', 'pg_execute_server_program'))
-"""  # noqa: S608 -- constant text
-_USER_SCHEMAS = """
-SELECT oid FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
-"""
-_CAN_CREATE = f"""
-SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
- WHERE has_database_privilege(r.oid, current_database(), 'CREATE')
-    OR EXISTS (SELECT 1 FROM ({_USER_SCHEMAS}) n
-                WHERE has_schema_privilege(r.oid, n.oid, 'CREATE')))
-"""  # noqa: S608 -- constant text
-_CAN_WRITE = f"""
-SELECT EXISTS (
-  SELECT 1 FROM ({_ROLES}) r CROSS JOIN pg_class c
-   WHERE c.relnamespace IN ({_USER_SCHEMAS})
-     AND CASE
-       WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,UPDATE')
-       WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f') THEN
-         has_table_privilege(r.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER'
-           || CASE WHEN current_setting('server_version_num')::int >= 170000
-                   THEN ',MAINTAIN' ELSE '' END)
-         -- A right on the whole table counts as one on each column.
-         OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE')
-       ELSE false END)
-"""  # noqa: S608 -- constant text
+# Asked of the login itself, since a role setting can hide the login's own rights
+# behind another role.
+_RIGHTS = excess_rights("session_user")
 
 
 class SourceReader:
@@ -125,9 +100,9 @@ async def open_source(settings: Settings, password: str | None) -> AsyncIterator
             if (identity.isolation, identity.read_only) != ("repeatable read", "on"):
                 raise Refused(Reason.SNAPSHOT_LOST)
             for check, reason in (
-                (_ADMINISTERS, Reason.SOURCE_ADMINISTERS),
-                (_CAN_CREATE, Reason.SOURCE_CAN_CREATE),
-                (_CAN_WRITE, Reason.SOURCE_CAN_WRITE),
+                (_RIGHTS.administers, Reason.SOURCE_ADMINISTERS),
+                (_RIGHTS.can_create, Reason.SOURCE_CAN_CREATE),
+                (_RIGHTS.can_write, Reason.SOURCE_CAN_WRITE),
             ):
                 if (await (await conn.execute(check)).fetchone())[0]:
                     raise Refused(reason)
@@ -258,6 +233,20 @@ class DisposableServer:
                     raise Refused(Reason.SOURCE_LOCALE) from second
         return replace(self, conninfo=make_conninfo(self.conninfo, dbname=name))
 
+    async def clone(self, name: str) -> DisposableServer:
+        """Copy this database after its last connection closes."""
+        from psycopg.conninfo import conninfo_to_dict
+
+        template = conninfo_to_dict(self.conninfo)["dbname"]
+        admin = replace(self, conninfo=make_conninfo(self.conninfo, dbname="postgres"))
+        async with await admin.connect() as conn:
+            await conn.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                    sql.Identifier(name), sql.Identifier(template)
+                )
+            )
+        return replace(self, conninfo=make_conninfo(self.conninfo, dbname=name))
+
     async def create_vault(self, name: str) -> None:
         """Create a vault schema from the production definition."""
         async with await self.connect() as conn:
@@ -321,8 +310,99 @@ def server_pid(folder: Path) -> int | None:
         return None
 
 
+def _signed(value: int) -> int:
+    """The 32-bit number that a program printed as unsigned, or widened first."""
+    return (value + 2**31) % 2**32 - 2**31
+
+
+def recorded_memory(folder: Path) -> tuple[int, int] | None:
+    """The key and id of the shared memory recorded by this folder's server.
+
+    A server removes the record when it stops in order, so one that remains
+    after the process has gone means the server was killed.
+    """
+    try:
+        lines = (folder / "data" / "postmaster.pid").read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    if len(lines) < 7:
+        # Written before the server created any.
+        return None
+    try:
+        key, segment = (_signed(int(field)) for field in lines[6].split())
+    except ValueError:
+        raise Refused(Reason.SERVER_MEMORY) from None
+    return key, segment
+
+
+def _memory_listing() -> str:
+    # macOS shows how many processes are attached only on request.
+    options = "-mo" if sys.platform == "darwin" else "-m"
+    return subprocess.run(
+        ["/usr/bin/ipcs", options],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"LC_ALL": "C"},
+    ).stdout
+
+
+def _remove_memory(segment: int) -> None:
+    subprocess.run(["/usr/bin/ipcrm", "-m", str(segment)], capture_output=True, check=False)
+
+
+def memory_attachments(key: int, segment: int) -> int | None:
+    """How many processes use this shared memory, or ``None`` if it is gone.
+
+    The system reuses ids, so the key must match as well.
+    """
+    columns: list[str] | None = None
+    for line in _memory_listing().splitlines():
+        fields = line.split()
+        names = [{"id": "shmid"}.get(f.lower(), f.lower()) for f in fields]
+        if {"key", "shmid", "nattch"} <= set(names):
+            columns = names
+        elif columns is not None and len(fields) > columns.index("nattch"):
+            row = dict(zip(columns, fields, strict=False))
+            try:
+                found = _signed(int(row["key"], 16)), int(row["shmid"])
+                attached = int(row["nattch"])
+            except ValueError:
+                raise Refused(Reason.SERVER_MEMORY) from None
+            if found == (key, segment):
+                return attached
+    if columns is None:
+        raise Refused(Reason.SERVER_MEMORY)
+    return None
+
+
+def _release_memory(folder: Path) -> None:
+    """Release what a killed server could not, or refuse while it is in use.
+
+    A server's children can outlive it and keep writing to its data. They stay
+    attached to its memory for as long as they do.
+    """
+    recorded = recorded_memory(folder)
+    if recorded is None:
+        return
+    deadline = time.monotonic() + _PATIENCE
+    while attached := memory_attachments(*recorded):
+        if time.monotonic() > deadline:
+            raise Refused(Reason.SERVER_MEMORY)
+        time.sleep(0.1)
+    if attached is None:
+        return
+    _remove_memory(recorded[1])
+    if memory_attachments(*recorded) is not None:
+        raise Refused(Reason.SERVER_MEMORY)
+
+
 def stop_abandoned(folder: Path) -> None:
-    """Stop the server a killed run left behind, then remove its data."""
+    """Stop the server a killed run left behind, then remove its data.
+
+    The data holds the only record of the server's shared memory, so it goes
+    last. Repeating an interrupted call finishes it.
+    """
     pid = server_pid(folder)
     if pid is not None:
         os.kill(pid, signal.SIGINT)
@@ -331,6 +411,7 @@ def stop_abandoned(folder: Path) -> None:
             if time.monotonic() > deadline:
                 raise RuntimeError("the abandoned server did not stop")
             time.sleep(0.1)
+    _release_memory(folder)
     if folder.exists():
         shutil.rmtree(folder)
 

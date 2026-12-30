@@ -270,12 +270,15 @@ CLI client ID described below; the full Bash bootstrap performs that check.
 SAGE_OBJECT_ID="$(az ad app show --id "$SAGE_APP_ID" --query id -o tsv)"
 RESOURCE_IDS="$(python3 deploy/bootstrap/entra-reconcile.py resource \
   "$SAGE_OBJECT_ID" "$SAGE_SP_ID" "$AZURE_CLI_APP_ID")" || exit 1
-read -r ACCESS_SCOPE_ID SAGE_READER_ROLE_ID <<<"$RESOURCE_IDS"
+read -r ACCESS_SCOPE_ID SAGE_READWRITE_ROLE_ID <<<"$RESOURCE_IDS"
 ```
 
-Existing Sage.Access/Sage.Reader IDs are retained. Optional `ACCESS_SCOPE_ID` and
-`SAGE_READER_ROLE_ID` environment overrides must agree with existing identities;
-multiple matching entries or conflicting overrides stop the run. Unrelated
+Existing Sage.Access/Sage.ReadWrite IDs are retained. Optional `ACCESS_SCOPE_ID` and
+`SAGE_READWRITE_ROLE_ID` environment overrides must agree with existing identities;
+multiple matching entries or conflicting overrides stop the run, and so does the retired
+`SAGE_READER_ROLE_ID` variable. A registration that still declares `Sage.Reader`,
+the former name of the role, stops the run before any scope or role is written;
+see [Renaming the application role](#renaming-the-application-role). Unrelated
 scopes, roles, API settings and preauthorized clients remain intact. Do not edit
 these collections concurrently with reconciliation.
 
@@ -287,13 +290,13 @@ The owned permission definitions include these fields:
     "requestedAccessTokenVersion": 2,
     "oauth2PermissionScopes": [{"value": "Sage.Access", "type": "Admin"}]
   },
-  "appRoles": [{"allowedMemberTypes": ["User", "Application"], "value": "Sage.Reader"}]
+  "appRoles": [{"allowedMemberTypes": ["User", "Application"], "value": "Sage.ReadWrite"}]
 }
 ```
 
 This fragment describes the contract; it is not a standalone PATCH body.
 
-The single `Sage.Access` delegated scope (and the `Sage.Reader` app role) is the
+The single `Sage.Access` delegated scope (and the `Sage.ReadWrite` app role) is the
 authorization unit for **both** the REST surface and the MCP surface — SAGE does
 not mint a separate scope per surface. Surface-specific authorization is enforced
 in SAGE's token-validation layer, not by separate registrations here.
@@ -304,11 +307,15 @@ pre-authorized (Azure CLI, below), so none of them needs a user's own consent.
 If the scope were user-consentable, any member could grant an arbitrary app
 delegated SAGE access.
 
-`Sage.Reader` admits both member types. `User` is what lets the access group be
+`Sage.ReadWrite` admits its holder to **every operation**: reads and writes in
+every vault, on the REST and MCP surfaces, maintenance included. SAGE declares no
+narrower role, so do not assign it to an application that should only read.
+
+`Sage.ReadWrite` admits both member types. `User` is what lets the access group be
 assigned to it (see *Gating the SAGE resource* in §2). `Application` is what lets
 an application principal hold it and so obtain a client-credentials token, which
 is the **app-only** path (CAS-ADR-042). That path needs a per-principal
-`Sage.Reader` assignment, as the CI deploy identity has (see
+`Sage.ReadWrite` assignment, as the CI deploy identity has (see
 [`azure-deployment.md`](azure-deployment.md)).
 
 `requestedAccessTokenVersion: 2` pins the resource to **v2** access tokens. A
@@ -320,6 +327,139 @@ backend validate against. The v1 `--resource` endpoint ignores this setting and
 returns an `sts.windows.net` (v1) issuer, so it must not be used to reach SAGE.
 Leaving the setting unset regresses a re-provisioned tenant to v1 tokens and a
 401 at the edge.
+
+### Renaming the application role
+
+The role was formerly named `Sage.Reader`, though it always admitted writes. A
+tenant registered under that name moves to `Sage.ReadWrite` in stages, so that no
+caller holds a token the running SAGE refuses. Nobody's access changes, and no
+assignment is touched.
+
+Entra puts a role's **name** in a token, while an assignment points to its
+**id**. The rename keeps the id, so every holder keeps the role and their next
+token carries the new name. SAGE compares names, so it must accept a name before
+Entra issues it, and must go on accepting the old one until the last token
+carrying it expires. That can take 24 hours: tokens normally last 60 to 90
+minutes, but a token-lifetime policy or a managed identity can extend that to a
+day.
+
+| Stage | Action | SAGE accepts | Entra issues | To roll back |
+|---|---|---|---|---|
+| 1 | Deploy a release that accepts both names | both | `Sage.Reader` | Redeploy the previous image |
+| 2 | Rename the role | both | `Sage.ReadWrite` | Rename it back |
+| 3 | Wait at least 24 hours | both | `Sage.ReadWrite` | Rename it back |
+| 4 | Deploy a release that accepts only `Sage.ReadWrite` | `Sage.ReadWrite` | `Sage.ReadWrite` | Redeploy the stage 1 image |
+
+A deployment states the names it accepts in the `entraBearer` description of its
+`/openapi.json`. Read it before stage 2 and after stages 1 and 4. If the stack
+configuration sets `auth.required_roles`, that list decides instead of the
+release's default; change it at stages 1 and 4 to match the table.
+
+> **An image from before stage 1 refuses the new name.** Restoring one after
+> stage 2 locks out every application, the deploy preflight included, with a
+> `403`. Rename the role back first, then wait 24 hours for tokens carrying the
+> new name to expire. People signing in are not affected, because their tokens
+> also carry the `Sage.Access` scope.
+
+For stage 2, work from the repository root as a directory admin. Initialize the
+application names with the [environment-selection block](#environment-selection),
+then resolve the registration and record who holds the role:
+
+```bash
+SAGE_APP_ID="$(az ad app list --filter "displayName eq '${SAGE_APP_NAME}'" \
+  --query '[].appId' -o tsv)"
+SAGE_OBJECT_ID="$(az ad app show --id "$SAGE_APP_ID" --query id -o tsv)"
+SAGE_SP_ID="$(az ad sp list --filter "appId eq '${SAGE_APP_ID}'" --query '[0].id' -o tsv)"
+az rest --method GET \
+  --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo" \
+  --query "value[].[principalDisplayName, principalType, appRoleId]" -o table
+```
+
+Then rename it:
+
+```bash
+python3 deploy/bootstrap/entra-reconcile.py rename-role \
+  "$SAGE_OBJECT_ID" "$SAGE_SP_ID" Sage.Reader Sage.ReadWrite
+```
+
+The command prints the role id once the service principal shows the new name. It
+writes only the role collection, keeps every other role, and does nothing if the
+rename is already done. It refuses to run if the registration declares both names
+(see [below](#a-registration-that-declares-both-names)) or neither. Repeat the
+assignment query: the holders and the role id must be the same as before.
+
+Then confirm that Entra issues the new name. As a member of the provisioning
+group, sign in again so that the Azure CLI does not reuse a cached token, and
+read the `roles` claim. It must show `['Sage.ReadWrite']`:
+
+```bash
+az logout
+az login --allow-no-subscriptions
+az account get-access-token --scope "api://${SAGE_APP_ID}/.default" \
+  --query accessToken -o tsv | python3 -c '
+import base64, json, sys
+segment = sys.stdin.read().strip().split(".")[1]
+segment += "=" * (-len(segment) % 4)
+print(json.loads(base64.urlsafe_b64decode(segment)).get("roles"))
+'
+```
+
+The sign-out also ends the directory-admin session. Sign in as an admin again
+before any further directory step, a rollback included.
+
+That token also carries `Sage.Access`, so it does not show that SAGE accepts the
+role by itself. An application's request does, and it must succeed before
+stage 4. Either have the owner of an application that holds the role make a
+request with a newly issued token, or rely on the preflight of the next
+deployment, which signs in as the deploy identity. A deployment always ships the
+head of `main`: dispatch one only for this check if `main` is still the commit
+serving, or if you intend to ship what has landed since.
+
+To roll back, swap the two names:
+
+```bash
+python3 deploy/bootstrap/entra-reconcile.py rename-role \
+  "$SAGE_OBJECT_ID" "$SAGE_SP_ID" Sage.ReadWrite Sage.Reader
+```
+
+After stage 4, redeploy the stage 1 image before renaming back. The bootstrap
+script stops on a registration that declares `Sage.Reader`, so do not re-run it
+between a rollback and the next rename.
+
+#### A registration that declares both names
+
+After the rename, do not run the bootstrap from a checkout that predates it. The
+older script does not recognize the renamed role, so it adds a second one named
+`Sage.Reader` with a new id and assigns the provisioning group to it. The
+original role and its holders are untouched, but the current bootstrap and
+`rename-role` then both stop, because they cannot tell which role to keep.
+
+Keep the role whose id is the one recorded before the rename; the deploy
+identity's assignment carries that id. Then, as a directory admin, remove the
+other role:
+
+1. List every assignment with its id. The portal's *Users and groups* page may
+   leave out applications, so use the query:
+
+   ```bash
+   az rest --method GET \
+     --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo" \
+     --query "value[].[id, principalDisplayName, principalType, appRoleId]" -o table
+   ```
+
+   Each holder of the stray role must also hold the role being kept; assign that
+   first where it is missing. Then remove each stray assignment by its id:
+
+   ```bash
+   az rest --method DELETE \
+     --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo/<assignment-id>"
+   ```
+
+2. In the Microsoft Entra admin center, open the SAGE app registration. Under
+   *App roles*, compare the ids, disable the stray role, and then delete it.
+   Entra does not delete an enabled role.
+3. Repeat the assignment query, then re-run the current bootstrap or
+   `rename-role`.
 
 ### Pre-authorizing Azure CLI for operator-run preflight tokens
 
@@ -371,7 +511,7 @@ Pre-authorization does **not** bypass the group gate. Because the SAGE resource
 requires assignment (§2), Entra refuses a non-member's request at token issuance
 (`AADSTS50105`), whichever client makes it. Pre-authorization also changes
 nothing about app-only (client-credentials) access, which is governed by the
-`Sage.Reader` role assignment described above.
+`Sage.ReadWrite` role assignment described above.
 
 ## 2. SAGE access-provisioning group (CAS-ADR-044)
 
@@ -399,13 +539,13 @@ on the resource, Entra issues a token for the SAGE audience only to an assigned
 principal. That covers every route to a token: the BFF (for its delegated SAGE token),
 the public MCP client, Azure CLI, an app a member signs in through, or an
 application acting as itself. A non-member is refused at token issuance
-(`AADSTS50105`). An application principal without a `Sage.Reader` assignment is
+(`AADSTS50105`). An application principal without a `Sage.ReadWrite` assignment is
 refused in the same way.
 
-The group is assigned to `Sage.Reader`, the role the registration declares for
+The group is assigned to `Sage.ReadWrite`, the role the registration declares for
 users. (The all-zero default-access role used for the two clients below is for
 applications that declare no roles.) As a result, members' delegated tokens
-carry `roles: ["Sage.Reader"]` alongside the `Sage.Access` scope. SAGE accepts
+carry `roles: ["Sage.ReadWrite"]` alongside the `Sage.Access` scope. SAGE accepts
 either one, so this changes nothing about what a member can do.
 
 Every gate in this procedure has the same three steps:
@@ -422,7 +562,7 @@ many.
 ```bash
 EXISTING="$(az rest --method GET \
   --url "https://graph.microsoft.com/v1.0/groups/${PROVISIONING_GROUP_ID}/appRoleAssignments" \
-  --query "value[?resourceId=='${SAGE_SP_ID}' && appRoleId=='${SAGE_READER_ROLE_ID}'].id" \
+  --query "value[?resourceId=='${SAGE_SP_ID}' && appRoleId=='${SAGE_READWRITE_ROLE_ID}'].id" \
   -o tsv)"
 if [ -z "$EXISTING" ]; then
   az rest --method POST \
@@ -431,7 +571,7 @@ if [ -z "$EXISTING" ]; then
     --body "{
       \"principalId\": \"${PROVISIONING_GROUP_ID}\",
       \"resourceId\": \"${SAGE_SP_ID}\",
-      \"appRoleId\": \"${SAGE_READER_ROLE_ID}\"
+      \"appRoleId\": \"${SAGE_READWRITE_ROLE_ID}\"
     }"
 fi
 
@@ -442,12 +582,12 @@ az rest --method PATCH \
 ```
 
 Before engaging the gate, the codified script warns on standard error when no
-application principal holds `Sage.Reader` on the resource. The warning is
+application principal holds `Sage.ReadWrite` on the resource. The warning is
 expected on a fresh tenant, where the deploy identity is granted after this
 bootstrap. On an existing tenant it means CI would lose access.
 
 The resource gate does not affect the CI deploy identity. It reaches SAGE
-app-only, through its own `Sage.Reader` assignment (see
+app-only, through its own `Sage.ReadWrite` assignment (see
 [`azure-deployment.md`](azure-deployment.md)), and that assignment is what lets
 it keep minting tokens.
 
@@ -461,7 +601,7 @@ requires assignment on the resource, and switches `Sage.Access` to
 admin-consent-only. It keeps every redirect URI already registered on the two
 clients (see [Redirect URIs on a re-run](#redirect-uris-on-a-re-run)), so
 loopbacks a desktop MCP client registered since the first run survive. Before the re-run, confirm that the deploy identity holds
-its `Sage.Reader` assignment, or CI preflight can no longer obtain a token.
+its `Sage.ReadWrite` assignment, or CI preflight can no longer obtain a token.
 
 ### Provisioning users
 

@@ -99,6 +99,37 @@ Substantive workflow, policy, tooling, tests and code require independent cumula
 review. Existing contract/longstanding-defect/struggle triggers remain risk cues.
 An editorial exception or exact-scope owner waiver is recorded explicitly.
 
+### Diagnosis before repair
+
+During implementation, at disposition and on resume apply the verified bundle's
+`project-policy/policies/review-cycle.md#diagnosis-before-another-repair`.
+In addition to the shared triggers, diagnose before repair when any of these holds.
+
+- round two reports additional consequential introduced findings (medium or
+  high `CONFIRMED` or `PLAUSIBLE`, or an introduced finding driving a block)
+- a repair recreates a defect
+- fixes oscillate between incompatible requirements
+- evidence challenges the design
+- a material departure from the approved plan is necessary
+
+Act on evidence outside review as well. Preserve existing stops, including
+design mismatches, and record any diagnosis made before a first review without
+inventing a pass. Pause speculative fixes and dependent work. Use
+[High diagnosis effort](project-policy.md#phase-selection), reconstruct the
+passes and fixes, and compare all six shared diagnoses against the same revision
+and joint feasibility evidence. Record the trigger, competing explanations,
+counterexamples, uncertainty, affected files, consumers and dependent slices,
+and checks for both original and reversing cases. Carry this record and any
+pending decision through handoff.
+
+The owner decides contradictory requirements and material redesign. Present the
+evidence, affected dependencies, alternatives, tradeoffs and recommendation
+before changing the contract or design. Continue independent work. Once the
+cause is supported, resume ordinary authorized disposition and repair without
+another approval. Diagnosis neither adds a round nor resets the count. It
+cannot authorize another review or resolve a contest. Apply the stopping rule
+below after disposition, preserving any pending decision as a prerequisite.
+
 ### Stopping rule
 
 This rule is CAS owner policy. It replaces the stopping decisions and continuation

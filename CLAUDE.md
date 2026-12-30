@@ -55,6 +55,9 @@ SAGE's durable store lives outside the repository, in Postgres (connection detai
 
 ## Development workflow selection
 
+For all CAS work, including planning before operation resolution, apply
+[phase selection](docs/development/project-policy.md#phase-selection).
+
 The coordinated adoption candidate selects `docs/development/project-policy.md`
 and `.development-skills/project.json` (v3 bindings). Use the complete compatible
 repo-local `.agents/skills` shared bundle, including its `next` and `smoke-test`

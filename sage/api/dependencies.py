@@ -125,8 +125,9 @@ async def get_vault_id(
     request binding, before this function runs; the boundary translates that
     rejection into the structured ``invalid_vault_id`` (400) envelope rather
     than a framework-native 422 (CAS-ADR-040), and every vault-scoped
-    operation declares it. Registry membership is then checked here and raises
-    ``VaultNotFoundError`` (404) on miss.
+    operation declares it. The vault is then resolved here, which refuses an
+    unknown one with ``VaultNotFoundError`` (404) and one that exists but was
+    skipped at startup with ``VaultUnavailableError`` (503).
 
     This annotation is the one that runs for every vault-scoped route. A route
     binds ``vault_id`` from ``Depends(get_vault_id)``, and FastAPI does not
@@ -141,7 +142,12 @@ async def get_vault_id(
     """
     registry: dict[str, SAGEServices] = request.app.state.vault_registry
     if vault_id not in registry:
-        raise VaultNotFoundError(vault_id, available_vaults=registry)
+        service: VaultRegistryService | None = getattr(
+            request.app.state, "vault_registry_service", None
+        )
+        if service is None:
+            raise VaultNotFoundError(vault_id, available_vaults=registry)
+        await service.resolve(vault_id)
     return vault_id
 
 

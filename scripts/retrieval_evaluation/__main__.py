@@ -27,7 +27,7 @@ ROOT = Path(__file__).parent
 NOT_ESTABLISHED = [
     "PostgreSQL text search, stemming and heading weight",
     "title, tag and abstract boosts",
-    "recency and lifecycle order",
+    "lifecycle order",
     "real embedding quality",
     "speed",
 ]

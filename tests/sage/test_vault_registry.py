@@ -432,7 +432,7 @@ async def test_list_vaults_reports_total_document_count(monkeypatch: Any) -> Non
     svc = VaultRegistryService(registry, _unused_initialize_services)
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=["populated", "empty"]))
 
-    result = await svc.list_vaults()
+    result = (await svc.vault_list()).vaults
 
     assert [s.document_count for s in result] == [7, 0]
     assert populated.graph_store.total_count_calls == 1
@@ -458,7 +458,7 @@ async def test_list_vaults_skips_a_vault_whose_count_query_fails(
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=["broken", "healthy"]))
 
     with caplog.at_level(logging.ERROR, logger="sage.services.vault_registry"):
-        result = await svc.list_vaults()
+        result = (await svc.vault_list()).vaults
 
     assert [s.document_count for s in result] == [3]
     assert "broken" in registry  # config still discovered: kept, not evicted
@@ -486,7 +486,7 @@ async def test_list_vaults_evicts_a_vault_whose_schema_and_config_are_gone(
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=["healthy"]))
 
     with caplog.at_level(logging.WARNING, logger="sage.services.vault_registry"):
-        result = await svc.list_vaults()
+        result = (await svc.vault_list()).vaults
 
     assert len(result) == 1  # only the healthy vault lists
     assert result[0].id == "sentinel_vault"
@@ -536,7 +536,7 @@ async def test_list_vaults_eviction_settles_dropped_abstraction_work(
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=[]))
 
     try:
-        await svc.list_vaults()
+        await svc.vault_list()
     finally:
         gated.gate.set()
 
@@ -568,7 +568,7 @@ async def test_list_vaults_skips_but_keeps_a_transiently_failing_vault(
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=["flaky", "healthy"]))
 
     with caplog.at_level(logging.ERROR, logger="sage.services.vault_registry"):
-        result = await svc.list_vaults()
+        result = (await svc.vault_list()).vaults
 
     assert len(result) == 1  # healthy listed, flaky skipped
     assert "flaky" in registry  # NOT evicted (config still present)
@@ -594,7 +594,7 @@ async def test_list_vaults_survives_a_reconcile_failure(monkeypatch: Any, caplog
     _patch_source_store(monkeypatch, _FakeSourceStore(discover_raises=True))
 
     with caplog.at_level(logging.ERROR, logger="sage.services.vault_registry"):
-        result = await svc.list_vaults()
+        result = (await svc.vault_list()).vaults
 
     assert len(result) == 1  # healthy still lists
     assert "broken" in registry  # couldn't determine -> left in place
@@ -624,7 +624,7 @@ async def test_list_vaults_evicts_a_torn_down_vault_masked_by_search_path_fallba
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=["healthy"]))
 
     with caplog.at_level(logging.WARNING, logger="sage.services.vault_registry"):
-        result = await svc.list_vaults()
+        result = (await svc.vault_list()).vaults
 
     assert len(result) == 1  # only the healthy vault lists
     assert result[0].id == "sentinel_vault"
@@ -656,13 +656,50 @@ async def test_list_vaults_skips_but_keeps_a_backing_absent_vault_still_discover
     _patch_source_store(monkeypatch, _FakeSourceStore(discovered_ids=["halfway", "healthy"]))
 
     with caplog.at_level(logging.ERROR, logger="sage.services.vault_registry"):
-        result = await svc.list_vaults()
+        result = (await svc.vault_list()).vaults
 
     assert len(result) == 1  # healthy listed, halfway skipped
     assert "halfway" in registry  # NOT evicted (config still present)
     assert not halfway.ingestion_service.stop_worker_called
     assert not halfway.close_storage_called
     assert any(r.levelno == logging.ERROR and "halfway" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "failure, store, reason",
+    [
+        ({"raises": True}, {"discovered_ids": ["broken"]}, "storage_error"),
+        ({"storage_present": False}, {"discovered_ids": ["broken"]}, "storage_absent"),
+        ({"raises": True}, {"discover_raises": True}, "storage_error"),
+        ({"storage_present": False}, {"discover_raises": True}, "storage_absent"),
+        ({"raises": True}, {"discovered_ids": []}, None),
+        ({"storage_present": False}, {"discovered_ids": []}, None),
+        ({}, {"discovered_ids": ["broken"]}, None),
+    ],
+)
+async def test_vault_list_reports_a_failing_vault_unless_its_config_is_gone(
+    monkeypatch: Any, failure: dict[str, Any], store: dict[str, Any], reason: str | None
+) -> None:
+    """A registered vault left out of ``vaults`` is named with its reason, also
+    when the configuration probe itself fails. One whose configuration is
+    confirmed gone is not a vault any more, and a serving one is the control."""
+    failure = dict(failure)
+    if failure.pop("raises", False):
+        failure["raises"] = _undefined_table()
+    config = _vault_config_with_every_summary_field()
+    broken = _FakeServices(config=config, counts={"proj_a": 1}, **failure)
+    healthy = _FakeServices(config=config, counts={"proj_a": 1})
+    registry: dict[str, Any] = {"broken": broken, "healthy": healthy}
+    svc = VaultRegistryService(registry, _unused_initialize_services)
+    _patch_source_store(monkeypatch, _FakeSourceStore(**store))
+
+    listing = await svc.vault_list()
+
+    assert listing.count == len(listing.vaults) == (1 if failure else 2)
+    assert [(v.id, v.reason) for v in listing.unavailable_vaults] == (
+        [("broken", reason)] if reason else []
+    )
+    assert listing.inventory_complete is True
 
 
 async def test_graph_store_port_reports_storage_present_by_default() -> None:

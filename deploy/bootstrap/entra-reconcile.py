@@ -18,6 +18,15 @@ from urllib.parse import urlencode, urlsplit
 ROOT = "https://graph.microsoft.com/v1.0/"
 DEADLINE_SECONDS = 120
 
+# The one application role. SAGE admits a token carrying it to every operation,
+# so its description says so; the former name suggested read access only.
+SAGE_ROLE = "Sage.ReadWrite"
+FORMER_SAGE_ROLE = "Sage.Reader"
+SAGE_ROLE_DESCRIPTION = (
+    "Read and write every vault across the SAGE REST and MCP surfaces, maintenance included."
+)
+RENAME_PROCEDURE = "docs/process/entra-app-registrations.md, 'Renaming the application role'"
+
 
 class DirectoryError(Exception):
     """A sanitized, non-retryable directory/identity failure."""
@@ -182,12 +191,28 @@ def owned_entry(collection, value, supplied, defaults):
     )
 
 
+def without_origin(roles):
+    # origin is read-only on returned appRole entries, including unrelated roles.
+    return [{k: v for k, v in role.items() if k != "origin"} for role in roles]
+
+
 def resource(app_id, sp_id, cli_id):
+    require(
+        not os.environ.get("SAGE_READER_ROLE_ID"),
+        "SAGE_READER_ROLE_ID is retired; pass the role id as SAGE_READWRITE_ROLE_ID",
+    )
     app_path, sp_path = f"applications/{identity(app_id)}", f"servicePrincipals/{identity(sp_id)}"
     phase = Phase("SAGE scope/role persistence")
     app = phase.read(app_path)
     api = app.get("api", {})
     require(isinstance(api, dict), "malformed application api")
+    # Renaming the role here could issue a name the deployed backend does not
+    # accept yet, and adding the new one beside it would strand the assignments.
+    require(
+        not any(r.get("value") == FORMER_SAGE_ROLE for r in rows(app.get("appRoles", []))),
+        f"the registration still declares {FORMER_SAGE_ROLE}; no scope or role was changed. "
+        f"Follow {RENAME_PROCEDURE}, then rerun",
+    )
     scope_id, scopes = owned_entry(
         rows(api.get("oauth2PermissionScopes", [])),
         "Sage.Access",
@@ -200,16 +225,15 @@ def resource(app_id, sp_id, cli_id):
     )
     role_id, roles = owned_entry(
         rows(app.get("appRoles", [])),
-        "Sage.Reader",
-        os.environ.get("SAGE_READER_ROLE_ID"),
+        SAGE_ROLE,
+        os.environ.get("SAGE_READWRITE_ROLE_ID"),
         {
             "allowedMemberTypes": ["User", "Application"],
-            "displayName": "Sage.Reader",
-            "description": "Read across the SAGE REST and MCP surfaces.",
+            "displayName": SAGE_ROLE,
+            "description": SAGE_ROLE_DESCRIPTION,
         },
     )
-    # origin is read-only on returned appRole entries, including unrelated roles.
-    roles = [{k: v for k, v in role.items() if k != "origin"} for role in roles]
+    roles = without_origin(roles)
     body = {
         "api": {"requestedAccessTokenVersion": 2, "oauth2PermissionScopes": scopes},
         "appRoles": roles,
@@ -259,7 +283,7 @@ def resource(app_id, sp_id, cli_id):
             for s in rows(sp.get("oauth2PermissionScopes", []))
         ) and any(
             r.get("id") == role_id
-            and r.get("value") == "Sage.Reader"
+            and r.get("value") == SAGE_ROLE
             and r.get("isEnabled") is True
             and set(r.get("allowedMemberTypes", [])) >= {"User", "Application"}
             for r in rows(sp.get("appRoles", []))
@@ -267,6 +291,52 @@ def resource(app_id, sp_id, cli_id):
 
     phase.wait(lambda: phase.read(sp_path), visible)
     print(scope_id, role_id)
+
+
+def rename_role(app_id, sp_id, old, new):
+    """Rename the SAGE application role in place, in either direction.
+
+    The role keeps its id, so every assignment made to it still holds, and
+    tokens issued afterwards carry the new name.
+    """
+    require(
+        {old, new} == {FORMER_SAGE_ROLE, SAGE_ROLE},
+        f"rename-role accepts only {FORMER_SAGE_ROLE} and {SAGE_ROLE}, one to the other",
+    )
+    app_path, sp_path = f"applications/{identity(app_id)}", f"servicePrincipals/{identity(sp_id)}"
+    phase = Phase("SAGE role rename")
+    app, sp = phase.read(app_path), phase.read(sp_path)
+    require(
+        identity(app.get("appId")) == identity(sp.get("appId")),
+        "the service principal does not belong to the application",
+    )
+    current = rows(app.get("appRoles", []))
+    matches = [r for r in current if r.get("value") in (old, new)]
+    require(
+        len(matches) == 1,
+        f"expected exactly one of {old} and {new} on the registration, found {len(matches)}",
+    )
+    role_id = identity(matches[0].get("id"))
+    renamed = {
+        **matches[0],
+        "value": new,
+        "displayName": new,
+        "description": SAGE_ROLE_DESCRIPTION,
+    }
+    roles = without_origin(renamed if r is matches[0] else r for r in current)
+    if not equivalent(current, roles):
+        phase.patch(app_path, {"appRoles": roles})
+    phase.wait(
+        lambda: phase.read(app_path), lambda a: equivalent(rows(a.get("appRoles", [])), roles)
+    )
+    phase = Phase("SAGE service-principal role visibility")
+    phase.wait(
+        lambda: phase.read(sp_path),
+        lambda s: any(
+            r.get("id") == role_id and r.get("value") == new for r in rows(s.get("appRoles", []))
+        ),
+    )
+    print(role_id)
 
 
 def declarations(current, resource_id, scope_id):
@@ -368,6 +438,8 @@ def main():
         command, *args = sys.argv[1:]
         if command == "resource" and len(args) == 3:
             resource(*args)
+        elif command == "rename-role" and len(args) == 4:
+            rename_role(*args)
         elif command == "permission" and len(args) == 6:
             permission(*args)
         else:

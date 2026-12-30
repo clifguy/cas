@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Outlet } from 'react-router';
 import Sidebar from './Sidebar';
 import type { UserClaims, VaultSummary } from '../api/types';
@@ -8,13 +9,15 @@ interface LayoutProps {
   onVaultChange: (vaultId: string) => void;
   onVaultCreated: (vaultId: string) => void;
   vaultList: VaultSummary[];
+  // Shown under the vault selector.
+  availability?: ReactNode;
   currentVault: VaultSummary | null;
   // The signed-in user, or null in the local profile (no session to end).
   user: UserClaims | null;
   onSignOut: () => void;
 }
 
-export default function Layout({ activeVault, onVaultChange, onVaultCreated, vaultList, currentVault, user, onSignOut }: LayoutProps) {
+export default function Layout({ activeVault, onVaultChange, onVaultCreated, vaultList, availability, currentVault, user, onSignOut }: LayoutProps) {
   const ctx: VaultContext = {
     vaultId: activeVault,
     vault: currentVault,
@@ -23,7 +26,7 @@ export default function Layout({ activeVault, onVaultChange, onVaultCreated, vau
 
   return (
     <div style={{ display: 'flex', height: '100vh', fontFamily: 'system-ui, sans-serif', fontSize: 14 }}>
-      <Sidebar activeVault={activeVault} onVaultChange={onVaultChange} onVaultCreated={onVaultCreated} vaultList={vaultList} />
+      <Sidebar activeVault={activeVault} onVaultChange={onVaultChange} onVaultCreated={onVaultCreated} vaultList={vaultList} availability={availability} />
       <main style={{ flex: 1, overflow: 'auto', padding: 24 }}>
         {user && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 12, marginBottom: 16 }}>

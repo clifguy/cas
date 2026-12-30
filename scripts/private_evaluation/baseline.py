@@ -1,8 +1,6 @@
 """Run production ranking over a verified snapshot and an optional separate rebuild."""
 
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime
-from unittest.mock import patch
 
 from psycopg import sql
 
@@ -12,7 +10,6 @@ from sage.adapters.tokenization import require_bounded_tokenizer_input
 from sage.api.errors import SAGEError
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 from sage.models.schemas import DiscoverRequest
-from sage.services import retrieval
 from sage.services.retrieval import RetrievalService
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from scripts.retrieval_evaluation.experiment import Mode, parse_queries, score
@@ -29,19 +26,25 @@ def make_provider(model):
     return NomicEmbeddingProvider(model.name)
 
 
-def open_services(pool, provider, config):
-    return RetrievalService(PostgresGraphStore(pool), PostgresContentStore(pool), provider, config)
+def open_services(connections, provider, config, kind=RetrievalService, **options):
+    stores = PostgresGraphStore(connections), PostgresContentStore(connections)
+    return kind(*stores, provider, config, **options)
 
 
 def validate(settings, rows):
+    options = settings.parameters
+    if set(options) != {"limit", "cutoffs", "rebuild"} or type(options["rebuild"]) is not bool:
+        raise Refused(Reason.EXPERIMENT_INPUT)
+    return validate_requests(settings, rows)
+
+
+def validate_requests(settings, rows):
     options = settings.parameters
     model = settings.model
     limit = options.get("limit")
     cutoffs = options.get("cutoffs")
     if (
-        set(options) != {"limit", "cutoffs", "rebuild"}
-        or type(limit) is not int
-        or type(options.get("rebuild")) is not bool
+        type(limit) is not int
         or not isinstance(cutoffs, list)
         or not cutoffs
         or not all(type(k) is int and 1 <= k <= limit for k in cutoffs)
@@ -83,56 +86,47 @@ def _excerpt(text):
     return None if text is None else digest(text.encode())
 
 
-async def run_modes(services, query_text, limit, filters, now):
-    """Fix only the retrieval module's recency clock during the serial evaluation."""
-    instant = now
-
-    class Fixed(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return instant.astimezone(tz) if tz else instant.astimezone().replace(tzinfo=None)
-
+async def run_modes(services, query_text, limit, filters, modes=Mode):
     raw = dict(filters or {})
     if "document_ids" in raw:
         raw["document_id"] = raw.pop("document_ids")
     results = {}
-    with patch.object(retrieval, "datetime", Fixed):
-        for mode in Mode:
-            if mode in (Mode.RAW_SEMANTIC, Mode.RAW_HYBRID):
-                if raw.keys() - {"document_id", "project", "doc_type", "lifecycle_status"}:
-                    results[mode.value] = None
-                    continue
-                rows = await mode.raw(services, query_text, limit, raw or None)
-                results[mode.value] = [
-                    {
-                        "id": r.document_id,
-                        "heading": r.heading_path,
-                        "section": r.section_index,
-                        "score": r.score,
-                        "passages": r.matched_passage_count,
-                        "sections": r.matched_chunk_count,
-                        "title_only": r.is_document_surface,
-                        "excerpt": _excerpt(r.content),
-                    }
-                    for r in rows
-                ]
-            else:
-                hits = await mode.served(services, query_text, limit, filters or None)
-                results[mode.value] = [
-                    {
-                        "id": r.document.id,
-                        "heading": r.heading_path,
-                        "score": r.relevance_score,
-                        "passages": r.matched_passage_count,
-                        "sections": r.matched_chunk_count,
-                        # Fusion preserves section counts when it has no
-                        # passage count. A metadata-only lift has zero passages.
-                        "title_only": r.matched_passage_count == 0
-                        or (r.matched_passage_count is None and r.matched_chunk_count == 0),
-                        "excerpt": _excerpt(r.chunk_content),
-                    }
-                    for r in hits
-                ]
+    for mode in modes:
+        if mode in (Mode.RAW_SEMANTIC, Mode.RAW_HYBRID):
+            if raw.keys() - {"document_id", "project", "doc_type", "lifecycle_status"}:
+                results[mode.value] = None
+                continue
+            rows = await mode.raw(services, query_text, limit, raw or None)
+            results[mode.value] = [
+                {
+                    "id": r.document_id,
+                    "heading": r.heading_path,
+                    "section": r.section_index,
+                    "score": r.score,
+                    "passages": r.matched_passage_count,
+                    "sections": r.matched_chunk_count,
+                    "title_only": r.is_document_surface,
+                    "excerpt": _excerpt(r.content),
+                }
+                for r in rows
+            ]
+        else:
+            hits = await mode.served(services, query_text, limit, filters or None)
+            results[mode.value] = [
+                {
+                    "id": r.document.id,
+                    "heading": r.heading_path,
+                    "score": r.relevance_score,
+                    "passages": r.matched_passage_count,
+                    "sections": r.matched_chunk_count,
+                    # Fusion preserves section counts when it has no
+                    # passage count. A metadata-only lift has zero passages.
+                    "title_only": r.matched_passage_count == 0
+                    or (r.matched_passage_count is None and r.matched_chunk_count == 0),
+                    "excerpt": _excerpt(r.chunk_content),
+                }
+                for r in hits
+            ]
     return results
 
 
@@ -178,6 +172,33 @@ async def _configuration(context, folder):
     return VaultConfig.model_validate(config, context=STORED_CONFIG_CONTEXT), row["total"]
 
 
+def request_filters(query, row, ids, total, log):
+    population = set(ids)
+    filters = dict(row.get("filters", {}))
+    absent = [key for key in query.targets if key not in population]
+    if "document_ids" in filters:
+        filters["document_ids"] = [i for i in filters["document_ids"] if i in population]
+    elif len(ids) != total:
+        filters["document_ids"] = ids
+    if absent or filters.get("document_ids") == []:
+        log.excluded(query.id, "target_outside_population", {"absent": absent})
+        return None
+    return filters
+
+
+async def search(service, query, opts, filters, **selection):
+    try:
+        modes = await run_modes(service, query.text, opts["limit"], filters, **selection)
+    except SAGEError as exc:
+        if exc.status_code not in (400, 422):
+            raise
+        raise Refused(Reason.EXPERIMENT_INPUT) from exc
+    return modes, {
+        name: None if hits is None else score([h["id"] for h in hits], query, opts["cutoffs"])
+        for name, hits in modes.items()
+    }
+
+
 async def retrieval_baseline(context: RunContext):
     settings = context.settings
     opts = settings.parameters
@@ -185,7 +206,6 @@ async def retrieval_baseline(context: RunContext):
     folder = context.log._path.parent
     config, total = await _configuration(context, folder)
     ids = [d["id"] for d in context.population.documents]
-    population = set(ids)
     provider = make_provider(settings.model)
     locale = await source_locale(context.source)
     copies = {}
@@ -206,32 +226,13 @@ async def retrieval_baseline(context: RunContext):
             copies["documents"] = documents
         write_new(folder / "copies.json", encode(copies))
         services = {k: open_services(pool, provider, config) for k, pool in pools.items()}
-        now = datetime.now(UTC)
         for query, row in zip(approved, context.queries, strict=True):
-            filters = dict(row.get("filters", {}))
-            absent = [key for key in query.targets if key not in population]
-            if "document_ids" in filters:
-                filters["document_ids"] = [i for i in filters["document_ids"] if i in population]
-            elif len(ids) != total:
-                filters["document_ids"] = ids
-            if absent or filters.get("document_ids") == []:
-                context.log.excluded(query.id, "target_outside_population", {"absent": absent})
+            filters = request_filters(query, row, ids, total, context.log)
+            if filters is None:
                 continue
-            result = {"now": now.isoformat(), "scores": {}}
+            result = {"scores": {}}
             for side, service in services.items():
-                try:
-                    modes = await run_modes(service, query.text, opts["limit"], filters, now)
-                except SAGEError as exc:
-                    if exc.status_code not in (400, 422):
-                        raise
-                    raise Refused(Reason.EXPERIMENT_INPUT) from exc
-                result[side] = modes
-                result["scores"][side] = {
-                    name: None
-                    if hits is None
-                    else score([h["id"] for h in hits], query, opts["cutoffs"])
-                    for name, hits in modes.items()
-                }
+                result[side], result["scores"][side] = await search(service, query, opts, filters)
             if opts["rebuild"]:
                 result["changes"] = {
                     name: None

@@ -36,7 +36,6 @@ On separately authorized merge, freshly fetch/resolve the default branch and run
 .venv/bin/python -m scripts.substrate_changes status --ref <default-branch-sha>
 ```
 
-Report that exact revision's release status, including concurrent merged records or
-an untagged release. A failed fetch/read is unknown; stale PR text is not release
-status. This procedure never invokes release-prepare or release-tag. Those are
-separately authorized owner actions.
+Report that exact revision's release status, including concurrent merged records. A failed fetch/read is unknown; stale PR text is not release
+status. This procedure never invokes `release`. Publishing a release is a separately
+authorized owner action.

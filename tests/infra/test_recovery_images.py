@@ -100,16 +100,39 @@ def test_historical_receipts_match_the_selected_attempt(historical, change):
         scans[0]["sha"] = serving[0]["sha"] = "0" * 40
     elif change == "wrong-tag":
         for row in (*scans, *serving):
-            row["tag"] = "3.0.0-abcdef0"
+            row["tag"] = "3.12.0-0000000"
     elif change == "wrong-scanner":
         for row in (*scans, *serving):
             row["scanner"] = "trivy 1.0.0"
-    args = (scans, serving, env["GITHUB_SHA"], "15", "2", "3.12.0", release_images.VERSION)
+    args = (scans, serving, env["GITHUB_SHA"], "15", "2", release_images.VERSION)
     if change == "valid":
-        assert historical_pair(*args) == {"sage": env["SAGE_ROOT"], "bff": env["BFF_ROOT"]}
+        roots = {"sage": env["SAGE_ROOT"], "bff": env["BFF_ROOT"]}
+        assert historical_pair(*args) == (roots, "3.12.0")
     else:
         with pytest.raises(ValueError):
             historical_pair(*args)
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        ("3.12.0-abcdef0", "3.13.0-abcdef0"),
+        ("3.12-abcdef0", "3.12-abcdef0"),
+        ("latest", "latest"),
+        ("", ""),
+        ("3.12.0-abcdef0\n", "3.12.0-abcdef0\n"),
+    ],
+)
+def test_the_release_version_comes_from_one_well_formed_tag(historical, tags):
+    """Both images carry it, so a tag they do not share or that names none is refused."""
+    from deploy.recovery_images import historical_pair
+
+    env, scans, serving = historical
+    for rows in (scans, serving):
+        for row, tag in zip(rows, tags, strict=True):
+            row["tag"] = tag
+    with pytest.raises(ValueError):
+        historical_pair(scans, serving, env["GITHUB_SHA"], "15", "2", release_images.VERSION)
 
 
 def test_rollback_dispatch_cannot_reach_apply_without_image_selection():
@@ -315,7 +338,7 @@ def test_workflow_helpers_parse_with_runner_python():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    for name in ("recovery_images.py", "release_images.py"):
+    for name in ("recovery_images.py", "release_images.py", "source_ci.py"):
         ast.parse((root / "deploy" / name).read_text(), feature_version=(3, 12))
 
 

@@ -55,7 +55,6 @@ from sage._tool_naming import SERVER_ASSIGNMENT, SURFACE_MOUNT_PATHS, TOOL_ALIAS
 from sage.api.errors import (
     SAGEError,
     UnknownParameterError,
-    VaultNotFoundError,
     statement_timeout_error,
     unknown_parameter_names,
     validation_error_envelope,
@@ -92,15 +91,13 @@ def get_vault_registry_service() -> VaultRegistryService:
     return _vault_registry_service
 
 
-def _get_vault(vault_id: str) -> SAGEServices:
+async def _get_vault(vault_id: str) -> SAGEServices:
     """Look up services for a vault.
 
-    Raises the ``vault_not_found`` refusal the REST surface raises for the same
-    request (CAS-ADR-052); every tool routes it through ``_error_response``.
+    Raises the refusal the REST surface raises for the same request
+    (CAS-ADR-052); every tool routes it through ``_error_response``.
     """
-    if vault_id not in _vaults:
-        raise VaultNotFoundError(vault_id, available_vaults=_vaults)
-    return _vaults[vault_id]
+    return await _vault_registry_service.resolve(vault_id)
 
 
 def _serialize(obj: object) -> dict:

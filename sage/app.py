@@ -696,7 +696,8 @@ def create_app(
         app.state.vault_registry = _vaults
         # Construct the registry service against the aliased dict so per-vault
         # VaultConfigService instances pick up the same singleton.
-        _ensure_registry_service(app)
+        registry_service = _ensure_registry_service(app)
+        registry_service.forget_startup()
 
         # Start each MCP mount's Streamable HTTP session manager. The
         # transport routes were appended at construction time, but their
@@ -745,23 +746,30 @@ def create_app(
                 except (OSError, psycopg.OperationalError) as exc:
                     logger.error("Could not list vault schemas: %s", exc)
                     schemas = {}
+                    registry_service.record_unread_inventory()
+                unloadable = (
+                    "no stored configuration, or missing required tables or edge keys; "
+                    "the vault is not served "
+                    "(remove the schema with delete_vault or restore it from a backup)"
+                )
                 for vault_id, candidate in schemas.items():
                     if candidate is None:
                         continue
                     if not candidate:
-                        reason = (
-                            "no stored configuration or missing required edge keys; "
-                            "the vault is not served "
-                            "(remove the schema with delete_vault or restore it from a backup)"
-                        )
-                        logger.error("Skipping vault %s: %s", vault_id, reason)
-                        skipped_vaults.append((vault_id, reason))
+                        logger.error("Skipping vault %s: %s", vault_id, unloadable)
+                        skipped_vaults.append((vault_id, unloadable))
+                        await registry_service.record_skipped(vault_id)
                         continue
                     try:
                         row = await provisioner.read_vault_config(
                             vault_id, include_definitions=True
                         )
                         if row is None:
+                            # Without documents either, a create that never finished.
+                            if await provisioner.holds_vault(vault_id):
+                                logger.error("Skipping vault %s: %s", vault_id, unloadable)
+                                skipped_vaults.append((vault_id, unloadable))
+                                await registry_service.record_skipped(vault_id)
                             continue
                         document, generation, definitions = row
                         await _initialize_vault(
@@ -774,6 +782,7 @@ def create_app(
                     except Exception as exc:
                         logger.error("Skipping vault %s: failed to load (%s)", vault_id, exc)
                         skipped_vaults.append((vault_id, f"{type(exc).__name__}: {exc}"))
+                        await registry_service.record_skipped(vault_id, exc)
             elif configs is not None:
                 for vc in configs:
                     await _initialize_vault(app, vc, **init_overrides)
@@ -827,6 +836,7 @@ def create_app(
                 await end_runs(services.streamed_runs)
                 await close_vault_services_after_failure(services)
             app.state.vault_registry.clear()
+            registry_service.forget_startup()
             # Close the BFF session store and release the process-wide async Entra
             # credential LAST: every Postgres consumer above (per-vault storage
             # pools and the BFF session store) is now drained, so no in-flight

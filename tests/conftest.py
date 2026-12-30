@@ -19,7 +19,9 @@ from tests.helpers.pg_isolation import (
     drop_database,
     rewrite_dsn_dbname,
     sweep_orphan_databases,
+    sweep_orphan_roles,
 )
+from tests.helpers.private_evaluation import sweep_abandoned_directories
 from tests.helpers.schema_validation import SchemaValidator
 from tests.helpers.shards import parse_shard, shard_of
 from tests.helpers.timing_leaks import (
@@ -34,7 +36,7 @@ from tests.helpers.workers import worker_budget
 # alongside a running MCP server, which is the trigger profile documented in
 # F-8). setdefault preserves explicit overrides, including per-test
 # monkeypatch.delenv calls (see test_di_005). The tests that deliberately
-# load the real Qwen3 model form a separate opt-in tier behind
+# load a large real model form a separate opt-in tier behind
 # SAGE_TEST_REAL_MODELS=1 (tests/helpers/real_models.py).
 os.environ.setdefault("SAGE_TEST_STUB_PROVIDERS", "1")
 
@@ -180,6 +182,9 @@ def _provision_isolated_test_database():
     Autouse + session scope, plus the explicit dependency the DSN readers take on
     this fixture, guarantees the env rewrite lands before any of them read it.
     """
+    # Private servers do not need the shared one, so reclaim theirs regardless.
+    sweep_abandoned_directories()
+
     maintenance_dsn = os.environ.get("SAGE_TEST_PG_DSN")
     if not maintenance_dsn:
         yield None
@@ -192,6 +197,7 @@ def _provision_isolated_test_database():
     # Reclaim databases crashed prior runs left behind. Cross-process-safe: only
     # idle sage_test_db_* databases are dropped, never a live sibling's.
     sweep_orphan_databases(maintenance_dsn)
+    sweep_orphan_roles(maintenance_dsn)
     create_database(maintenance_dsn, throwaway_dbname, maintenance_db=maintenance_db)
     create_extensions(throwaway_dsn)
 

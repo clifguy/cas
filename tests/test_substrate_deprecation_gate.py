@@ -5,7 +5,8 @@ removal, a narrowed input, or a changed default the contract comparison finds,
 unless the change's record either follows a deprecation of its target or claims
 an exemption. A deprecation counts only when a release after 3.0 published it, at
 least 30 days before the check and in an earlier release than the adaptation.
-The deprecation's date is its release's date in the manifest's revision history.
+The deprecation's date is the day its release was tagged, or, for a release in the
+manifest's closed revision history, the date recorded there.
 
 Every red arm below carries an otherwise valid minor ``caller-adaptation``
 record, so the gate cannot pass the test by failing for an unrelated reason,
@@ -22,7 +23,7 @@ from typing import Any
 import jsonschema
 import pytest
 
-from scripts.substrate_changes import main, run_check
+from scripts.substrate_changes import GitError, main, run_check
 from tests.helpers.substrate_repo import (
     CATALOG,
     CORE_SPEC,
@@ -77,13 +78,28 @@ def _remove_limit(spec: dict[str, Any]) -> None:
 def _publish(
     repo: SubstrateRepo, release: str, date: dt.date, changes: list[dict[str, Any]]
 ) -> None:
-    """Record a release entry on ``main``, as the release step would have folded it."""
+    """Land ``changes`` on ``main`` and tag them as ``release``."""
+    for index, change in enumerate(changes):
+        repo.add_record(f"released-in-{release.replace('.', '-')}-{index}", **change)
+    repo.commit(f"the changes of release {release}")
+    repo.tag_release(release, date)
+
+
+def _publish_in_history(
+    repo: SubstrateRepo, release: str, date: dt.date, changes: list[dict[str, Any]]
+) -> None:
+    """A release from before tags carried the records: its entry lists them instead.
+
+    The tag is dated today, so only the entry's own date can satisfy a window.
+    """
     repo.edit_json(
         MANIFEST,
         lambda m: m["revision_history"].insert(
             0, {"release": release, "date": date.isoformat(), "changes": changes}
         ),
     )
+    repo.commit(f"release {release}")
+    repo.tag_release(release, TODAY)
 
 
 def _deprecated_repo(
@@ -195,6 +211,62 @@ def test_a_removal_after_a_ripe_deprecation_passes(tmp_path: Path) -> None:
 
     assert result.errors == []
     assert [f.kind for f in result.findings] == ["parameter-removed"]
+
+
+def test_releasing_a_change_does_not_alter_its_verdict(tmp_path: Path) -> None:
+    """A repeated run on a released commit must not find its own record already released."""
+    repo = _deprecated_repo(tmp_path, age=30)
+    repo.edit_yaml(CORE_SPEC, _remove_limit)
+    repo.add_record("remove-limit", **_adaptation(follows_deprecation=_follows()))
+    commit = repo.commit("limit is withdrawn")
+
+    assert run_check(repo.root, base="main", head=commit, today=TODAY).errors == []
+    repo.tag_release("3.2", TODAY)
+    assert run_check(repo.root, base="main", head=commit, today=TODAY).errors == []
+
+
+@pytest.mark.parametrize(("age", "ripe"), [(30, True), (29, False)])
+def test_a_deprecation_in_the_closed_history_still_counts(
+    tmp_path: Path, age: int, ripe: bool
+) -> None:
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_yaml(CORE_SPEC, _mark_limit)
+    _publish_in_history(repo, "3.1", TODAY - dt.timedelta(days=age), [DEPRECATION])
+    repo.checkout("feature", create=True)
+    repo.edit_yaml(CORE_SPEC, _remove_limit)
+    repo.add_record("remove-limit", **_adaptation(follows_deprecation=_follows()))
+
+    errors = _check(repo).errors
+
+    assert errors == [] if ripe else "is not yet ripe" in "\n".join(errors), errors
+
+
+def test_a_deprecation_belongs_to_the_first_release_that_contains_it(tmp_path: Path) -> None:
+    """Its record is in every later tag too, which must not restart the window."""
+    repo = _deprecated_repo(tmp_path, age=30)
+    repo.checkout("main")
+    _publish(repo, "3.2", TODAY, [PATCH])
+    repo.checkout("later", create=True)
+    repo.edit_yaml(CORE_SPEC, _remove_limit)
+    repo.add_record("remove-limit", **_adaptation(follows_deprecation=_follows("3.2")))
+
+    assert "which no release after 3.0 deprecates" in _errors(_check(repo))
+
+    repo.add_record("remove-limit", **_adaptation(follows_deprecation=_follows("3.1")))
+
+    assert _check(repo).errors == []
+
+
+def test_a_release_tag_without_a_date_stops_the_check(tmp_path: Path) -> None:
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_yaml(CORE_SPEC, _mark_limit)
+    repo.add_record("deprecate-limit", **DEPRECATION)
+    repo.commit("deprecate limit")
+    repo.git("tag", "v3.1.0")
+    repo.checkout("feature", create=True)
+
+    with pytest.raises(GitError, match="not an annotated tag"):
+        _check(repo)
 
 
 def test_a_removal_never_deprecated_fails(tmp_path: Path) -> None:
@@ -1409,16 +1481,6 @@ def test_dropping_the_statement_of_an_unreleased_deprecation_fails(tmp_path: Pat
 
     assert len(errors) == 1, errors
     assert "does not state the deprecation" in errors[0] and TIMESTAMP in errors[0]
-
-
-def test_a_release_that_withdraws_a_value_form_unfollowed_fails(tmp_path: Path) -> None:
-    repo = _value_deprecated_repo(tmp_path, (("sage_core_api", TIMESTAMP),))
-    repo.edit_yaml(CORE_SPEC, _describe_limit("Page size."))
-    _publish(repo, "3.2", TODAY, [PATCH])
-
-    message = _errors(_check(repo))
-
-    assert f"sage_core_api:{TIMESTAMP}" in message and UNFOLLOWED in message
 
 
 def _redeprecated_repo(tmp_path: Path) -> SubstrateRepo:

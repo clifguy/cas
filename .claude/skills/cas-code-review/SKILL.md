@@ -1,7 +1,7 @@
 ---
 name: cas-code-review
 description: This skill should be used when the user asks to review a CAS commit, branch, or diff for the documented failure modes (F1-F5), the gate-integrity check (G1), the claims, surface-parity and stored-data checks (C1, S1, R1), the failure-path check (E1), and the public-posture gate (P1) catalogued in the skill's own section list. Trigger phrases include "cas code review", "review for CAS failure modes", "audit cas changes", "check this commit for cas drift", "run cas-code-review", and similar. The skill is tuned to the CAS repository specifically; do not invoke it on unrelated codebases.
-version: 0.11.0
+version: 0.12.0
 ---
 
 # cas-code-review
@@ -156,6 +156,7 @@ Recording the discovery attempt before making it spends one lookup, so the looku
 
 **Review prompts.**
 - List every behavioural claim the diff adds, and every existing claim it carries into new reach (a docstring above changed code, a premise the change depends on). For each, name the code that makes it true **and** the test that would go red if it were false. A claim missing either is a finding.
+- **C1.** When an unchanged step defeats a guarantee the change makes or relies on, report the broken guarantee and the evidence. Record whether the mechanism predates the change separately. Leave the scope decision to disposition.
 - **Premises are verified, not inherited.** A premise taken from a ticket, a design note, or an earlier commit is checked in code. A test that supplies the premise in its own fixture does not verify it (F81).
 - **Directional and quantified claims** ("never", "at most", "under-recommends", "every", "the default branch") are checked against the code's actual direction and default (F90, F96), and a quantifier by enumerating the set.
 - **Claims about an external representation** ("the encoding the transport delivers", "what the CLI returns") are checked against that representation, never against a restatement of it — including a test helper that restates the same expression (F91).

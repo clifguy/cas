@@ -103,7 +103,9 @@ UNREACHABLE_PER_FILE: dict[str, tuple[str, ...]] = {
 #: operation's own status and never as a per-file entry.
 #:
 #: ``invalid_parameter`` is not here: see ``BOUNDARY_AND_PER_FILE``.
-BATCH_BOUNDARY: frozenset[str] = frozenset({"invalid_vault_id", "vault_not_found"})
+BATCH_BOUNDARY: frozenset[str] = frozenset(
+    {"invalid_vault_id", "vault_not_found", "vault_unavailable"}
+)
 
 #: Refused both ways: for the whole call where the fault spans the envelope (an
 #: entry supplying both ``codes`` and ``tags``), and per file where one entry's
@@ -650,6 +652,7 @@ def test_batch_operations_declare_no_per_file_status():
     ``undeclared_key`` at 400, with the rest of the "you named something that
     does not exist" family. Its 413 likewise refuses the whole request: the
     upload's body is over the limit for one batch, whichever file it reached.
+    Its 503 is ``vault_unavailable``, refused before any file is examined.
     The application operation declares the same 422
     for the same refusals, which it raises through the same rules, and also
     401, 501 and 503, each a refusal
@@ -658,7 +661,7 @@ def test_batch_operations_declare_no_per_file_status():
     sign-in, and does not offer path-based ingest.
     """
     expected = {
-        "sage_core": {"200", "400", "404", "413", "422"},
+        "sage_core": {"200", "400", "404", "413", "422", "503"},
         "cas_app": {"200", "400", "401", "404", "422", "501", "503"},
     }
     for spec_name, operation_id in _BATCH_OPERATIONS:

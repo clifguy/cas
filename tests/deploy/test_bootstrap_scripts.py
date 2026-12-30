@@ -25,10 +25,15 @@ import shutil
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
+from copy import deepcopy
+from functools import cache
 from pathlib import Path
 from typing import Final
 
 import pytest
+
+from tests.deploy._preflight_harness import _BASH_BIN_PARAMS
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 BOOTSTRAP_DIR: Final[Path] = REPO_ROOT / "deploy" / "bootstrap"
@@ -287,9 +292,11 @@ def test_entra_script_grants_offline_access_to_mcp_client() -> None:
     )
 
 
-def test_entra_script_explicitly_grants_offline_access_consent(tmp_path: Path) -> None:
+def test_entra_script_explicitly_grants_offline_access_consent(
+    first_entra_run: Callable[..., tuple],
+) -> None:
     """The actual MCP grant must name Graph's SP object ID and offline_access."""
-    result, _, state = _run_entra(tmp_path, _seed_directory())
+    result, _, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     graph = next(s for s in state["sps"] if s["displayName"] == "Microsoft Graph")
     grants = [
@@ -511,9 +518,9 @@ def test_entra_script_gates_public_client_on_group() -> None:
         for call in _gate_invocations(text)
     ), "entra script must gate the public MCP client's service principal on its default-access role"
     assert any(
-        '"${SAGE_SP_ID}"' in call and '"${SAGE_READER_ROLE_ID}"' in call
+        '"${SAGE_SP_ID}"' in call and '"${SAGE_READWRITE_ROLE_ID}"' in call
         for call in _gate_invocations(text)
-    ), "entra script must gate the SAGE resource service principal on the Sage.Reader role"
+    ), "entra script must gate the SAGE resource service principal on the Sage.ReadWrite role"
 
 
 def test_entra_script_emits_mcp_client_id_coordinate() -> None:
@@ -561,16 +568,8 @@ def _seed_directory() -> dict:
     }
 
 
-def _run_entra(
-    tmp_path: Path, state: dict, env: dict[str, str] | None = None, *, bare_ids: bool = False
-) -> tuple:
-    """Run the Entra bootstrap against ``state``; return (result, calls, final state).
-
-    ``state`` is persisted between runs in ``tmp_path``, so calling this twice
-    re-runs the bootstrap against the directory the first run left behind. The
-    scope and role ids are passed in the environment, as an operator following
-    the runbook does, unless ``bare_ids`` leaves the script to resolve them.
-    """
+def _entra_bin(tmp_path: Path) -> Path:
+    """A directory holding the fake ``az`` and a ``python3`` with a virtual clock."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     az = bin_dir / "az"
@@ -599,6 +598,20 @@ else:
 """
     )
     python.chmod(0o755)
+    return bin_dir
+
+
+def _run_entra(
+    tmp_path: Path, state: dict, env: dict[str, str] | None = None, *, bare_ids: bool = False
+) -> tuple:
+    """Run the Entra bootstrap against ``state``; return (result, calls, final state).
+
+    ``state`` is persisted between runs in ``tmp_path``, so calling this twice
+    re-runs the bootstrap against the directory the first run left behind. The
+    scope and role ids are passed in the environment, as an operator following
+    the runbook does, unless ``bare_ids`` leaves the script to resolve them.
+    """
+    bin_dir = _entra_bin(tmp_path)
     state_path = tmp_path / "state.json"
     state_path.write_text(json.dumps(state))
     calls_path = tmp_path / "calls.jsonl"
@@ -619,7 +632,7 @@ else:
             "MCP_CLIENT_REDIRECT_URI": "http://127.0.0.1/callback",
             "SAGE_PUBLIC_HOSTNAME": "sage.example.test",
             **({} if bare_ids else {"ACCESS_SCOPE_ID": ids["scope"]}),
-            **({} if bare_ids else {"SAGE_READER_ROLE_ID": ids["role"]}),
+            **({} if bare_ids else {"SAGE_READWRITE_ROLE_ID": ids["role"]}),
             **(env or {}),
         },
         capture_output=True,
@@ -628,6 +641,40 @@ else:
     )
     calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
     return result, calls, json.loads(state_path.read_text())
+
+
+@pytest.fixture(scope="module")
+def _entra_first_runs(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., tuple]:
+    """Each distinct bootstrap of an empty tenant, run once for the module."""
+
+    @cache
+    def run(env: tuple[tuple[str, str], ...], bare_ids: bool) -> tuple:
+        home = tmp_path_factory.mktemp("first-run")
+        result, calls, state = _run_entra(home, _seed_directory(), dict(env), bare_ids=bare_ids)
+        return result, json.dumps([calls, state]), (home / "ids.json").read_text()
+
+    return run
+
+
+@pytest.fixture
+def first_entra_run(
+    tmp_path: Path, _entra_first_runs: Callable[..., tuple]
+) -> Callable[..., tuple]:
+    """Bootstrap an empty tenant; return (result, calls, final state).
+
+    Stands in for ``_run_entra(tmp_path, _seed_directory(), ...)``. The run
+    happens once per distinct input, and each call decodes a separate copy of
+    what it recorded. The scope and role ids it was given go to ``tmp_path``, so
+    a later ``_run_entra`` there passes the same ones, as an operator would.
+    """
+
+    def run(env: dict[str, str] | None = None, *, bare_ids: bool = False) -> tuple:
+        result, recorded, ids = _entra_first_runs(tuple(sorted((env or {}).items())), bare_ids)
+        (tmp_path / "ids.json").write_text(ids)
+        calls, state = json.loads(recorded)
+        return result, calls, state
+
+    return run
 
 
 def _app(state: dict, name: str) -> dict:
@@ -675,23 +722,47 @@ def _assignment_posts(calls: list[list[str]], sp_id: str) -> list[int]:
     )
 
 
-def test_entra_bootstrap_gates_sage_resource_on_group(tmp_path: Path) -> None:
+def test_first_entra_run_is_one_run_in_separate_copies(
+    first_entra_run: Callable[..., tuple],
+) -> None:
+    """Tests share one first run and cannot alter what the next one starts from.
+
+    The directory's generated ids are equal only within a single run, so equal
+    copies show that the run was not repeated.
+    """
+    _, calls, state = first_entra_run()
+    _, *second = first_entra_run()
+    assert [calls, state] == second
+    unaltered = deepcopy(second)
+
+    calls.clear()
+    state["apps"][0]["appRoles"].clear()
+    state["groups"].clear()
+
+    _, *third = first_entra_run()
+    assert second == unaltered
+    assert third == unaltered
+
+
+def test_entra_bootstrap_gates_sage_resource_on_group(
+    first_entra_run: Callable[..., tuple],
+) -> None:
     """The access-group gate holds at the SAGE resource itself (CAS-ADR-044).
 
     Gating only the two client registrations leaves every other client --
     Azure CLI, which the bootstrap pre-authorizes, or any app a user consents
     to -- able to obtain a token for the SAGE audience. A run must leave the
     SAGE service principal requiring assignment, with the access group
-    assigned to the Sage.Reader role (the role it declares for users). On every
+    assigned to the Sage.ReadWrite role (the role it declares for users). On every
     gated principal the assignment lands before the requirement, so the gate
     never engages ahead of its allowlist.
     """
-    result, calls, state = _run_entra(tmp_path, _seed_directory())
+    result, calls, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     sage_sp = _sp_of(state, _SAGE_APP)
     group = _group(state)
-    reader_role = next(
-        r["id"] for r in _app(state, _SAGE_APP)["appRoles"] if r["value"] == "Sage.Reader"
+    sage_role = next(
+        r["id"] for r in _app(state, _SAGE_APP)["appRoles"] if r["value"] == "Sage.ReadWrite"
     )
     assert sage_sp["appRoleAssignmentRequired"] is True, (
         "the SAGE resource service principal must require app-role assignment"
@@ -699,9 +770,9 @@ def test_entra_bootstrap_gates_sage_resource_on_group(tmp_path: Path) -> None:
     assert any(
         a["resourceId"] == sage_sp["id"]
         and a["principalId"] == group["id"]
-        and a["appRoleId"] == reader_role
+        and a["appRoleId"] == sage_role
         for a in state["assignments"]
-    ), "the access group must be assigned to the SAGE resource's Sage.Reader role"
+    ), "the access group must be assigned to the SAGE resource's Sage.ReadWrite role"
     for name in (_SAGE_APP, _BFF_APP, _MCP_APP):
         sp = _sp_of(state, name)
         assert sp["appRoleAssignmentRequired"] is True, f"{name} must require assignment"
@@ -712,7 +783,9 @@ def test_entra_bootstrap_gates_sage_resource_on_group(tmp_path: Path) -> None:
         )
 
 
-def test_entra_bootstrap_rerun_converges(tmp_path: Path) -> None:
+def test_entra_bootstrap_rerun_converges(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """A re-run reconciles by lookup, not by tolerating failures.
 
     The second run against the directory the first left behind succeeds,
@@ -721,7 +794,7 @@ def test_entra_bootstrap_rerun_converges(tmp_path: Path) -> None:
     assignment already present rather than retrying it and discarding the
     error.
     """
-    first, _, state = _run_entra(tmp_path, _seed_directory())
+    first, _, state = first_entra_run()
     assert first.returncode == 0, first.stderr
     second, calls, rerun = _run_entra(tmp_path, state)
     assert second.returncode == 0, second.stderr
@@ -731,18 +804,20 @@ def test_entra_bootstrap_rerun_converges(tmp_path: Path) -> None:
     assert posts == [], "a re-run must find existing assignments instead of re-posting them"
 
 
-def test_entra_bootstrap_assigns_the_intended_role_beside_another(tmp_path: Path) -> None:
+def test_entra_bootstrap_assigns_the_intended_role_beside_another(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """An assignment of the group to a different role does not count as the gate.
 
     On a tenant where the group already holds some other role on the SAGE
-    principal, the run must still assign it ``Sage.Reader``: the existence
+    principal, the run must still assign it ``Sage.ReadWrite``: the existence
     check matches the role as well as the principal and resource.
     """
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     sage_sp = _sp_of(built, _SAGE_APP)
-    reader_role = next(
-        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.Reader"
+    sage_role = next(
+        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.ReadWrite"
     )
     for assignment in built["assignments"]:
         if assignment["resourceId"] == sage_sp["id"]:
@@ -750,11 +825,13 @@ def test_entra_bootstrap_assigns_the_intended_role_beside_another(tmp_path: Path
     result, _, final = _run_entra(tmp_path, built)
     assert result.returncode == 0, result.stderr
     roles = [a["appRoleId"] for a in final["assignments"] if a["resourceId"] == sage_sp["id"]]
-    assert reader_role in roles, "the group must hold Sage.Reader on the SAGE principal"
+    assert sage_role in roles, "the group must hold Sage.ReadWrite on the SAGE principal"
 
 
-def test_entra_bootstrap_warns_without_application_reader(tmp_path: Path) -> None:
-    """The run reports when no application principal holds Sage.Reader.
+def test_entra_bootstrap_warns_without_application_holder(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    """The run reports when no application principal holds Sage.ReadWrite.
 
     Requiring assignment on the resource stops an application without the
     role from obtaining a token, so a tenant whose deploy identity was never
@@ -762,13 +839,13 @@ def test_entra_bootstrap_warns_without_application_reader(tmp_path: Path) -> Non
     The warning does not fail the run, because a fresh tenant grants the
     deploy identity only after this bootstrap.
     """
-    first, _, built = _run_entra(tmp_path / "fresh", _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
-    assert "no application principal holds Sage.Reader" in first.stderr
+    assert "no application principal holds Sage.ReadWrite" in first.stderr
 
     sage_sp = _sp_of(built, _SAGE_APP)
-    reader_role = next(
-        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.Reader"
+    sage_role = next(
+        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.ReadWrite"
     )
     application = {
         "id": str(uuid.uuid4()),
@@ -778,28 +855,29 @@ def test_entra_bootstrap_warns_without_application_reader(tmp_path: Path) -> Non
         "appRoleId": "-".join("0" * n for n in (8, 4, 4, 4, 12)),
     }
     built["assignments"].append(application)
-    (tmp_path / "fresh" / "ids.json").rename(tmp_path / "ids.json")
     other_role, _, built = _run_entra(tmp_path, built)
     assert other_role.returncode == 0, other_role.stderr
-    assert "no application principal holds Sage.Reader" in other_role.stderr, (
+    assert "no application principal holds Sage.ReadWrite" in other_role.stderr, (
         "an application holding some other role does not satisfy the check"
     )
 
-    next(a for a in built["assignments"] if a["id"] == application["id"])["appRoleId"] = reader_role
+    next(a for a in built["assignments"] if a["id"] == application["id"])["appRoleId"] = sage_role
     granted, _, _ = _run_entra(tmp_path, built)
     assert granted.returncode == 0, granted.stderr
-    assert "no application principal holds Sage.Reader" not in granted.stderr
+    assert "no application principal holds Sage.ReadWrite" not in granted.stderr
 
 
-def test_entra_bootstrap_rerun_keeps_scope_and_role_ids(tmp_path: Path) -> None:
+def test_entra_bootstrap_rerun_keeps_scope_and_role_ids(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """A re-run without the ids in the environment keeps the live ones.
 
     The registration PATCH replaces the scope and role collections, so minting
-    fresh ids on a re-run would orphan the access group's Sage.Reader
+    fresh ids on a re-run would orphan the access group's Sage.ReadWrite
     assignment and every consent grant. The second run must reuse the ids the
     registration already carries, leaving the existing assignment valid.
     """
-    first, _, state = _run_entra(tmp_path, _seed_directory(), bare_ids=True)
+    first, _, state = first_entra_run(bare_ids=True)
     assert first.returncode == 0, first.stderr
     app = _app(state, _SAGE_APP)
     scope_id = app["api"]["oauth2PermissionScopes"][0]["id"]
@@ -812,7 +890,297 @@ def test_entra_bootstrap_rerun_keeps_scope_and_role_ids(tmp_path: Path) -> None:
     sage_sp = _sp_of(rerun, _SAGE_APP)
     assert [a["appRoleId"] for a in rerun["assignments"] if a["resourceId"] == sage_sp["id"]] == [
         role_id
-    ], "the group's Sage.Reader assignment must still name the live role"
+    ], "the group's Sage.ReadWrite assignment must still name the live role"
+
+
+_OLD_ROLE: Final[str] = "Sage.Reader"
+_NEW_ROLE: Final[str] = "Sage.ReadWrite"
+
+
+def _run_reconcile(
+    tmp_path: Path, state: dict, *args: str, env: dict[str, str] | None = None
+) -> tuple:
+    """Run ``entra-reconcile.py`` directly; return (result, calls, final state)."""
+    bin_dir = _entra_bin(tmp_path)
+    state_path, calls_path = tmp_path / "state.json", tmp_path / "calls.jsonl"
+    state_path.write_text(json.dumps(state))
+    calls_path.write_text("")
+    result = subprocess.run(
+        [str(bin_dir / "python3"), str(ENTRA.with_name("entra-reconcile.py")), *args],
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "AZURE_STATE": str(state_path),
+            "AZURE_CALLS": str(calls_path),
+            **(env or {}),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
+    return result, calls, json.loads(state_path.read_text())
+
+
+def _run_rename(
+    tmp_path: Path, state: dict, old: str, new: str, *, sp_id: str | None = None
+) -> tuple:
+    """Rename the SAGE application's role, as the runbook does."""
+    app_id = _app(state, _SAGE_APP)["id"]
+    sp_id = sp_id or _sp_of(state, _SAGE_APP)["id"]
+    return _run_reconcile(tmp_path, state, "rename-role", app_id, sp_id, old, new)
+
+
+def _patches(calls: list[list[str]]) -> list[dict]:
+    return [
+        json.loads(c[c.index("--body") + 1])
+        for c in calls
+        if c[:1] == ["rest"] and c[c.index("--method") + 1] == "PATCH"
+    ]
+
+
+@pytest.fixture
+def unmigrated_tenant(first_entra_run: Callable[..., tuple]) -> dict:
+    """A tenant whose SAGE role still carries the retired name.
+
+    The group, the deploy identity and one other application hold the role, and
+    the registration also declares a role the bootstrap does not own.
+    """
+    first, _, state = first_entra_run()
+    assert first.returncode == 0, first.stderr
+    app, sage_sp = _app(state, _SAGE_APP), _sp_of(state, _SAGE_APP)
+    (role,) = app["appRoles"]
+    role.update(
+        value=_OLD_ROLE,
+        displayName=_OLD_ROLE,
+        description="Read across the SAGE REST and MCP surfaces.",
+        origin="Application",
+    )
+    app["appRoles"].append(
+        {
+            "id": str(uuid.uuid4()),
+            "value": "Other.Role",
+            "displayName": "Other",
+            "description": "Not owned by the bootstrap.",
+            "allowedMemberTypes": ["Application"],
+            "isEnabled": True,
+            "origin": "Application",
+        }
+    )
+    for _ in range(2):
+        state["assignments"].append(
+            {
+                "id": str(uuid.uuid4()),
+                "principalId": str(uuid.uuid4()),
+                "principalType": "ServicePrincipal",
+                "resourceId": sage_sp["id"],
+                "appRoleId": role["id"],
+            }
+        )
+    held = [a for a in state["assignments"] if a["appRoleId"] == role["id"]]
+    assert len(held) == 3, "the fixture must hold all three assignments"
+    return state
+
+
+def test_entra_bootstrap_first_run_declares_only_the_read_write_role(
+    first_entra_run: Callable[..., tuple],
+) -> None:
+    """A fresh tenant gets one role, named and described for what it grants."""
+    result, _, state = first_entra_run()
+    assert result.returncode == 0, result.stderr
+    (role,) = _app(state, _SAGE_APP)["appRoles"]
+    assert (role["value"], role["displayName"]) == (_NEW_ROLE, _NEW_ROLE)
+    assert role["isEnabled"] is True
+    for word in ("read", "write", "every vault", "maintenance"):
+        assert word in role["description"].lower(), role["description"]
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["old-only", "both"])
+def test_entra_bootstrap_stops_on_the_retired_role(
+    tmp_path: Path, unmigrated_tenant: dict, both: bool
+) -> None:
+    """A tenant still declaring ``Sage.Reader`` is left for the rename procedure.
+
+    Adding the new role beside the old one would strand every assignment on the
+    old one, and renaming it here could issue a role the deployed backend does
+    not accept yet. The run stops with the scopes, roles and assignments as
+    they were, and says where the procedure is.
+    """
+    roles = _app(unmigrated_tenant, _SAGE_APP)["appRoles"]
+    if both:
+        roles.append({**roles[0], "id": str(uuid.uuid4()), "value": _NEW_ROLE})
+    before = deepcopy(unmigrated_tenant)
+    result, calls, final = _run_entra(tmp_path, unmigrated_tenant, bare_ids=True)
+    assert result.returncode != 0
+    assert _OLD_ROLE in result.stderr
+    pointer = re.search(r"Follow (\S+\.md), '([^']+)'", result.stderr)
+    assert pointer, "the refusal must name the runbook and its section"
+    runbook, heading = pointer.groups()
+    assert f"\n### {heading}\n" in (REPO_ROOT / runbook).read_text(), "the section must exist"
+    was, now = _app(before, _SAGE_APP), _app(final, _SAGE_APP)
+    assert (now["appRoles"], now["api"]) == (was["appRoles"], was["api"])
+    assert final["assignments"] == before["assignments"]
+    assert _patches(calls) == []
+
+
+def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
+    tmp_path: Path, unmigrated_tenant: dict
+) -> None:
+    """The rename changes the name and description of one role and nothing else.
+
+    A bootstrap run afterwards converges: the same roles, the same ids and the
+    same assignments, with no further application write.
+    """
+    unmigrated_tenant["sp_stale_roles"] = deepcopy(_app(unmigrated_tenant, _SAGE_APP)["appRoles"])
+    unmigrated_tenant["sp_stale_role_reads"] = 3
+    # One read before the write; after it, one that lags, then two that show the
+    # new name without the other role. A wait that stops early leaves some unread.
+    unsaved = unmigrated_tenant["sp_stale_roles"]
+    renamed_only = [{**unsaved[0], "value": _NEW_ROLE, "displayName": _NEW_ROLE}]
+    unmigrated_tenant["app_role_reads"] = [unsaved, unsaved, renamed_only, renamed_only]
+    before = deepcopy(unmigrated_tenant)
+    old, other = _app(before, _SAGE_APP)["appRoles"]
+    result, calls, renamed = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE)
+    assert result.returncode == 0, result.stderr
+    (body,) = _patches(calls)
+    assert set(body) == {"appRoles"}, "only the role collection may be written"
+    assert not any("origin" in r for r in body["appRoles"]), "origin is read-only in Graph"
+
+    role, kept = _app(renamed, _SAGE_APP)["appRoles"]
+    assert (role["id"], role["value"], role["displayName"]) == (old["id"], _NEW_ROLE, _NEW_ROLE)
+    assert "write" in role["description"].lower()
+    assert role["allowedMemberTypes"] == old["allowedMemberTypes"]
+    assert kept == {k: v for k, v in other.items() if k != "origin"}
+    assert renamed["assignments"] == before["assignments"]
+    assert _app(renamed, _SAGE_APP)["api"] == _app(before, _SAGE_APP)["api"]
+    assert renamed["app_role_reads"] == [], (
+        "the run must read the application back until it shows the written roles"
+    )
+    assert renamed["sp_stale_role_reads"] == 0, (
+        "the run must wait until the service principal shows the new name"
+    )
+
+    again, calls, rerun = _run_entra(tmp_path, renamed, bare_ids=True)
+    assert again.returncode == 0, again.stderr
+    assert _app(rerun, _SAGE_APP)["appRoles"] == _app(renamed, _SAGE_APP)["appRoles"]
+    assert rerun["assignments"] == renamed["assignments"]
+    app_url = f"/applications/{_app(renamed, _SAGE_APP)['id']}"
+    assert _rest_calls(calls, "PATCH", app_url) == []
+
+
+def test_entra_bootstrap_waits_for_the_role_name_on_the_service_principal(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    """The bootstrap is not done while the service principal shows another name.
+
+    Tokens take the role's name from the service principal, so a role with the
+    right id and an old name is not ready.
+    """
+    first, _, state = first_entra_run()
+    assert first.returncode == 0, first.stderr
+    (role,) = _app(state, _SAGE_APP)["appRoles"]
+    state["sp_stale_roles"] = [{**role, "value": _OLD_ROLE}]
+    state["sp_stale_role_reads"] = 2
+    result, _, final = _run_entra(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert final["sp_stale_role_reads"] == 0
+
+
+def test_entra_role_rename_reverses_and_repeats(tmp_path: Path, unmigrated_tenant: dict) -> None:
+    """The same command rolls the rename back, and a repeat writes nothing."""
+    old_id = _app(unmigrated_tenant, _SAGE_APP)["appRoles"][0]["id"]
+    held = deepcopy(unmigrated_tenant["assignments"])
+    state = unmigrated_tenant
+    for old, new in ((_OLD_ROLE, _NEW_ROLE), (_NEW_ROLE, _OLD_ROLE)):
+        result, calls, state = _run_rename(tmp_path, state, old, new)
+        assert result.returncode == 0, result.stderr
+        assert len(_patches(calls)) == 1
+        role = _app(state, _SAGE_APP)["appRoles"][0]
+        assert (role["id"], role["value"], role["displayName"]) == (old_id, new, new)
+
+        repeat, calls, after = _run_rename(tmp_path, state, old, new)
+        assert repeat.returncode == 0, repeat.stderr
+        assert _patches(calls) == [], "a completed rename must not be written again"
+        assert after == state
+    assert state["assignments"] == held
+
+
+@pytest.mark.parametrize("present", ["both", "neither"])
+def test_entra_role_rename_refuses_an_ambiguous_registration(
+    tmp_path: Path, unmigrated_tenant: dict, present: str
+) -> None:
+    """With both roles declared, or neither, there is no one role to rename."""
+    app = _app(unmigrated_tenant, _SAGE_APP)
+    if present == "both":
+        app["appRoles"].append({**app["appRoles"][0], "id": str(uuid.uuid4()), "value": _NEW_ROLE})
+    else:
+        del app["appRoles"][0]
+    before = deepcopy(unmigrated_tenant)
+    result, calls, final = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE)
+    assert result.returncode != 0
+    assert "exactly one of" in result.stderr, result.stderr
+    assert _patches(calls) == []
+    assert final == before
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("Other.Role", _NEW_ROLE), (_OLD_ROLE, "Other.Name"), (_OLD_ROLE, _OLD_ROLE)],
+)
+def test_entra_role_rename_accepts_only_the_two_names(
+    tmp_path: Path, unmigrated_tenant: dict, old: str, new: str
+) -> None:
+    """The command cannot rename an unrelated role or invent a new name."""
+    result, calls, _ = _run_rename(tmp_path, unmigrated_tenant, old, new)
+    assert result.returncode != 0
+    assert "rename-role accepts only" in result.stderr, result.stderr
+    assert calls == []
+
+
+def test_entra_role_rename_refuses_another_applications_principal(
+    tmp_path: Path, unmigrated_tenant: dict
+) -> None:
+    """The service principal must belong to the application being renamed."""
+    wrong = _sp_of(unmigrated_tenant, _BFF_APP)["id"]
+    result, calls, _ = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE, sp_id=wrong)
+    assert result.returncode != 0
+    assert "does not belong" in result.stderr, result.stderr
+    assert _patches(calls) == []
+
+
+def test_entra_bootstrap_refuses_the_retired_role_id_variable(tmp_path: Path) -> None:
+    """``SAGE_READER_ROLE_ID`` is an error, never silently ignored.
+
+    An operator who still passes it expects that id to be used; ignoring it
+    could mint a different one.
+    """
+    result, calls, final = _run_entra(
+        tmp_path, _seed_directory(), {"SAGE_READER_ROLE_ID": str(uuid.uuid4())}
+    )
+    assert result.returncode != 0
+    assert "SAGE_READER_ROLE_ID" in result.stderr
+    assert "SAGE_READWRITE_ROLE_ID" in result.stderr
+    assert calls == []
+    assert final["apps"] == []
+
+
+def test_reconcile_helper_refuses_the_retired_role_id_variable(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    """The runbook also calls the helper on its own, without the script's check."""
+    _, _, state = first_entra_run()
+    result, calls, _ = _run_reconcile(
+        tmp_path,
+        state,
+        "resource",
+        _app(state, _SAGE_APP)["id"],
+        _sp_of(state, _SAGE_APP)["id"],
+        str(uuid.uuid4()),
+        env={"SAGE_READER_ROLE_ID": str(uuid.uuid4())},
+    )
+    assert result.returncode != 0
+    assert "SAGE_READWRITE_ROLE_ID" in result.stderr, result.stderr
+    assert calls == []
 
 
 def test_entra_bootstrap_ignores_lookalike_display_names(tmp_path: Path) -> None:
@@ -891,7 +1259,9 @@ def test_entra_bootstrap_rejects_quoted_group_name(tmp_path: Path) -> None:
     assert not [c for c in calls if "appRoleAssign" in " ".join(c)]
 
 
-def test_entra_bootstrap_stops_on_unexpected_error(tmp_path: Path) -> None:
+def test_entra_bootstrap_stops_on_unexpected_error(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """An assignment failure aborts the run; it is never swallowed.
 
     The BFF's group assignment is refused with an authorization error. The run
@@ -900,7 +1270,7 @@ def test_entra_bootstrap_stops_on_unexpected_error(tmp_path: Path) -> None:
     """
     # Build a converged tenant, then withdraw the BFF's gate and refuse its
     # re-assignment, so the re-run reaches that write and is denied there.
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     bff_sp = _sp_of(built, _BFF_APP)
     built["assignments"] = [a for a in built["assignments"] if a["resourceId"] != bff_sp["id"]]
@@ -920,14 +1290,16 @@ def test_entra_bootstrap_stops_on_unexpected_error(tmp_path: Path) -> None:
     )
 
 
-def test_entra_bootstrap_stops_when_a_lookup_fails(tmp_path: Path) -> None:
+def test_entra_bootstrap_stops_when_a_lookup_fails(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """A failed lookup stops the run; it never reads as "not found".
 
     On a converged tenant the lookup for the BFF registration fails. Treating
     the empty output as absence would create a second ``cas-bff``; the run must
     exit non-zero instead and leave the directory's applications unchanged.
     """
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     built["faults"] = [
         {
@@ -943,7 +1315,9 @@ def test_entra_bootstrap_stops_when_a_lookup_fails(tmp_path: Path) -> None:
     )
 
 
-def test_entra_bootstrap_sage_access_is_admin_consent_only(tmp_path: Path) -> None:
+def test_entra_bootstrap_sage_access_is_admin_consent_only(
+    first_entra_run: Callable[..., tuple],
+) -> None:
     """``Sage.Access`` is admin-consent-only.
 
     Every supported client is either admin-consented (the BFF and the public
@@ -951,7 +1325,7 @@ def test_entra_bootstrap_sage_access_is_admin_consent_only(tmp_path: Path) -> No
     A user-consentable scope would let any member grant an arbitrary app
     delegated SAGE access.
     """
-    result, _, state = _run_entra(tmp_path, _seed_directory())
+    result, _, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     scopes = _app(state, _SAGE_APP)["api"]["oauth2PermissionScopes"]
     access = [s for s in scopes if s["value"] == "Sage.Access"]
@@ -986,14 +1360,16 @@ def test_entra_script_default_callback_path_matches_the_bff() -> None:
     )
 
 
-def test_entra_bootstrap_first_run_registers_exact_redirect_set(tmp_path: Path) -> None:
+def test_entra_bootstrap_first_run_registers_exact_redirect_set(
+    first_entra_run: Callable[..., tuple],
+) -> None:
     """On an empty tenant each client receives exactly the redirect URIs it requires.
 
     The public MCP client gets its configured redirect and the
     ``http://localhost/callback`` loopback; the BFF gets its single OIDC
     callback. Nothing else is registered on either platform.
     """
-    result, _, state = _run_entra(tmp_path, _seed_directory())
+    result, _, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     assert _redirects(state, _MCP_APP, "publicClient") == ["http://127.0.0.1/callback", _LOOPBACK]
     assert _redirects(state, _MCP_APP, "web") == [], "the MCP client must stay a public client"
@@ -1001,7 +1377,9 @@ def test_entra_bootstrap_first_run_registers_exact_redirect_set(tmp_path: Path) 
     assert _redirects(state, _BFF_APP, "publicClient") == []
 
 
-def test_entra_bootstrap_rerun_keeps_existing_redirect_uris(tmp_path: Path) -> None:
+def test_entra_bootstrap_rerun_keeps_existing_redirect_uris(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """A re-run adds the required redirect URIs and removes none.
 
     The redirect-URI flags replace their whole collection, so a re-run that
@@ -1009,7 +1387,7 @@ def test_entra_bootstrap_rerun_keeps_existing_redirect_uris(tmp_path: Path) -> N
     later -- such as the per-port loopbacks a desktop MCP client adds. The
     re-run must keep those, keep the required URIs, and list none twice.
     """
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     extra_mcp = [
         "http://127.0.0.1:53682/callback/first",
@@ -1026,9 +1404,11 @@ def test_entra_bootstrap_rerun_keeps_existing_redirect_uris(tmp_path: Path) -> N
     assert bff == [_BFF_CALLBACK, extra_bff], bff
 
 
-def test_entra_bootstrap_rerun_restores_a_missing_required_redirect(tmp_path: Path) -> None:
+def test_entra_bootstrap_rerun_restores_a_missing_required_redirect(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """A re-run adds back a required redirect URI that is missing, beside the extras."""
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     extra = "http://127.0.0.1:53682/callback/first"
     _app(built, _MCP_APP)["publicClient"]["redirectUris"] = [extra]
@@ -1086,13 +1466,15 @@ def test_entra_bootstrap_rejects_empty_mcp_redirect_entry(tmp_path: Path) -> Non
         assert final["apps"] == []
 
 
-def test_entra_bootstrap_stops_when_redirect_read_fails(tmp_path: Path) -> None:
+def test_entra_bootstrap_stops_when_redirect_read_fails(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
     """A failed read of the live redirect set stops the run; it never reads as empty.
 
     Reading the set as empty would write back the required URIs alone and
     delete every other one -- the loss the merge exists to prevent.
     """
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     extra = "http://127.0.0.1:53682/callback/first"
     _app(built, _MCP_APP)["publicClient"]["redirectUris"].append(extra)
@@ -1125,7 +1507,7 @@ def _public_client_writes(calls: list[list[str]]) -> list[list[str]]:
     ids=["absent", "no-redirect-uris", "null-list", "not-a-list"],
 )
 def test_entra_bootstrap_refuses_an_unreadable_redirect_platform(
-    tmp_path: Path, platform: dict | None
+    tmp_path: Path, first_entra_run: Callable[..., tuple], platform: dict | None
 ) -> None:
     """A read that yields no redirect-URI list stops the run; it never reads as empty.
 
@@ -1134,7 +1516,7 @@ def test_entra_bootstrap_refuses_an_unreadable_redirect_platform(
     that matches nothing exits 0 with no output, and writing the required set
     back over it would delete every live URI.
     """
-    first, _, built = _run_entra(tmp_path, _seed_directory())
+    first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     app = _app(built, _MCP_APP)
     if platform is None:
@@ -1338,14 +1720,7 @@ _SEED_SITE_PATH: Final[str] = "/sites/cas-vaults"
 _SEED_LIBRARY: Final[str] = "Documents"
 
 
-def _bash_interpreters() -> list[str]:
-    found = [shutil.which("bash")]
-    if Path("/bin/bash").exists():
-        found.append("/bin/bash")
-    return sorted({b for b in found if b})
-
-
-SEED_BASHES = pytest.mark.parametrize("bash", _bash_interpreters())
+SEED_BASHES = pytest.mark.parametrize("bash", _BASH_BIN_PARAMS)
 
 
 def _graph_sp(name: str = "Microsoft Graph") -> dict:
@@ -2151,6 +2526,42 @@ def test_expiry_notice_matches_existing_contacts_ignoring_case(
 
 
 @SEED_BASHES
+def test_expiry_notice_finds_a_contact_at_the_head_of_a_long_listing(
+    tmp_path: Path, bash: str
+) -> None:
+    """A match on the first line of a listing larger than a pipe buffer still
+    counts. A writer cut off by the early match must not turn it into a miss,
+    which would add a second, differently-cased contact."""
+    listed = ["Cert-Owner@Example.org"]
+    listed += [f"other-workload-{n:05d}@example.net" for n in range(8000)]
+    state = _kv_state(contacts=list(listed))
+    result, calls, final, _ = _run_notice(
+        tmp_path, state, bash, CERT_EXPIRY_CONTACTS="cert-owner@example.org"
+    )
+    assert result.returncode == 0, result.stderr
+    assert not _call_index(calls, "keyvault", "certificate", "contact", "add"), calls
+    assert final["contacts"] == listed
+
+
+@SEED_BASHES
+@pytest.mark.parametrize(
+    "listed",
+    ["not-cert-owner@example.org", "cert-owner@example.org.example", "cert-owner@example-org"],
+    ids=["longer-at-the-head", "longer-at-the-tail", "dot-is-literal"],
+)
+def test_expiry_notice_adds_a_contact_that_only_resembles_a_listed_one(
+    tmp_path: Path, bash: str, listed: str
+) -> None:
+    """Only the whole address, taken literally, counts as already present."""
+    state = _kv_state(contacts=[listed])
+    result, _, final, _ = _run_notice(
+        tmp_path, state, bash, CERT_EXPIRY_CONTACTS="cert-owner@example.org"
+    )
+    assert result.returncode == 0, result.stderr
+    assert final["contacts"] == [listed, "cert-owner@example.org"]
+
+
+@SEED_BASHES
 def test_expiry_notice_takes_a_contactless_vault(tmp_path: Path, bash: str) -> None:
     """A vault that has never held a contact answers the listing with an error;
     that is an empty list, not a failure."""
@@ -2194,6 +2605,17 @@ def test_expiry_notice_fails_when_the_policy_does_not_read_back(tmp_path: Path, 
     result, _, _, _ = _run_notice(tmp_path, _kv_state(policy_noop=True), bash)
     assert result.returncode != 0
     assert "EmailContacts" in result.stderr, result.stderr
+
+
+@SEED_BASHES
+def test_expiry_notice_fails_when_the_read_back_window_only_contains_the_requested_one(
+    tmp_path: Path, bash: str
+) -> None:
+    """An earlier 300-day action left in place must not pass for the 30 requested."""
+    earlier = {"wildcard-tls": [{"action": "EmailContacts", "days": 300}]}
+    result, _, _, _ = _run_notice(tmp_path, _kv_state(policies=earlier, policy_noop=True), bash)
+    assert result.returncode != 0
+    assert "read: '300'" in result.stderr, result.stderr
 
 
 @SEED_BASHES
@@ -2313,8 +2735,10 @@ def test_entra_invalid_suffix_makes_no_directory_calls(tmp_path: Path, suffix: s
     assert state == before
 
 
-def test_entra_environment_isolation_and_rerun(tmp_path: Path) -> None:
-    first, _, original = _run_entra(tmp_path, _seed_directory(), bare_ids=True)
+def test_entra_environment_isolation_and_rerun(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    first, _, original = first_entra_run(bare_ids=True)
     assert first.returncode == 0, first.stderr
     _app(original, _BFF_APP)["web"]["redirectUris"].append("https://extra.example.test/callback")
     _app(original, _MCP_APP)["publicClient"]["redirectUris"].append("http://localhost:9876/extra")
@@ -2376,9 +2800,11 @@ def test_entra_environment_isolation_and_rerun(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "lookup-failure", "lookalike"])
-def test_entra_suffixed_lookup_guards(tmp_path: Path, fault: str) -> None:
+def test_entra_suffixed_lookup_guards(
+    tmp_path: Path, first_entra_run: Callable[..., tuple], fault: str
+) -> None:
     env = {"ENTRA_APP_SUFFIX": "stage"}
-    first, _, state = _run_entra(tmp_path, _seed_directory(), env, bare_ids=True)
+    first, _, state = first_entra_run(env, bare_ids=True)
     assert first.returncode == 0, first.stderr
     name = f"{_BFF_APP}-stage"
     if fault in ("duplicate", "lookalike"):
@@ -2460,8 +2886,10 @@ def test_entra_runbook_names_and_deploy_reader_grant(
 
 # These exercise the shipped entry point against persisted directory
 # state, including the fresh-scope validation that the old double omitted.
-def test_entra_fresh_scope_staged_before_preauthorization(tmp_path: Path) -> None:
-    result, calls, state = _run_entra(tmp_path, _seed_directory())
+def test_entra_fresh_scope_staged_before_preauthorization(
+    first_entra_run: Callable[..., tuple],
+) -> None:
+    result, calls, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     app = _app(state, _SAGE_APP)
     patches = _rest_calls(calls, "PATCH", f"/applications/{app['id']}")
@@ -2479,8 +2907,10 @@ def test_entra_fresh_scope_staged_before_preauthorization(tmp_path: Path) -> Non
     ]
 
 
-def test_entra_exact_consent_and_third_run_stability(tmp_path: Path) -> None:
-    result, _, state = _run_entra(tmp_path, _seed_directory())
+def test_entra_exact_consent_and_third_run_stability(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    result, _, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     sage = _sp_of(state, _SAGE_APP)
     graph = next(s for s in state["sps"] if s["displayName"] == "Microsoft Graph")
@@ -2533,8 +2963,10 @@ def test_entra_delayed_resource_and_uncertain_grant(tmp_path: Path) -> None:
     assert len(_rest_calls(calls, "POST", "/oauth2PermissionGrants")) == 3
 
 
-def test_entra_repairs_duplicates_preserving_unrelated_state(tmp_path: Path) -> None:
-    result, _, state = _run_entra(tmp_path, _seed_directory())
+def test_entra_repairs_duplicates_preserving_unrelated_state(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    result, _, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     sage, bff = _app(state, _SAGE_APP), _app(state, _BFF_APP)
     extra_scope = {"id": str(uuid.uuid4()), "value": "Extra", "isEnabled": True, "type": "Admin"}
@@ -2646,8 +3078,10 @@ def test_entra_readiness_failure_omits_coordinates(tmp_path: Path, fault: str) -
 @pytest.mark.parametrize(
     "problem", ["duplicate-scope", "override", "duplicate-grant", "unsafe-page"]
 )
-def test_entra_refuses_ambiguous_or_conflicting_state(tmp_path: Path, problem: str) -> None:
-    result, _, state = _run_entra(tmp_path, _seed_directory())
+def test_entra_refuses_ambiguous_or_conflicting_state(
+    tmp_path: Path, first_entra_run: Callable[..., tuple], problem: str
+) -> None:
+    result, _, state = first_entra_run()
     assert result.returncode == 0, result.stderr
     env = {}
     if problem == "duplicate-scope":

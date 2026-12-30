@@ -30,12 +30,14 @@ def rrf_fuse(
     secondary: list[SearchResult],
     limit: int,
     k: int = DEFAULT_RRF_K,
+    secondary_weight: float = 1.0,
 ) -> list[SearchResult]:
     """Fuse two ranked result lists by Reciprocal Rank Fusion.
 
     Both input lists must already be ordered best-first. A document's fused
     score is ``sum(1 / (k + rank + 1))`` over every list it appears in, where
-    ``rank`` is the 0-based position of its *best* entry in that list. Results
+    ``rank`` is the 0-based position of its *best* entry in that list.
+    ``secondary_weight`` multiplies the ``secondary`` list's contributions. Results
     are keyed on ``document_id``; when a document appears in both lists the
     contributions accumulate, and further entries for a document already seen
     in the same list add nothing -- a document is ranked by its best passage,
@@ -82,7 +84,7 @@ def rrf_fuse(
     all_surface: dict[str, bool] = {}
     displaced: dict[str, bool] = {}
 
-    for source in (primary, secondary):
+    for source, weight in ((primary, 1.0), (secondary, secondary_weight)):
         seen_in_source: set[str] = set()
         for rank, result in enumerate(source):
             doc_id = result.document_id
@@ -98,7 +100,7 @@ def rrf_fuse(
             displaced[doc_id] = displaced.get(doc_id, False) or result.is_displaced
             if doc_id not in seen_in_source:
                 seen_in_source.add(doc_id)
-                rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k + rank + 1)
+                rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + weight / (k + rank + 1)
             # A passage row displaces a surface row held provisionally, and
             # nothing displaces a passage row: both lists arrive rank-ordered,
             # so the first passage row seen is the best one on offer.

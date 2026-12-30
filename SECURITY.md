@@ -52,7 +52,7 @@ owner explicitly renews or retires them. Trivy applies its native expiry.
   needs a new decision reference. Triage automatically
   excludes alerts without a published fix.
 - **pip-audit.** An accepted advisory is an `--ignore-vuln` flag in the
-  `dependency-audit` job of [the Security workflow](.github/workflows/security.yml),
+  `dependency-audit` job of [the Dependency audit workflow](.github/workflows/dependency-audit.yml),
   with its reason in the job comment. [Its test](tests/infra/test_dependency_audit_exceptions.py)
   records the last affected version, `reviewed_on` and `review_due`, and fails
   in required CI once `uv.lock` moves past that version or the review is

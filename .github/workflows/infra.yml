@@ -37,6 +37,11 @@ on:
         type: boolean
         required: false
         default: false
+      allow_red_main:
+        description: Deploy even though CI has not passed for this commit. Recovery does not need this.
+        type: boolean
+        required: false
+        default: false
 
       recovery_run:
         description: Successful tenant deployment run ID for recovery.
@@ -59,6 +64,7 @@ env:
   DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
   PREPARE_ONLY: ${{ inputs.prepare_images_only }}
   VECTOR_UPDATE: ${{ inputs.update_pgvector_extension }}
+  ALLOW_RED_MAIN: ${{ inputs.allow_red_main }}
   RECOVERY_RUN: ${{ inputs.recovery_run }}
   RECOVERY_ATTEMPT: ${{ inputs.recovery_attempt }}
   RECOVERY_PREPARATION: ${{ inputs.recovery_preparation }}
@@ -96,10 +102,20 @@ jobs:
       - name: Build and lint isolated performance Bicep
         run: az bicep build --file infra/performance.bicep --outfile "${RUNNER_TEMP}/performance.json"
 
+      - name: Build and lint private evaluation Bicep
+        run: az bicep build --file infra/evaluation.bicep --outfile "${RUNNER_TEMP}/evaluation.json"
+
   dispatch:
+    # Settles what this run will do, and refuses to build a commit CI has not
+    # tested. It never waits for CI: this run holds the tenant's concurrency
+    # group, which maintenance and migration share.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
       mode: ${{ steps.inputs.outputs.mode }}
     steps:
@@ -107,6 +123,8 @@ jobs:
         with:
           persist-credentials: false
       - id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 deploy/recovery_images.py dispatch
 
   build:
@@ -154,7 +172,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -242,7 +260,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -308,7 +326,7 @@ jobs:
           fi
 
       - name: Refresh Azure sign-in for registry verification
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -424,7 +442,7 @@ jobs:
         # one per advertised resource), so a slow apply or bootstrap would leave
         # it unable to start and the fence release behind it unrun. Signing in
         # again here bounds that window by the post-deploy steps alone.
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}

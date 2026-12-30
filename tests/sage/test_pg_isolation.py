@@ -16,21 +16,27 @@ from __future__ import annotations
 
 import math
 import re
+import subprocess
+import sys
 import time
 
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
+from tests.helpers import pg_isolation
 from tests.helpers.pg_isolation import (
     DISPOSABLE_DATABASE_PREFIX,
     ORPHAN_MIN_AGE_SECONDS,
     assert_disposable_database,
     database_age_seconds,
+    derive_reader_role,
     derive_throwaway_dbname,
     rewrite_dsn_dbname,
     sweep_orphan_databases,
+    sweep_orphan_roles,
 )
+from tests.helpers.private_evaluation import ROOT, environment, invented_source
 
 # ---------------------------------------------------------------------------
 # A. Guard unit tests (no server)
@@ -244,6 +250,84 @@ def test_sweep_spares_a_young_idle_sibling(isolated_db):
     finally:
         _force_drop(maintenance, young)
         _force_drop(maintenance, old)
+
+
+def test_sweep_leaves_other_databases_in_place(isolated_db):
+    """The database inventory changes by exactly the abandoned database."""
+    maintenance = isolated_db.maintenance_dsn
+    abandoned = derive_throwaway_dbname(now=time.time() - 2 * ORPHAN_MIN_AGE_SECONDS)
+    unrelated = "other_" + derive_throwaway_dbname(now=0)
+
+    with psycopg.connect(maintenance, autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{abandoned}"')
+        admin.execute(f'CREATE DATABASE "{unrelated}"')
+    try:
+        assert abandoned in sweep_orphan_databases(maintenance)
+        assert not _database_exists(maintenance, abandoned)
+        assert _database_exists(maintenance, unrelated)
+        assert _database_exists(maintenance, isolated_db.throwaway_dbname)
+        assert _database_exists(maintenance, isolated_db.maintenance_dbname)
+    finally:
+        _force_drop(maintenance, abandoned)
+        _force_drop(maintenance, unrelated)
+
+
+def test_sweep_drops_only_old_unused_reader_roles(isolated_db):
+    """Roles belong to the server, so dropping a run's database leaves them."""
+    maintenance = isolated_db.maintenance_dsn
+    old = time.time() - 2 * ORPHAN_MIN_AGE_SECONDS
+    unused, granted, young = (
+        derive_reader_role(now=old),
+        derive_reader_role(now=old),
+        derive_reader_role(),
+    )
+    unrelated = "other_" + derive_reader_role(now=old)
+    roles = (unused, granted, young, unrelated)
+    with psycopg.connect(isolated_db.throwaway_dsn, autocommit=True) as conn:
+        try:
+            for role in roles:
+                conn.execute(f'CREATE ROLE "{role}"')
+            conn.execute(f'GRANT USAGE ON SCHEMA public TO "{granted}"')
+            dropped = sweep_orphan_roles(maintenance)
+            left = {
+                name
+                for (name,) in conn.execute(
+                    "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)", (list(roles),)
+                )
+            }
+            assert unused in dropped and left == {granted, young, unrelated}
+        finally:
+            conn.execute(f'REVOKE USAGE ON SCHEMA public FROM "{granted}"')
+            for role in roles:
+                conn.execute(f'DROP ROLE IF EXISTS "{role}"')
+
+
+def test_session_start_drops_an_abandoned_reader_role(isolated_db):
+    dsn = isolated_db.maintenance_dsn
+    role = derive_reader_role(now=time.time() - 2 * ORPHAN_MIN_AGE_SECONDS)
+    env = environment() | {"SAGE_TEST_PG_DSN": dsn}
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(f'CREATE ROLE "{role}"')
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "-n", "0", "-p", "no:cacheprovider"]
+                + ["tests/sage/test_pg_isolation.py::test_guard_accepts_prefixed_throwaway"],
+                check=True,
+                capture_output=True,
+                cwd=ROOT,
+                env=env,
+                timeout=120,
+            )
+            found = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+            assert found.fetchone() is None
+        finally:
+            conn.execute(f'DROP ROLE IF EXISTS "{role}"')
+
+
+def test_reader_role_names_say_when_they_were_created(pg_dsn):
+    """Without that the sweep leaves them, and a killed run's stays for good."""
+    with invented_source(pg_dsn) as made:
+        assert pg_isolation._READER_ROLE_RE.match(made.role)
 
 
 # ---------------------------------------------------------------------------

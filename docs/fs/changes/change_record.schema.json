@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cas.local/fs/changes/change_record.schema.json",
   "title": "Formal Substrate Change Record",
-  "description": "The release classification one change carries (CAS-ADR-008). Every change that touches the published contract adds one record as a YAML file under docs/fs/changes/unreleased/. A record carries no version number: the release step assigns every unreleased record to the release that publishes it, folding the records into the manifest's revision_history and deleting the files, so concurrent changes add independent files rather than contending for the next number. The file name is a short kebab-case slug describing the change; it is not read.",
+  "description": "The release classification one change carries (CAS-ADR-008). Every change that touches the published contract adds one record as a YAML file under docs/fs/changes/records/. A record carries no version number: the release that publishes it is the first whose tag contains it, so concurrent changes add independent files rather than contending for the next number. The file name is a short kebab-case slug describing the change; it is not read.",
   "type": "object",
   "required": ["classification", "summary"],
   "additionalProperties": false,
@@ -27,7 +27,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "\\S",
-      "description": "What changed and why, for maintainers: the substrate artifacts touched and the shape of the change. Becomes the change's entry in the release's revision history."
+      "description": "What changed and why, for maintainers: the substrate artifacts touched and the shape of the change."
     },
     "for_callers": {
       "type": "string",
@@ -97,7 +97,7 @@
     "follows_deprecation": {
       "type": "array",
       "minItems": 1,
-      "description": "The earlier deprecations this adaptation follows. Each names a release after 3.0 whose revision-history entry deprecates the element, at the pointer the adaptation withdraws or at an element containing it.",
+      "description": "The earlier deprecations this adaptation follows. Each names a release after 3.0 that published a deprecation of the element, at the pointer the adaptation withdraws or at an element containing it.",
       "items": {
         "type": "object",
         "required": [

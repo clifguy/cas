@@ -29,6 +29,9 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
+from copy import deepcopy
+from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
@@ -65,6 +68,9 @@ _BUILTINS: Final[list[str]] = [
 _ALWAYS_REGISTERED: Final[frozenset[str]] = frozenset(
     {"Microsoft.Authorization", "Microsoft.Resources"}
 )
+
+#: What ``granted_state`` supplies: a call returns a fresh copy of that state.
+type _GrantedState = Callable[[], dict[str, Any]]
 
 _APP_ID: Final[str] = "deploy-app"
 _SUB: Final[str] = "/subscriptions/sub-1"
@@ -218,11 +224,21 @@ def _held(state: dict[str, Any]) -> set[tuple[str, str]]:
     return {(a["role"], a["scope"]) for a in state["assignments"]}
 
 
-def _granted(tmp_path: Path) -> dict[str, Any]:
-    """The state after a successful apply over the legacy grant."""
-    result, _, state = _run(tmp_path, _legacy_state())
-    assert result.returncode == 0, result.stderr
-    return state
+@pytest.fixture(scope="module")
+def granted_state(tmp_path_factory: pytest.TempPathFactory) -> _GrantedState:
+    """The state after a successful apply over the legacy grant.
+
+    The apply runs once for the module, and each call decodes a separate copy
+    of what it left behind, so a test may alter its copy freely.
+    """
+
+    @cache
+    def applied() -> str:
+        result, _, state = _run(tmp_path_factory.mktemp("granted"), _legacy_state())
+        assert result.returncode == 0, result.stderr
+        return json.dumps(state)
+
+    return lambda: json.loads(applied())
 
 
 def _expected_condition() -> str:
@@ -241,7 +257,10 @@ def _expected_condition() -> str:
 
 
 def _production_templates() -> list[Path]:
+    # Deployed by an operator, never by the deploy identity this gate is about.
     trial_only = {
+        "evaluation.bicep",
+        "modules/evaluation-image-access.bicep",
         "performance.bicep",
         "modules/performance-access.bicep",
         "modules/performance-cleanup-access.bicep",
@@ -364,18 +383,36 @@ def test_provider_gate_sees_a_new_namespace(
 # ---------------------------------------------------------------------------
 
 
-def test_apply_registers_the_template_providers(tmp_path: Path) -> None:
+def test_granted_state_is_one_apply_in_separate_copies(
+    granted_state: _GrantedState,
+) -> None:
+    """G0a: every test starts from the same apply, and none can alter what the
+    next one starts from. The generated ids are equal only within one run."""
+    first, second = granted_state(), granted_state()
+    assert first == second
+    unaltered = deepcopy(first)
+
+    first["assignments"].clear()
+    first["custom_roles"][0]["actions"].append("altered")
+
+    assert second == unaltered
+    assert granted_state() == unaltered
+
+
+def test_apply_registers_the_template_providers(
+    granted_state: _GrantedState,
+) -> None:
     """G0: a namespace the subscription has never used is registered under the
     operator's rights, since the identity can no longer register one."""
-    state = _granted(tmp_path)
+    state = granted_state()
 
     assert sorted(state["providers"]) == sorted(_template_namespaces())
 
 
-def test_apply_grants_the_narrowed_set(tmp_path: Path) -> None:
+def test_apply_grants_the_narrowed_set(granted_state: _GrantedState) -> None:
     """G1: one deployments-only role at subscription scope; the rest at the
     resource group; no new User Access Administrator anywhere."""
-    state = _granted(tmp_path)
+    state = granted_state()
 
     assert _held(state) - _held(_legacy_state()) == _NARROWED
 
@@ -402,11 +439,11 @@ def test_apply_creates_an_absent_resource_group_first(tmp_path: Path) -> None:
     assert not [c for c in again if c[:2] == ["group", "create"]]
 
 
-def test_custom_roles_carry_only_their_actions(tmp_path: Path) -> None:
+def test_custom_roles_carry_only_their_actions(granted_state: _GrantedState) -> None:
     """G2: the subscription-scope role can do nothing but deployments -- and
     cannot cancel one -- and the lock role nothing but locks. Both names carry
     the subscription, since role names are unique per directory."""
-    state = _granted(tmp_path)
+    state = granted_state()
 
     actions = {d["roleName"]: sorted(d["actions"]) for d in state["custom_roles"]}
     assert actions == {_ORCHESTRATOR: _ORCHESTRATOR_ACTIONS, _LOCK: _LOCK_ACTIONS}
@@ -425,12 +462,16 @@ def test_custom_roles_carry_only_their_actions(tmp_path: Path) -> None:
     ids=["action", "data-action", "not-data-action", "assignable-scope", "second-block"],
 )
 def test_existing_widened_role_is_refused(
-    tmp_path: Path, field: str, value: Any, reported: str
+    tmp_path: Path,
+    granted_state: _GrantedState,
+    field: str,
+    value: Any,
+    reported: str,
 ) -> None:
     """G2b: a custom role already present is verified, not trusted; one changed
     by hand -- in its actions, data actions, scopes or permission blocks -- stops
     the run before anything is assigned with it."""
-    state = _granted(tmp_path)
+    state = granted_state()
     for definition in state["custom_roles"]:
         if definition["roleName"] == _ORCHESTRATOR:
             if isinstance(value, list):
@@ -446,10 +487,12 @@ def test_existing_widened_role_is_refused(
     assert (_ORCHESTRATOR, _SUB) not in _held(after)
 
 
-def test_role_assignment_admin_carries_the_exact_condition(tmp_path: Path) -> None:
+def test_role_assignment_admin_carries_the_exact_condition(
+    granted_state: _GrantedState,
+) -> None:
     """G3: the condition guards both write and delete, each arm requiring a
     template role id and a service principal, joined so both must hold."""
-    state = _granted(tmp_path)
+    state = granted_state()
 
     (admin,) = [a for a in state["assignments"] if a["role"] == _RBAC_ADMIN]
     assert admin["scope"] == _RG
@@ -457,9 +500,9 @@ def test_role_assignment_admin_carries_the_exact_condition(tmp_path: Path) -> No
     assert admin["condition"] == _expected_condition()
 
 
-def test_apply_is_idempotent(tmp_path: Path) -> None:
+def test_apply_is_idempotent(tmp_path: Path, granted_state: _GrantedState) -> None:
     """G4: a second run creates and deletes nothing."""
-    first = _granted(tmp_path)
+    first = granted_state()
     result, calls, second = _run(tmp_path, first)
 
     assert result.returncode == 0, result.stderr
@@ -469,10 +512,10 @@ def test_apply_is_idempotent(tmp_path: Path) -> None:
     assert not [c for c in calls if c[1:3] == ["assignment", "delete"]]
 
 
-def test_apply_replaces_a_stale_condition(tmp_path: Path) -> None:
+def test_apply_replaces_a_stale_condition(tmp_path: Path, granted_state: _GrantedState) -> None:
     """G4b: an RBAC administrator grant whose condition differs -- an older
     allowlist, or one edited by hand -- is replaced with the current one."""
-    state = _granted(tmp_path)
+    state = granted_state()
     for assignment in state["assignments"]:
         if assignment["role"] == _RBAC_ADMIN:
             assignment["condition"] = "stale"
@@ -539,11 +582,11 @@ def test_apply_stops_on_a_failed_call(tmp_path: Path) -> None:
     assert (_LOCK, _RG) not in _held(after)
 
 
-def test_rerun_survives_a_missed_role_lookup(tmp_path: Path) -> None:
+def test_rerun_survives_a_missed_role_lookup(tmp_path: Path, granted_state: _GrantedState) -> None:
     """G7: the role-definition listing is eventually consistent, so a role that
     exists can list as absent for a while. A re-run that meets such a miss
     retries the lookup instead of trying to create the role again."""
-    first = _granted(tmp_path)
+    first = granted_state()
     first["lookup_misses"] = 2
 
     result, calls, second = _run(tmp_path, first)
@@ -554,10 +597,10 @@ def test_rerun_survives_a_missed_role_lookup(tmp_path: Path) -> None:
     assert _held(second) >= _NARROWED
 
 
-def test_rerun_survives_a_missed_shape_lookup(tmp_path: Path) -> None:
+def test_rerun_survives_a_missed_shape_lookup(tmp_path: Path, granted_state: _GrantedState) -> None:
     """G7b: the verification read of an existing role retries a miss too, rather
     than refusing the role as reshaped."""
-    first = _granted(tmp_path)
+    first = granted_state()
     first["shape_misses"] = 2
 
     result, calls, second = _run(tmp_path, first)
@@ -567,11 +610,13 @@ def test_rerun_survives_a_missed_shape_lookup(tmp_path: Path) -> None:
     assert _held(second) >= _NARROWED
 
 
-def test_create_hitting_an_existing_name_re_resolves(tmp_path: Path) -> None:
+def test_create_hitting_an_existing_name_re_resolves(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G7c: when every lookup misses and the create then reports that the name
     is taken, the role exists after all; the run resolves it and carries on
     without a second definition."""
-    state = _granted(tmp_path)
+    state = granted_state()
     state["assignments"] = [a for a in state["assignments"] if a["role"] != _ORCHESTRATOR]
     state["lookup_misses"] = _lookup_attempts()
 
@@ -625,11 +670,13 @@ def test_role_create_failure_other_than_duplicate_stops(tmp_path: Path) -> None:
     assert not _held(after) & _NARROWED
 
 
-def test_rerun_survives_a_missed_assignment_lookup(tmp_path: Path) -> None:
+def test_rerun_survives_a_missed_assignment_lookup(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8: the role-assignment listing is eventually consistent too. A re-run
     that meets a miss retries the lookup instead of assigning again, which
     Resource Manager would refuse."""
-    first = _granted(tmp_path)
+    first = granted_state()
     first["assignment_misses"] = 2
 
     result, calls, second = _run(tmp_path, first)
@@ -639,11 +686,13 @@ def test_rerun_survives_a_missed_assignment_lookup(tmp_path: Path) -> None:
     assert second["assignments"] == first["assignments"]
 
 
-def test_assignment_that_exists_unlisted_is_kept(tmp_path: Path) -> None:
+def test_assignment_that_exists_unlisted_is_kept(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8b: when every lookup misses, the create returns the existing assignment
     rather than failing, and the run carries on without replacing it --
     including the conditioned grant, whose returned condition is current."""
-    first = _granted(tmp_path)
+    first = granted_state()
     # Enough misses to exhaust the lookups for the first three assignments.
     first["assignment_misses"] = 3 * _lookup_attempts()
 
@@ -664,12 +713,14 @@ def _with_admin_condition(state: dict[str, Any], condition: str | None) -> dict[
     return state
 
 
-def test_unlisted_assignment_with_a_stale_condition_is_replaced(tmp_path: Path) -> None:
+def test_unlisted_assignment_with_a_stale_condition_is_replaced(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8c: an assignment found only through the create, which returns it
     unchanged, still has its condition checked, and a stale one is replaced
     with the current one. The delete names the returned id, so it does not
     depend on a listing that is still missing the assignment."""
-    state = _with_admin_condition(_granted(tmp_path), "stale")
+    state = _with_admin_condition(granted_state(), "stale")
     # The three id lookups exhaust, and misses remain after them, so a delete
     # that listed first would find nothing to delete.
     state["assignment_misses"] = 4 * _lookup_attempts()
@@ -684,12 +735,14 @@ def test_unlisted_assignment_with_a_stale_condition_is_replaced(tmp_path: Path) 
     assert admin["condition"] == _expected_condition()
 
 
-def test_unlisted_stale_condition_never_survives_a_successful_run(tmp_path: Path) -> None:
+def test_unlisted_stale_condition_never_survives_a_successful_run(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8h: every lookup misses an existing RBAC administrator assignment whose
     condition is stale. The create exits 0 and returns that assignment
     unchanged; the run must still end with the current condition or stop with a
     named error -- never exit 0 with the stale condition in place."""
-    state = _with_admin_condition(_granted(tmp_path), "stale")
+    state = _with_admin_condition(granted_state(), "stale")
     # The three id lookups all exhaust.
     state["assignment_misses"] = 3 * _lookup_attempts()
 
@@ -710,11 +763,13 @@ def test_unlisted_stale_condition_never_survives_a_successful_run(tmp_path: Path
         )
 
 
-def test_create_whose_own_listing_misses_stops_without_granting(tmp_path: Path) -> None:
+def test_create_whose_own_listing_misses_stops_without_granting(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8i: the CLI answers a duplicate create by listing the assignment, and
     that listing can miss too, failing the create. The run stops there, leaving
     the stale condition untouched and reporting no grant."""
-    state = _with_admin_condition(_granted(tmp_path), "stale")
+    state = _with_admin_condition(granted_state(), "stale")
     # The two grants assigned before it are absent, so their creates are new
     # and only the administrator's create meets the duplicate path.
     state["assignments"] = [a for a in state["assignments"] if a["role"] in (_RBAC_ADMIN, _LOCK)]
@@ -732,11 +787,13 @@ def test_create_whose_own_listing_misses_stops_without_granting(tmp_path: Path) 
     assert admin["condition"] == "stale"
 
 
-def test_failed_condition_replacement_names_the_step(tmp_path: Path) -> None:
+def test_failed_condition_replacement_names_the_step(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8d: when the assignment is still there after the delete meant to
     replace its stale condition, the re-create returns it unchanged; the run
     stops and names the step rather than exiting 0 or without a reason."""
-    state = _with_admin_condition(_granted(tmp_path), "stale")
+    state = _with_admin_condition(granted_state(), "stale")
     state["assignment_misses"] = 3 * _lookup_attempts()
     state["assignment_delete_ignored"] = True
 
@@ -751,10 +808,12 @@ def test_failed_condition_replacement_names_the_step(tmp_path: Path) -> None:
     assert admin["condition"] == "stale"
 
 
-def test_unconditioned_admin_grant_is_replaced_without_waiting(tmp_path: Path) -> None:
+def test_unconditioned_admin_grant_is_replaced_without_waiting(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8e: an existing RBAC administrator grant with no condition lists as a
     row, so it is replaced at once instead of being retried as missing."""
-    state = _with_admin_condition(_granted(tmp_path), None)
+    state = _with_admin_condition(granted_state(), None)
 
     result, calls, after = _run(tmp_path, state)
 
@@ -764,10 +823,12 @@ def test_unconditioned_admin_grant_is_replaced_without_waiting(tmp_path: Path) -
     assert admin["condition"] == _expected_condition()
 
 
-def test_remove_legacy_rereads_an_incomplete_listing(tmp_path: Path) -> None:
+def test_remove_legacy_rereads_an_incomplete_listing(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """G8f: a listing that is missing part of the narrowed set is read again
     before the run refuses, so an incomplete answer does not stop retirement."""
-    state = _granted(tmp_path)
+    state = granted_state()
     state["assignment_misses"] = 1
 
     result, _, after = _run(tmp_path, state, "--remove-legacy")
@@ -776,10 +837,10 @@ def test_remove_legacy_rereads_an_incomplete_listing(tmp_path: Path) -> None:
     assert _held(after) == _NARROWED
 
 
-def test_show_rereads_an_incomplete_listing(tmp_path: Path) -> None:
+def test_show_rereads_an_incomplete_listing(tmp_path: Path, granted_state: _GrantedState) -> None:
     """G8g: --show reads the listing again while it is missing part of the
     narrowed set, so an incomplete answer cannot hide a grant outside it."""
-    state = _granted(tmp_path)
+    state = granted_state()
     state["assignments"] = [
         a for a in state["assignments"] if (a["role"], a["scope"]) in _NARROWED
     ] + [_assignment("Owner", _RG)]
@@ -830,12 +891,12 @@ def test_remove_legacy_leaves_exactly_the_narrowed_set(
     ids=lambda d: d[0].split(" (")[0].replace(" ", "-"),
 )
 def test_remove_legacy_refuses_until_the_narrowed_set_is_complete(
-    tmp_path: Path, drop: tuple[str, str]
+    tmp_path: Path, granted_state: _GrantedState, drop: tuple[str, str]
 ) -> None:
     """R2: removing the old grant before every narrowed assignment -- including
     the RBAC administrator's exact condition -- is in place would leave the
     identity unable to deploy."""
-    state = _granted(tmp_path)
+    state = granted_state()
     if drop[0] == "stale-condition":
         for assignment in state["assignments"]:
             if assignment["role"] == _RBAC_ADMIN:
@@ -850,11 +911,13 @@ def test_remove_legacy_refuses_until_the_narrowed_set_is_complete(
     assert _held(after) == before
 
 
-def test_remove_legacy_reports_an_inherited_grant_without_touching_it(tmp_path: Path) -> None:
+def test_remove_legacy_reports_an_inherited_grant_without_touching_it(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """R3: a grant inherited from a management group cannot be removed at the
     subscription; it is reported and fails the run, while the subscription's
     own legacy grants are still removed."""
-    granted = _granted(tmp_path)
+    granted = granted_state()
     granted["assignments"].append(_assignment("Owner", _MANAGEMENT_GROUP))
 
     result, _, after = _run(tmp_path, granted, "--remove-legacy")
@@ -869,10 +932,12 @@ def test_remove_legacy_reports_an_inherited_grant_without_touching_it(tmp_path: 
 # ---------------------------------------------------------------------------
 
 
-def test_show_fails_while_legacy_grants_remain_and_passes_after(tmp_path: Path) -> None:
+def test_show_fails_while_legacy_grants_remain_and_passes_after(
+    tmp_path: Path, granted_state: _GrantedState
+) -> None:
     """S1: --show lists the credentials and assignments, changes nothing, and
     exits non-zero while anything outside the narrowed set is held."""
-    granted = _granted(tmp_path)
+    granted = granted_state()
     shown, _, unchanged = _run(tmp_path, granted, "--show")
     assert shown.returncode != 0
     assert "User Access Administrator" in shown.stderr
@@ -886,10 +951,10 @@ def test_show_fails_while_legacy_grants_remain_and_passes_after(tmp_path: Path) 
         assert f"{role} at {scope}" in clean.stdout
 
 
-def test_show_fails_on_an_inherited_grant(tmp_path: Path) -> None:
+def test_show_fails_on_an_inherited_grant(tmp_path: Path, granted_state: _GrantedState) -> None:
     """S2: a grant inherited from above the subscription widens the identity
     as much as one held in it, so --show does not pass over it."""
-    granted = _granted(tmp_path)
+    granted = granted_state()
     _, _, narrowed = _run(tmp_path, granted, "--remove-legacy")
     narrowed["assignments"].append(_assignment("Owner", _MANAGEMENT_GROUP))
 
@@ -900,10 +965,12 @@ def test_show_fails_on_an_inherited_grant(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("listing", ["--all", "--include-inherited"])
-def test_show_fails_when_the_listing_fails(tmp_path: Path, listing: str) -> None:
+def test_show_fails_when_the_listing_fails(
+    tmp_path: Path, granted_state: _GrantedState, listing: str
+) -> None:
     """S3: a listing that errors -- either of the two -- is not an identity
     with nothing to remove."""
-    granted = _granted(tmp_path)
+    granted = granted_state()
     _, _, narrowed = _run(tmp_path, granted, "--remove-legacy")
     narrowed["fail_on"] = listing
 

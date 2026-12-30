@@ -9,7 +9,7 @@ in a category CAS-ADR-052 admits, new behavior belongs in those services,
 beneath both this surface and the REST routers, so the two answer alike.
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
@@ -345,7 +345,7 @@ def _declared_digests(files: list[dict]) -> list[str | None]:
 
 def register_app_tools(
     mcp: FastMCP,
-    get_vault: Callable[[str], SAGEServices],
+    get_vault: Callable[[str], Awaitable[SAGEServices]],
     serialize: Callable[[object], dict],
     error_response: Callable[[SAGEError | ValueError], dict],
 ) -> dict[str, Callable]:
@@ -415,7 +415,7 @@ def register_app_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_directory`` (string in response, not a SAGE error):
           ``directory`` does not exist or is not readable.
         - ``caller_filesystem_unavailable`` (501): under the cloud profile the
@@ -437,7 +437,7 @@ def register_app_tools(
                 "enumerate the directory in the caller's environment and "
                 "ingest each file by its absolute path via ingest_document",
             )
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             d = Path(directory.strip("'\""))
             if not d.is_dir():
                 return {
@@ -474,7 +474,7 @@ def register_app_tools(
         dry_run: Annotated[bool, _DRY_RUN] = False,
         agent: model_param(str | None, BatchIngestUploadMetadata, "agent") = None,
     ) -> dict:
-        """Ingest multiple files with optional batch edge comparisons.
+        """Ingest multiple files.
 
         Pass scanned files from ``list_directory``. Each is ingested inline as
         by ``ingest_document``, so its document reaches terminal
@@ -504,7 +504,7 @@ def register_app_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``empty_file_list`` (string in response)
         - 400: ``undeclared_key``, ``invalid_sha256``, ``ambiguous_ingest_source``,
           ``missing_ingest_source``
@@ -517,7 +517,7 @@ def register_app_tools(
 
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             agent = _validated_agent(agent)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
 
             if not files:
                 return {

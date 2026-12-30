@@ -286,6 +286,8 @@ def container():
         recipe = Path(option("-f")).read_text()
         assert recipe.count("ARG APT_REFRESH") == 1
         assert "dpkg --compare-versions" in recipe
+        # The version the deployment's own receipt was tagged with.
+        assert "SAGE_BUILD_VERSION=1.0.0" in args
         service = option("-t").split("/")[-1].split(":")[0]
         Path(option("--metadata-file")).write_text(
             json.dumps({"containerimage.digest": state["patched"][service]})
@@ -316,8 +318,6 @@ def container():
 def git():
     if args[0] == "merge-base":
         assert args[2] in (state["source"], state["main"])
-    elif args[0] == "describe":
-        print(f"v1.0.0-0-g{state['source'][:7]}")
     elif args[0] == "show" and args[1].endswith(".trivyignore.yaml"):
         sys.stdout.write(Path(".trivyignore.yaml").read_text())
     elif args[0] == "show" and args[1].endswith("release_images.py"):

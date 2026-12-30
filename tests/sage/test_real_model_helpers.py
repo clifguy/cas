@@ -1,7 +1,7 @@
 """The opt-in real-model tier: gate predicate, wiring, model id, lock, and release.
 
-The tests that load the real Qwen3 MLX model are the only expensive tests in
-the suite: minutes of wall-clock and most of the machine's memory.
+The tests that load a large real model are the expensive ones in the suite. Those
+of the Qwen3 MLX model take minutes of wall-clock and most of the machine's memory.
 ``tests/helpers/real_models.py`` keeps them out of the default run behind
 ``SAGE_TEST_REAL_MODELS=1``, serializes them machine-wide with a lock file,
 and releases the model at fixture teardown. These tests exercise that helper

@@ -50,12 +50,12 @@ SENTINEL_BODIES = {
 
 SNAPSHOT: dict[str, Any] = {
     "schemas": [
-        ["ticket_punch", "id-sage-prod", None],
+        ["example_vault", "id-sage-prod", None],
         ["cas_bff", "id-cas-bff-prod", None],
     ],
     "tables": {
-        "ticket_punch.documents": {"count": 1522, "hash": "documents-hash"},
-        "ticket_punch.edges": {"count": 311, "hash": "edges-hash"},
+        "example_vault.documents": {"count": 12, "hash": "documents-hash"},
+        "example_vault.edges": {"count": 7, "hash": "edges-hash"},
         "cas_bff.sessions": {"count": 4, "hash": "sessions-hash"},
     },
     "sequences": {},
@@ -206,12 +206,12 @@ def test_report_carries_every_contracted_field() -> None:
     assert report["server_major"] == 17
     assert report["expected_major"] == 17
     assert report["restore_point"] == "2026-09-11T02:30:00+00:00"
-    assert report["tables"]["ticket_punch.documents"] == {
-        "count": 1522,
+    assert report["tables"]["example_vault.documents"] == {
+        "count": 12,
         "hash": "documents-hash",
     }
     assert report["table_count"] == 3
-    assert report["row_total"] == 1522 + 311 + 4
+    assert report["row_total"] == 12 + 7 + 4
     assert report["roles"]["id-sage-prod"]["exists"] is True
     assert report["extensions"] == [list(row) for row in EXTENSIONS]
     assert report["sentinels"]["before"] == {"id": BEFORE_ID, "present": True}
@@ -225,7 +225,7 @@ def test_report_carries_every_contracted_field() -> None:
 def test_snapshot_fingerprint_moves_with_the_snapshot() -> None:
     _code, baseline = run(environ(), Factory())
     store = Store()
-    store.snapshot_state["tables"]["ticket_punch.edges"]["count"] = 312
+    store.snapshot_state["tables"]["example_vault.edges"]["count"] = 8
     _code, changed = run(environ(), Factory(store))
     assert changed["snapshot_fingerprint"] != baseline["snapshot_fingerprint"]
 
@@ -319,7 +319,7 @@ def test_a_stripped_function_grant_fails() -> None:
 
 def test_the_sage_role_must_own_at_least_one_workload_schema() -> None:
     store = Store()
-    store.snapshot_state["schemas"] = [["ticket_punch", "someone-else", None]]
+    store.snapshot_state["schemas"] = [["example_vault", "someone-else", None]]
     code, report = run(environ(), Factory(store))
     assert code != 0
     assert any("owns no workload schema" in failure for failure in report["failures"])

@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path
 
 from sage.api.dependencies import get_utilities_service, get_vault_id
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     DocumentIdStr,
@@ -60,6 +60,7 @@ _DocumentIdPath = Annotated[DocumentIdStr, Path(description="Document identifier
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def export_projection(
@@ -89,6 +90,7 @@ async def export_projection(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def read_projection(
@@ -117,6 +119,7 @@ async def read_projection(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def read_section(
@@ -145,6 +148,7 @@ async def read_section(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def list_headings(
@@ -191,14 +195,11 @@ async def list_headings(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def verify_vault_retrieval(
@@ -228,6 +229,7 @@ async def verify_vault_retrieval(
                 "cloud profile; the refusal comes before the existing views are touched."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def refresh_views(

@@ -35,6 +35,7 @@ from sage.api.errors import (
 
 if TYPE_CHECKING:
     from sage.mcp_init import SAGEServices
+    from sage.services.vault_registry import VaultRegistryService
 
 _INGEST_FIELDS = frozenset(IngestRequest.model_fields)
 _ENTRY_FIELDS = {
@@ -71,11 +72,9 @@ async def refuse_undeclared_entry_keys(request: Request) -> None:
         raise refusal
 
 
-def _get_services(request: Request, vault_id: str) -> SAGEServices:
-    """Look up ``SAGEServices`` for a vault_id, raising
-    ``VaultNotFoundError`` on miss. Mirrors
-    ``sage.api.dependencies._get_services`` and is kept private to this
-    module per ``out of scope: changing the function itself``.
+async def _get_services(request: Request, vault_id: str) -> SAGEServices:
+    """Look up ``SAGEServices`` for a vault_id, refusing a miss as every other
+    surface does (CAS-ADR-052).
 
     When no vault registry is present -- the standalone deployment, where SAGE
     runs as a separate process and is reached over HTTP -- directory scan and
@@ -98,16 +97,21 @@ def _get_services(request: Request, vault_id: str) -> SAGEServices:
             "/sage_vaults/{vault_id}/documents:batch) instead.",
             501,
         )
-    if vault_id not in registry:
+    if vault_id in registry:
+        return registry[vault_id]
+    service: VaultRegistryService | None = getattr(
+        request.app.state, "vault_registry_service", None
+    )
+    if service is None:
         raise VaultNotFoundError(vault_id, available_vaults=registry)
-    return registry[vault_id]
+    return await service.resolve(vault_id)
 
 
 async def get_scan_service(
     body: ScanRequest,
     request: Request,
 ) -> ScanService:
-    services = _get_services(request, body.vault_id)
+    services = await _get_services(request, body.vault_id)
     return ScanService(
         vault_config=services.config,
         graph_store=services.graph_store,
@@ -119,5 +123,5 @@ async def get_ingest_streaming_service(
     body: IngestRequest,
     request: Request,
 ) -> IngestStreamingService:
-    services = _get_services(request, body.vault_id)
+    services = await _get_services(request, body.vault_id)
     return IngestStreamingService(vault_services=services)

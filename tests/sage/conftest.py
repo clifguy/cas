@@ -15,6 +15,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
@@ -36,6 +37,9 @@ from sage.services.metadata import MetadataService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.storage.locks import DocumentLockManager
 from tests.helpers.pipeline_wait import drain_abstraction_queue, drain_vaults
+
+if TYPE_CHECKING:
+    from psycopg_pool import AsyncConnectionPool
 
 
 @pytest.fixture(autouse=True)
@@ -311,6 +315,34 @@ def extended_config(extended_vault_config_dict):
     return VaultConfig.model_validate(extended_vault_config_dict)
 
 
+@contextlib.asynccontextmanager
+async def _emptied_pool(dsn: str, schema: str) -> AsyncIterator["AsyncConnectionPool"]:
+    """An open pool on the session's disposable schema, emptied before and after.
+
+    Before, so each test starts from a clean slate. After, because a server that
+    a later test starts in this process reports a schema holding documents but no
+    configuration as an unavailable vault.
+    """
+    import psycopg
+
+    from sage.storage.postgres.pool import pool_from_conninfo
+
+    async def empty() -> None:
+        # Its own connection, since the test may have closed the pool.
+        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+            tables = ", ".join(f'"{schema}".{table}' for table in _MUTABLE_PG_TABLES)
+            await conn.execute(f"TRUNCATE {tables} CASCADE")
+
+    await empty()
+    pool = pool_from_conninfo(dsn, search_path=f"{schema},public")
+    await pool.open()
+    try:
+        yield pool
+    finally:
+        await pool.close()
+        await empty()
+
+
 @pytest.fixture
 async def postgres_graph_store(pg_dsn, pg_schema):
     """A PostgresGraphStore over a per-test-truncated session schema.
@@ -322,15 +354,11 @@ async def postgres_graph_store(pg_dsn, pg_schema):
     without a configured server.
     """
     from sage.storage.postgres.graph_store import PostgresGraphStore
-    from sage.storage.postgres.pool import pool_from_conninfo
 
-    pool = pool_from_conninfo(pg_dsn, search_path=f"{pg_schema},public")
-    await pool.open()
-    try:
+    async with _emptied_pool(pg_dsn, pg_schema) as pool:
         async with pool.connection() as conn:
-            await conn.execute(f"TRUNCATE {', '.join(_MUTABLE_PG_TABLES)} CASCADE")  # noqa: S608
-            # The session schema persists across tests: tables truncate but
-            # per-vault tier3 unique indexes a prior test created do not. Drop
+            # The session schema persists across tests: tables are emptied but
+            # per-vault tier3 unique indexes a prior test created are not. Drop
             # them so each test starts from the bare schema (the SQLite store
             # gets a fresh db file per test and has no such leak).
             cur = await conn.execute(
@@ -344,8 +372,6 @@ async def postgres_graph_store(pg_dsn, pg_schema):
         await store.initialize(migrate=True)
         yield store
         await store.close()
-    finally:
-        await pool.close()
 
 
 @pytest.fixture
@@ -667,21 +693,9 @@ def pg_schema(pg_dsn):
 
 @pytest.fixture
 async def pg_pool(pg_dsn, pg_schema):
-    """An opened async pool bound to the session's disposable schema.
-
-    Truncates all tables at setup so each test starts from a clean slate, then
-    closes the pool on teardown.
-    """
-    from sage.storage.postgres.pool import pool_from_conninfo
-
-    pool = pool_from_conninfo(pg_dsn, search_path=f"{pg_schema},public")
-    await pool.open()
-    try:
-        async with pool.connection() as conn:
-            await conn.execute(f"TRUNCATE {', '.join(_MUTABLE_PG_TABLES)} CASCADE")  # noqa: S608
+    """An opened async pool bound to the session's disposable schema."""
+    async with _emptied_pool(pg_dsn, pg_schema) as pool:
         yield pool
-    finally:
-        await pool.close()
 
 
 @dataclasses.dataclass
