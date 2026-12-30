@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router';
 import type { VaultSummary } from '../api/types';
 import { createVault, getDefaultVaultConfig } from '../api/vaults';
@@ -8,6 +8,8 @@ interface SidebarProps {
   onVaultChange: (vaultId: string) => void;
   onVaultCreated: (vaultId: string) => void;
   vaultList: VaultSummary[];
+  // Shown under the vault selector.
+  availability?: ReactNode;
 }
 
 const navItems = [
@@ -21,7 +23,7 @@ const navItems = [
 
 const VAULT_ID_PATTERN = /^[a-z][a-z0-9_-]*$/;
 
-export default function Sidebar({ activeVault, onVaultChange, onVaultCreated, vaultList }: SidebarProps) {
+export default function Sidebar({ activeVault, onVaultChange, onVaultCreated, vaultList, availability }: SidebarProps) {
   const navigate = useNavigate();
   const [showCreate, setShowCreate] = useState(false);
   const [newId, setNewId] = useState('');
@@ -112,6 +114,7 @@ export default function Sidebar({ activeVault, onVaultChange, onVaultCreated, va
             +
           </button>
         </div>
+        {availability}
 
         {showCreate && (
           <div style={{

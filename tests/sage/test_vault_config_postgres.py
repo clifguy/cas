@@ -200,7 +200,7 @@ async def test_startup_with_an_unreachable_database_serves_no_vaults(
     reads = forbid_legacy_reads(monkeypatch)
     stack = SageCoreConfig(postgres=StackPostgresConfig(host="127.0.0.1", port=1))
     async with serving(tmp_path, stack):
-        assert not await get_vault_registry_service().list_vaults()
+        assert not (await get_vault_registry_service().vault_list()).vaults
     diagnostics = [entry.message for entry in caplog.records if entry.levelname == "ERROR"]
     assert len(diagnostics) == 1
     assert "vault" in diagnostics[0].lower()

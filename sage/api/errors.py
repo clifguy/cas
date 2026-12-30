@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sage._tool_naming import SERVER_ASSIGNMENT
 from sage.config import render_state_set
-from sage.models.enums import SourceType
+from sage.models.enums import SourceType, VaultUnavailableReason
 from sage.models.schemas import (
     BATCH_ITEM_MODELS,
     ErrorResponse,
@@ -2067,16 +2067,48 @@ class VaultNotFoundError(SAGEError):
 
     The one refusal for an unregistered vault on every request surface
     (CAS-ADR-052). It names the vaults that are registered, so a caller can
-    correct the id without a second call.
+    correct the id without a second call. When the server could not read its
+    vault inventory at startup, the message says so: the vault may exist.
     """
 
-    def __init__(self, vault_id: str, *, available_vaults: Iterable[str]) -> None:
+    def __init__(
+        self, vault_id: str, *, available_vaults: Iterable[str], inventory_complete: bool = True
+    ) -> None:
         available = sorted(available_vaults)
+        message = (
+            f"Vault '{vault_id}' not found. Available vaults: {', '.join(available) or '(none)'}"
+        )
+        if not inventory_complete:
+            message += (
+                ". The server could not read its vault inventory at startup, so this vault may "
+                "exist. Do not create a replacement; an operator must restore the database "
+                "connection and restart the server."
+            )
         super().__init__(
             "vault_not_found",
-            f"Vault '{vault_id}' not found. Available vaults: {', '.join(available) or '(none)'}",
+            message,
             404,
             {"vault_id": vault_id, "available_vaults": available},
+        )
+
+
+class VaultUnavailableError(SAGEError):
+    """503: vault_id names a vault that exists but was skipped at startup.
+
+    Distinct from ``VaultNotFoundError`` so that a caller does not conclude the
+    vault is gone and create a replacement. The reason is a code; the failure's
+    own text can carry paths and connection details, so it stays in the log.
+    """
+
+    def __init__(self, vault_id: str, reason: VaultUnavailableReason) -> None:
+        super().__init__(
+            "vault_unavailable",
+            (
+                f"Vault '{vault_id}' exists but is unavailable ({reason.value}). Do not create a "
+                "replacement; an operator must repair it and restart the server."
+            ),
+            503,
+            {"vault_id": vault_id, "reason": reason.value},
         )
 
 

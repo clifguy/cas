@@ -247,6 +247,7 @@ ENROLLED: Final[Enrollment] = {
         "TraverseResponse": "TraverseResponse",
         "Tier3UniquenessActivation": "Tier3UniquenessActivation",
         "Tier3UniquenessCollision": "Tier3UniquenessCollision",
+        "UnavailableVault": "UnavailableVault",
         "UpdateConfigResponse": "UpdateVaultConfigResponse",
         "VaultConfigPreview": "VaultConfigPreview",
         "VaultStats": "VaultStatsResponse",

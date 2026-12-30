@@ -226,6 +226,17 @@ class VaultStorageProvisioner(ABC):
         still checks that a candidate has a valid config row.
         """
 
+    @abstractmethod
+    async def holds_vault(self, vault_id: str) -> bool:
+        """Whether a vault's storage exists under this id, loadable or not.
+
+        A schema with a config table holds a vault once the table has a row; an
+        empty one is a create that never finished. A schema without the table
+        holds a vault when it has the tables every vault has, so another
+        component's schema with a table of the same name as one of them does not
+        count.
+        """
+
     @overload
     async def read_vault_config(
         self, vault_id: str, *, include_definitions: Literal[False] = False
@@ -489,6 +500,31 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                 else:
                     schemas[name] = has_config_table
             return schemas
+
+    async def holds_vault(self, vault_id: str) -> bool:
+        try:
+            config_table = _vault_config_table(vault_id)
+        except ValueError:
+            return False
+        async with self._plain_connection() as conn:
+            rows = await conn.execute(
+                """
+                SELECT c.relname
+                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = %s AND c.relkind = 'r'
+                """,
+                (vault_id,),
+            )
+            tables = {name for (name,) in await rows.fetchall()}
+            if "documents" not in tables:
+                return False
+            if "vault_config" not in tables:
+                return {"edges", "staging_edges"} <= tables
+            stored = await conn.execute(
+                sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(config_table)
+            )
+            (has_row,) = await stored.fetchone()
+            return has_row
 
     async def read_vault_config(
         self, vault_id: str, *, include_definitions: bool = False

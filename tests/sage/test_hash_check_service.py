@@ -350,9 +350,12 @@ async def _verify_hashes_tool(stored_hash: str | None = None):
     class _Services:
         vault_config_service = service
 
+    async def get_vault(vault_id):
+        return _Services()
+
     tools = register_sage_tools(
         FastMCP("test"),
-        lambda vault_id: _Services(),
+        get_vault,
         _serialize,
         _error_response,
         lambda: None,

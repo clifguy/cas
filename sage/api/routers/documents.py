@@ -17,7 +17,7 @@ from sage.api.dependencies import (
     get_ingestion_service,
     get_vault_id,
 )
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     DocumentDownloadUrlResponse,
@@ -66,6 +66,7 @@ router = APIRouter(route_class=WireRoute, tags=["Document Metadata"])
                 "SAGE runs headless."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def open_document(
@@ -117,6 +118,7 @@ async def open_document(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def recompute_abstract(
@@ -206,14 +208,11 @@ async def recompute_abstract(
                 "status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve that read just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve that read just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def recompute_pipeline(
@@ -271,14 +270,11 @@ async def recompute_pipeline(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def get_document_download_url(
@@ -313,14 +309,11 @@ async def get_document_download_url(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def get_document_content(
@@ -408,14 +401,11 @@ async def get_document_content(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
     },
 )
 async def get_document(

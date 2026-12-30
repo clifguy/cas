@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router';
 import Layout from './components/Layout';
 import SignIn from './components/SignIn';
+import VaultAvailabilityNotice from './components/VaultAvailabilityNotice';
 import Dashboard from './views/Dashboard';
 import Ingest from './views/Ingest';
 import Review from './views/Review';
@@ -12,7 +13,7 @@ import DocumentDetail from './views/DocumentDetail';
 import GraphExplorer from './views/GraphExplorer';
 import NotFound from './views/NotFound';
 import { listVaults } from './api/vaults';
-import type { UserClaims, VaultSummary } from './api/types';
+import type { UnavailableVault, UserClaims, VaultSummary } from './api/types';
 import { VAULT_STORAGE_KEY, resolveInitialVaultId } from './activeVault';
 import { useSession } from './useSession';
 
@@ -35,6 +36,8 @@ interface AppShellProps {
  */
 function AppShell({ user, onSignOut }: AppShellProps) {
   const [vaultList, setVaultList] = useState<VaultSummary[]>([]);
+  const [unavailableVaults, setUnavailableVaults] = useState<UnavailableVault[]>([]);
+  const [inventoryComplete, setInventoryComplete] = useState(true);
   const [activeVault, setActiveVault] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -46,8 +49,12 @@ function AppShell({ user, onSignOut }: AppShellProps) {
 
   const refreshVaults = useCallback((selectVaultId?: string) => {
     listVaults()
-      .then(vaults => {
+      .then(listing => {
+        const vaults = listing.vaults;
         setVaultList(vaults);
+        // A server older than this client sends neither field.
+        setUnavailableVaults(listing.unavailable_vaults ?? []);
+        setInventoryComplete(listing.inventory_complete ?? true);
         if (selectVaultId) {
           persistAndSetActiveVault(selectVaultId);
         } else if (vaults.length > 0 && !activeVault) {
@@ -72,8 +79,19 @@ function AppShell({ user, onSignOut }: AppShellProps) {
   if (error) {
     return <div style={{ padding: 24, fontFamily: 'system-ui', color: '#c62828' }}>Error: {error}</div>;
   }
+  const availability = (
+    <VaultAvailabilityNotice
+      unavailableVaults={unavailableVaults}
+      inventoryComplete={inventoryComplete}
+    />
+  );
   if (vaultList.length === 0) {
-    return <div style={{ padding: 24, fontFamily: 'system-ui' }}>No vaults configured.</div>;
+    const empty = unavailableVaults.length === 0 && inventoryComplete;
+    return (
+      <div style={{ padding: 24, fontFamily: 'system-ui' }}>
+        {empty ? 'No vaults configured.' : <>No vault is available.{availability}</>}
+      </div>
+    );
   }
 
   const currentVault = vaultList.find(v => v.id === activeVault) ?? null;
@@ -87,6 +105,7 @@ function AppShell({ user, onSignOut }: AppShellProps) {
             onVaultChange={persistAndSetActiveVault}
             onVaultCreated={(id: string) => refreshVaults(id)}
             vaultList={vaultList}
+            availability={availability}
             currentVault={currentVault}
             user={user}
             onSignOut={onSignOut}

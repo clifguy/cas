@@ -10,8 +10,8 @@ import type {
   CreateVaultRequest,
 } from './types';
 
-export async function listVaults(): Promise<VaultSummary[]> {
-  return (await apiGet<VaultListResponse>('/sage_vaults')).vaults;
+export async function listVaults(): Promise<VaultListResponse> {
+  return apiGet<VaultListResponse>('/sage_vaults');
 }
 
 export async function getVaultStats(vaultId: string): Promise<VaultStats> {

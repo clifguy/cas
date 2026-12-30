@@ -98,6 +98,10 @@ From there, ask for what you want in plain language ("list the documents in the
 `cas-adr` vault", "search for X and show the top hits") — Claude reads the
 operation it needs from the document and makes the call.
 
+If Claude reports a vault as `vault_unavailable`, or lists it under
+`unavailable_vaults`, the vault exists but the server cannot serve it. Ask the
+SAGE operator to repair it rather than letting Claude create a new one.
+
 Existing relationships remain readable even when their type is retired.
 When asking Claude to create a relationship, include this instruction.
 

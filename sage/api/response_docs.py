@@ -107,6 +107,23 @@ INVALID_PARAMETER_422_SENTENCE: str = (
 )
 
 
+VAULT_UNAVAILABLE_503_SENTENCE = (
+    "`vault_unavailable`: the vault exists but was skipped when the server started, so "
+    "nothing was done. `detail.reason` says why. It needs repair and a server restart, "
+    "not a replacement vault."
+)
+
+
+def vault_unavailable_503(extra: str | None = None) -> dict[str, object]:
+    """Build the 503 ``responses`` entry for an operation addressed to a vault.
+
+    ``extra`` carries the operation's own 503 prose and is placed first.
+    """
+    paragraphs = [] if extra is None else [extra]
+    paragraphs.append(VAULT_UNAVAILABLE_503_SENTENCE)
+    return {"model": ErrorResponse, "description": "\n\n".join(paragraphs)}
+
+
 def invalid_parameter_422(extra: str | None = None) -> dict[str, object]:
     """Build the 422 ``responses`` entry for an operation that can refuse a value.
 

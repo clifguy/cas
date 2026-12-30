@@ -111,6 +111,7 @@ def emitted_errors() -> Iterator[Any]:
     import typing
     from collections.abc import Iterable
     from datetime import datetime, timezone
+    from enum import StrEnum
 
     from sage.api import errors
 
@@ -126,6 +127,8 @@ def emitted_errors() -> Iterator[Any]:
         if origin is dict:
             key_type, value_type = typing.get_args(annotation)
             return {sample(key_type): sample(value_type)}
+        if isinstance(annotation, type) and issubclass(annotation, StrEnum):
+            return next(iter(annotation))
         return {
             str: "value",
             bool: True,
