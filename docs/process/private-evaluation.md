@@ -592,8 +592,9 @@ document, as in production, and equal scores keep the order they started in.
 
 ### What the model reads
 
-The passage is the one the search returned for that document, without its heading. A
-result found only by its title or tags has no passage, so the model reads its title
+The passage is the one the search returned for that document, as stored. The first
+passage of a section begins with the section's own heading line. The path of headings
+above it is not added. A result found only by its title or tags has no passage, so the model reads its title
 and tags under either setting. The model accepts 7,999 tokens for the query and text
 together. A longer pair loses tokens from the end of its longer side and is still
 scored.
@@ -621,8 +622,8 @@ Run on a computer that is not short of memory, and follow these steps in order.
 
 With invented text on an Apple M4 Pro, reading 50 passages of 256 tokens took 2.5
 seconds on four processor threads, and 50 of 512 tokens took 4.8 seconds. The process
-peaked at about 1.1 GiB, or 2.3 GiB with a text at the token limit, before counting the
-embedding model. Other processors differ.
+peaked at about 1.1 GiB, or 2.3 to 2.6 GiB with a text at the token limit, before counting
+the embedding model. Other processors differ.
 
 ### Read the reranking results
 

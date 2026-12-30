@@ -160,22 +160,31 @@ password is needed -- and note that CI's `postgres:postgres@localhost` form
 names a role its service container creates, which a local install does not have.
 
 The suite runs in two tiers. The **default tier** is everything except the
-tests that load the real Qwen3 model; `pyproject.toml` runs it in parallel
+tests that load a large real model; `pyproject.toml` runs it in parallel
 (`-n auto --dist loadfile` via `addopts`, with `auto` sized by CPU count
 bounded by the server's `max_connections` -- three on a 14-core workstation
 against the default ceiling of 100). Pass `-n 0` for a
-serial run when debugging. The **real-model tier** -- the Qwen3 MLX tests in
-`tests/sage/test_adapters.py` -- is opt-in, because it loads the model
-`sage/config.yaml` ships and holds most of the machine's memory while it runs:
+serial run when debugging. The **real-model tier** is opt-in and CI never runs
+it. It has two parts. The Qwen3 MLX tests load the model `sage/config.yaml`
+ships and hold most of the machine's memory while they run. Run them when a
+change touches `sage/adapters/abstraction_qwen3.py`:
 
 ```sh
 SAGE_TEST_REAL_MODELS=1 .venv/bin/pytest -n 0 tests/sage/test_adapters.py -k Qwen3
 ```
 
-Run it when a change touches `sage/adapters/abstraction_qwen3.py`. A
-machine-wide lock file serializes real-model runs, so a second one waits
-rather than exhausting unified memory, and the model is unloaded as soon as
-its test class finishes. The nomic embedding tests are cheap (seconds, well
+The reranking test loads the model pinned in
+`scripts/private_evaluation/reranking.py`, which must already be in the local
+cache. Run it when a change touches that file or upgrades
+`sentence-transformers`, `transformers` or `torch`:
+
+```sh
+SAGE_TEST_REAL_MODELS=1 .venv/bin/pytest -n 0 tests/sage/test_reranking.py -k pinned_model_prefers
+```
+
+A machine-wide lock file serializes real-model runs, so a second one waits
+rather than exhausting unified memory, and the Qwen3 model is unloaded as soon
+as its test class finishes. The nomic embedding tests are cheap (seconds, well
 under a gigabyte) and stay in the default tier, locally and in CI.
 
 `SAGE_TEST_PG_DSN` names a **maintenance** database on a server, not the

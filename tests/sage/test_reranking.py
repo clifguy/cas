@@ -124,6 +124,7 @@ async def test_the_model_decides_the_order(source, pool):  # noqa: F811
     assert data["scores"]["control"]["rank"] == 3
     assert data["scores"]["reranked"]["rank"] == 1
     assert judge.asked == [("delta", ["reed grade1", "reed grade2", "reed grade3"])]
+    assert numbers(data["reranking"]["read"]) == [1, 2, 3]
 
 
 async def test_equal_scores_keep_the_starting_order(source, pool):  # noqa: F811
@@ -291,8 +292,9 @@ async def test_time_and_memory_are_recorded(source, pool):  # noqa: F811
 def test_peak_memory_is_in_mebibytes():
     from scripts.private_evaluation import reranking
 
-    # This process holds far more than ten and less than a mebibyte count read as bytes.
-    assert 10 < reranking.peak_mib() < 2**20
+    assert reranking.peak_mib() > 10
+    with patch.object(reranking, "_self_rss_bytes", return_value=3 * 2**20):
+        assert reranking.peak_mib() == 3
 
 
 async def test_the_model_loads_before_the_vault_is_copied(source, pool):  # noqa: F811
