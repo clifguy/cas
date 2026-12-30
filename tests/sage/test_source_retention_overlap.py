@@ -17,6 +17,7 @@ import sage.vault_source_document_store as graph_module
 from sage.config import StackDocumentStoreConfig
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
+from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
 from sage.vault_source_binding import (
     DocumentStoreVaultSourceStore,
     FilesystemVaultSourceStore,
@@ -352,7 +353,7 @@ def test_a_copy_the_store_rewrote_is_not_replaced(root, tmp_path):
     library = Library()
     stamps = iter(range(9))
     library.rewrite = lambda body: body + b" stamp %d" % next(stamps)
-    source = deliver(tmp_path, b"office")
+    source = deliver(tmp_path, b"office", name="x.csv")
     paths = [library.binding().retain_source("v", root, source) for _ in range(4)]
     assert len(set(paths)) == 4
     assert [library.items[p] for p in paths] == [b"office stamp %d" % i for i in range(4)]
@@ -420,13 +421,15 @@ async def test_a_copy_the_library_rewrites_is_not_taken_for_a_changed_source(
     monkeypatch.setattr(
         mcp_init, "resolve_stack_vault_source_store", lambda config: library.binding()
     )
-    source = tmp_vault_dir / "sources/imports/x.md"
+    ingestion_service._adapters[SourceType.STRUCTURED_DATA] = StructuredDataAdapter()
+    source = tmp_vault_dir / "sources/imports/x.csv"
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text("# old")
+    source.write_text("name\nold")
     result = await ingestion_service.ingest(
-        IngestRequest(source=str(source), source_type=SourceType.MARKDOWN)
+        IngestRequest(source=str(source), source_type=SourceType.STRUCTURED_DATA)
     )
-    assert result.document.source_path == "imports/x.md"
+    assert result.document.source_path == "imports/x.csv"
+    assert result.document.stored_content_hash != hash_file(source)
     assert result.document.source_content_hash == hash_file(source)
 
 

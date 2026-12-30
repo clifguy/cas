@@ -1,6 +1,7 @@
 """An ingest reports what each step against the vault-source store cost it."""
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -9,10 +10,12 @@ import logging
 import httpx
 import pytest
 
+from sage.api.errors import VaultSourceStoreUnavailableError
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
 from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
 from sage.vault_source_document_store import source_digests
+from tests.helpers.store_refusal import store_refusal
 from tests.helpers.vault_source_selection import select_vault_source_binding
 from tests.sage.test_vault_source_document_store import _client
 
@@ -60,6 +63,40 @@ async def test_fresh_ingest_times_each_store_step_once(
         assert stages[before]["last_end_ns"] <= stages[after]["first_start_ns"]
     assert row["counts"]["store.upload_hash.match"] == 1
     assert (fake.source_uploads, fake.source_reads, fake.source_hashes) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("reports", "damaged", "refused", "outcome"),
+    [
+        (True, True, False, "mismatch"),
+        (False, False, False, "absent"),
+        (False, True, False, "absent"),
+        (False, False, True, "absent"),
+    ],
+)
+async def test_what_the_upload_reply_said_is_counted_even_when_the_ingest_fails(
+    ingestion_service, tmp_vault_dir, monkeypatch, caplog, reports, damaged, refused, outcome
+):
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    fake.reports_upload_hash = reports
+    if damaged:
+        fake.alter_upload = lambda data: data[:-1]
+    if refused:
+        fake.refuse_hash = store_refusal(503, retryable=True, operation="hash source")
+    caplog.set_level(logging.INFO, logger="sage.ingestion.performance")
+    source = tmp_vault_dir / "in" / "a.md"
+    source.parent.mkdir(exist_ok=True)
+    source.write_text("# A\n\nBody.\n")
+    fails = pytest.raises(VaultSourceStoreUnavailableError)
+    with fails if damaged or refused else contextlib.nullcontext():
+        await ingestion_service.ingest(IngestRequest(source=str(source)))
+
+    [row] = _records(caplog, "ingest")
+    assert {k: v for k, v in row["counts"].items() if k in HASH_COUNTS} == {
+        f"store.upload_hash.{outcome}": 1
+    }
+    assert ("store.confirm" in row["stages"]) is (not reports)
+    assert "store.collision_hash" not in row["stages"]
 
 
 async def test_a_format_the_store_may_rewrite_is_timed_through_its_read_back(

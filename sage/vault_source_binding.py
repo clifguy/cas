@@ -583,8 +583,9 @@ class VaultSourceStore(ABC):
         identical-content reuse and the disambiguation suffix. Where the
         binding :meth:`keeps_verbatim`, a new copy is held to it too:
         :class:`SourceChangedError` when ``source_path`` no longer has it, and a
-        refusal when the store's copy does not. ``claims.created`` is told of
-        such a copy first, so that it can be removed. Optional,
+        refusal when the store's copy does not. The binding removes such a
+        copy itself where the store identified the version it created, and
+        tells ``claims.created`` of one it could not remove. Optional,
         and defaulting to computing it, so the port stays satisfiable by its
         weakest binding and no caller is obliged to hash first.
         """
@@ -1488,17 +1489,42 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             if not create:
                 return False
             reported: list[str | None] = []
-            kwargs: dict = {"reported": reported.append}
-            if created is not None:
-                kwargs["created"] = lambda version: created(rel, version)
-            with span("store.upload"):
-                stored = client.upload_source(vault_id, rel, source_path, new=True, **kwargs)  # type: ignore[attr-defined]
-            if stored:
-                if sent is not None:
-                    self._confirm(vault_id, rel, content_hash, sent, reported[0])
-                return True
+            versions: list[str] = []
+            try:
+                with span("store.upload"):
+                    stored = client.upload_source(  # type: ignore[attr-defined]
+                        vault_id,
+                        rel,
+                        source_path,
+                        new=True,
+                        created=versions.append,
+                        reported=reported.append,
+                    )
+                if stored:
+                    if sent is not None:
+                        self._confirm(vault_id, rel, content_hash, sent, reported[0])
+                    return True
+            except BaseException:
+                # Withdrawn here and not left to the caller, whose own cleanup keeps
+                # a file that a document names. A document can name this one, when
+                # its copy had gone missing, and would then be read from it.
+                if versions and self._withdraw(vault_id, rel, versions[0]):
+                    versions.clear()
+                raise
+            finally:
+                if versions and created is not None:
+                    created(rel, versions[0])
         with span("store.collision_hash"):
             return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
+
+    def _withdraw(self, vault_id: str, rel: str, version: str) -> bool:
+        """Remove a new copy that was not confirmed. Whether it is known to be gone."""
+        try:
+            self._get_client().recycle_source(vault_id, rel, version)  # type: ignore[attr-defined]
+        except Exception:
+            logger.exception("Could not withdraw unconfirmed source %s/%s", vault_id, rel)
+            return False
+        return True
 
     def _confirm(
         self, vault_id: str, rel: str, content_hash: str, sent: str, reported: str | None
@@ -1508,15 +1534,13 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         The store's digest from its upload reply settles it. A store that gave
         none is read instead, streamed, for SAGE's own.
         """
-        if reported is None:
-            outcome = "absent"
-            with span("store.confirm"):
-                held = self._get_client().hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
-        else:
-            held = reported == sent
-            outcome = "match" if held else "mismatch"
+        outcome = "absent" if reported is None else "match" if reported == sent else "mismatch"
         if (trace := current_trace()) is not None:
             trace.count(f"store.upload_hash.{outcome}", 1)
+        held = outcome == "match"
+        if reported is None:
+            with span("store.confirm"):
+                held = self._get_client().hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
         if not held:
             from sage.vault_source_document_store import SourceStoreRefusalError
 

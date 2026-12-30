@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import io
 import os
+import shutil
 from pathlib import Path
 
 import docx
@@ -226,6 +227,64 @@ async def test_a_copy_that_cannot_be_confirmed_is_removed(
     assert list(staging.iterdir()) == []
 
 
+@pytest.mark.parametrize("reports", [True, False])
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_a_damaged_replacement_is_not_left_where_its_document_looks(
+    ingestion_service_no_abstraction, tmp_vault_dir, fake, pinned, reports
+):
+    """A forced re-ingest writes to a path a document names, which cleanup never touches."""
+    service = ingestion_service_no_abstraction
+    source = _source(tmp_vault_dir, "lost.md")
+    doc = (await service.ingest(IngestRequest(source=str(source)))).document
+    request = IngestRequest(source=str(source), force=True, document_id=doc.id if pinned else None)
+    fake.sources.clear()
+    fake.alter_upload, fake.reports_upload_hash = (lambda d: d[:-20]), reports
+    with pytest.raises(VaultSourceStoreUnavailableError):
+        await service.ingest(request)
+    assert fake.sources == {}
+
+    fake.alter_upload = None
+    again = (await service.ingest(request)).document
+    assert again.id == doc.id
+    assert fake.sources == {again.source_path: TEXT.encode()}
+    assert again.stored_content_hash == _sha(TEXT.encode())
+
+
+async def test_a_damaged_copy_that_cannot_be_withdrawn_is_left_to_cleanup(
+    ingestion_service, tmp_vault_dir, fake, monkeypatch, caplog
+):
+    fake.alter_upload = lambda d: d[:-3]
+    recycle, tried = fake.recycle_source, []
+
+    def fails_once(vault_id, source_path, version):
+        tried.append((source_path, version))
+        if len(tried) == 1:
+            raise SourceStoreRefusalError("busy", operation="recycle source", target="v")
+        recycle(vault_id, source_path, version)
+
+    monkeypatch.setattr(fake, "recycle_source", fails_once)
+    with pytest.raises(VaultSourceStoreUnavailableError):
+        await ingestion_service.ingest(IngestRequest(source=str(_source(tmp_vault_dir, "s.md"))))
+    assert tried == [("imports/s.md", "1")] * 2
+    assert fake.sources == {}
+    assert "Could not withdraw" in caplog.text
+
+
+async def test_the_private_copy_is_gone_once_projection_is_done(
+    ingestion_service, tmp_vault_dir, fake, staging, monkeypatch
+):
+    seen = []
+    find = ingestion_service._store.find_documents_by_hashes
+
+    async def after_projection(*args, **kwargs):
+        seen.append(len(list(staging.iterdir())))
+        return await find(*args, **kwargs)
+
+    monkeypatch.setattr(ingestion_service._store, "find_documents_by_hashes", after_projection)
+    await ingestion_service.ingest(IngestRequest(source=str(_source(tmp_vault_dir, "brief.md"))))
+    assert seen == [1, 0]  # Before the file is kept, then after it is projected.
+
+
 async def test_a_cancelled_ingest_leaves_no_copy(ingestion_service, tmp_vault_dir, fake, staging):
     loop, upload = asyncio.get_running_loop(), fake.upload_source
     staged = []
@@ -322,6 +381,21 @@ async def test_a_file_changed_during_the_call_has_no_effect(
     assert fake.sources[doc.source_path] == TEXT.encode()
     assert doc.source_content_hash == doc.stored_content_hash == _sha(TEXT.encode())
     assert doc.title == "Heading"
+
+
+async def test_a_file_changed_as_soon_as_it_is_copied_has_no_effect(
+    ingestion_service, tmp_vault_dir, fake, monkeypatch
+):
+    source, copy = _source(tmp_vault_dir, "racing.md"), shutil.copyfile
+
+    def copied_then_rewritten(src, dst, **kwargs):
+        copy(src, dst, **kwargs)
+        source.write_text("# Rewritten\n")
+
+    monkeypatch.setattr(ingestion.shutil, "copyfile", copied_then_rewritten)
+    doc = (await ingestion_service.ingest(IngestRequest(source=str(source)))).document
+    assert source.read_text() == "# Rewritten\n"
+    assert doc.source_content_hash == _sha(fake.sources[doc.source_path]) == _sha(TEXT.encode())
 
 
 async def test_a_modified_time_is_never_taken_from_the_callers_file(

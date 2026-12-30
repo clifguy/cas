@@ -2934,6 +2934,8 @@ class IngestionService:
                     evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
                 retained_source_size = project_path.stat().st_size
+        # Not needed again, and what follows may include a long abstraction.
+        retention.drop_snapshot()
         projected_hash = canonicalize_sha256(projection.content_hash)
         if in_place and projected_hash != delivered_hash:
             # No copy was made of it, so only the projection's own read can tell.
