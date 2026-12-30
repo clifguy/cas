@@ -80,6 +80,11 @@ Normal startup provisioning adds a nullable coverage column to every attached va
 idempotently; null is legacy unknown evidence. No manual operator migration is added. No data backfill or live reprocessing is required. Reopening a
 restored legacy store follows the same provisioning path. Purge removes coverage
 with its document; manifests are embedded bounded detail rather than separate orphans.
+The projection and passage identities of a document stored one passage per paragraph
+carry `split_paragraphs: true` in their configuration, whatever its size. Without the
+key, the document was stored one passage per section. That record, not the document
+type's current setting, says how the stored passages were made.
+
 Maintenance passage replacement invalidates affected evidence transactionally unless
 it publishes fresh evidence through the shared seam. If the invalidated attempt is
 still active, the same transaction records `abstraction_interrupted` and its cause.

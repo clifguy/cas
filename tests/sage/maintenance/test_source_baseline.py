@@ -171,10 +171,13 @@ async def test_the_comparison_gives_three_answers(mpi_vault, tmp_path, monkeypat
     s, m, d, raw, write, run = await setup(mpi_vault, tmp_path)
     service = s.ingestion_service
     row = SimpleNamespace(content="a", heading_path=["title"], keyword_content="b")
-    monkeypatch.setattr(service, "_chunk_projection", lambda i, p: p)
+    monkeypatch.setattr(service, "_chunk_projection", lambda i, p: p.rows)
     get = AsyncMock(return_value=[row])
     monkeypatch.setattr(service._content_store, "get_all_chunks", get)
-    compare = service.compare_passages
+
+    async def compare(document_id, rows):
+        return await service.compare_passages(document_id, SimpleNamespace(rows=rows))
+
     assert await compare(d.id, [row]) == "same"
     for name in vars(row):
         assert await compare(d.id, [SimpleNamespace(**{**vars(row), name: "other"})]) == "different"

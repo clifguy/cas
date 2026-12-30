@@ -1930,6 +1930,28 @@ class DocTypeEntry(BaseModel):
             "`migrate_vault`."
         ),
     )
+    split_paragraphs: bool = Field(
+        default=False,
+        description=(
+            "Store each paragraph of this doc_type's documents as a passage of "
+            "its own, with its own embedding, instead of one passage per "
+            "heading section. Use it where one section covers several subjects, "
+            "such as diary entries or running notes. It costs one vector per "
+            "paragraph, so a long document reaches its embedding allowance "
+            "sooner, and a quoted phrase or an exclusion in a keyword query is "
+            "met within one paragraph. What reads of a document or section "
+            "return is unchanged, as are Excel passages. A blank line ends a "
+            "paragraph, and Word and PowerPoint paragraphs count as they are. "
+            "Paragraphs recognized in an image count too. Each row of a CSV "
+            "file, and each record or top-level group of a JSON, YAML or TOML "
+            "file, becomes a passage. Text read from a PDF marks no paragraphs, "
+            "so it is split mainly where a page ends. The type a document has "
+            "when it is processed decides. A later change to this setting or to "
+            "the document's type leaves its passages as they are until "
+            "`recompute_pipeline`, which needs a `reprocessing_decision` where "
+            "the change alters how the document is split."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate_unique_keys_reference_metadata_schema(self) -> "DocTypeEntry":

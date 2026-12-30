@@ -4241,3 +4241,51 @@ would pass whatever the default was.
 **Precondition:** Two documents made from different bytes whose records name one file.
 
 **Expected:** The audit names each one's partner under `path_shared_with`. A restore that would overwrite the file is refused with `source_path_shared`, changing no file and no record. A pinned forced re-ingest gives one document its own file, and a restore of the other then leaves both sources intact and the audit clean. An archived document stays archived. A forced re-ingest that names no document is refused with `source_path_shared` for either one, and stores nothing. Control: documents made from the same bytes are not reported, and are restored together.
+
+### TEST-SAGE-BH-205: A document type can store each paragraph as its own passage
+
+**Artifact:** `document_types.doc_types[].split_paragraphs`, `divide_sections`
+**Category:** passage division
+**Precondition:** Sections whose paragraphs are short, blank, surrounded by blank lines, longer than the embedder takes, and separated by LF, CR LF or CR; a heading path that crowds out its text.
+
+**Expected:** With the setting on, every paragraph that is not blank is a passage, however short. A blank line may hold spaces or tabs. In Word and PowerPoint each paragraph of the source is one, in an image each that recognition finds, and a table is one. Each row of a CSV file is one, and a PDF is cut where a page ends. Blank text stays with a neighbouring paragraph and the heading line is a paragraph of its own. A paragraph over the input limit is divided as it is without the setting. A section under a crowded heading stays whole. Passages keep their section's heading path and rejoin to its exact text. With the setting off or absent, passages and the identity they are recorded under equal fixed values taken before the setting existed.
+
+### TEST-SAGE-BH-206: The type a document ends up with decides how it is split
+
+**Artifact:** `ingest_document`
+**Category:** passage division, document type resolution
+**Precondition:** One doc_type has the setting on and another has it off.
+
+**Expected:** A type supplied by the caller, read from the filename, inherited from a predecessor or defaulted to `misc` each decides the split. Control: the same routes to a type with the setting off store whole sections.
+
+### TEST-SAGE-BH-207: Splitting paragraphs does not change what is read
+
+**Artifact:** `read_projection`, `read_section`, `list_headings`, `search` (deterministic)
+**Category:** passage division, reads
+**Precondition:** The same source stored with the setting on and off, and a spreadsheet.
+
+**Expected:** Projection text, headings and every section read are equal. A spreadsheet's passages and recorded identity are equal with the setting on or off.
+
+### TEST-SAGE-BH-208: Stored passages change only when a document is processed again
+
+**Artifact:** `update_metadata`, `recompute_pipeline`, `ingest_document` (`force`)
+**Category:** passage division, processing allowance
+**Precondition:** A processed document whose type's setting is then changed, or which is given a type with the other setting. Each case runs in both directions.
+
+**Expected:** The change alone leaves passages as they were. `recompute_pipeline` without a decision is refused with `processing_allowance_unavailable` and changes nothing; with one it applies the current type's setting. A forced re-ingest that changes to a type splitting differently proceeds. One that meets only a changed setting is refused. A type given to the document while a forced re-ingest or a recompute reads the source is the one judged, also when the recompute runs only if something changed. An edit to the document does not wait while its recompute waits for the worker that makes every document's passages. A change made while work is queued does not alter that work.
+
+### TEST-SAGE-BH-209: Maintenance keeps the way a document was split
+
+**Artifact:** `migrate_vault`, `scripts/reindex_chunks_with_heading_context.py`, `scripts/reproject_active_documents.py`, startup recovery
+**Category:** passage division, migration, recovery
+**Precondition:** One document stored split and one stored whole, after which the setting is changed for both.
+
+**Expected:** Dividing passages over the input limit, storing text before the first heading, the reindex and reprojection scripts, restoring lost vectors and comparing passages with a new projection all use the way each document was split. Interrupted indexing resumes under the split its allowance was opened for.
+
+### TEST-SAGE-BH-210: Paragraphs left without vectors are reported
+
+**Artifact:** `processing_coverage.passage_embeddings`
+**Category:** passage division, processing coverage
+**Precondition:** A split document with more paragraphs than its embedding allowance covers.
+
+**Expected:** Coverage is `limited`, counts the paragraphs with and without vectors, and carries `selection_budget`. Every paragraph is still stored and searchable by keyword. A paragraph that is only a number or a date is embedded like any other. Control: the same document stored whole is completely embedded.

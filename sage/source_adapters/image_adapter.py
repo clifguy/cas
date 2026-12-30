@@ -30,6 +30,7 @@ import struct
 import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from pathlib import Path
 from shutil import which
 
@@ -45,6 +46,7 @@ from sage.source_adapters.base import (
     SourceBytes,
     SourceReadError,
     is_disk_fault,
+    paragraph_starts,
     positive_int,
     redact_temp_base,
     respell_created_path,
@@ -159,8 +161,8 @@ def _run_tesseract(raster: Path, dpi: int | None, timeout: float) -> str:
     return completed.stdout
 
 
-def _passages_from_tsv(tsv: str) -> list[str]:
-    """Group tesseract's TSV words into one text per block, in reading order.
+def _passages_from_tsv(tsv: str) -> list[list[str]]:
+    """Group tesseract's TSV words into the paragraphs of each block, in reading order.
 
     Words join with a space and lines with a newline. Rows without a word
     (confidence -1, or text that is only whitespace) contribute nothing, and
@@ -181,7 +183,10 @@ def _passages_from_tsv(tsv: str) -> list[str]:
             continue
         blocks.setdefault(block, {}).setdefault(line, []).append(word)
     return [
-        "\n".join(" ".join(words) for _, words in sorted(lines.items()))
+        [
+            "\n".join(" ".join(words) for _, words in paragraph)
+            for _, paragraph in groupby(sorted(lines.items()), key=lambda line: line[0][0])
+        ]
         for _, lines in sorted(blocks.items())
     ]
 
@@ -387,7 +392,9 @@ def _raster(image: Image.Image) -> Image.Image:
     return canvas
 
 
-def _ocr(image: Image.Image, source_path: Path, timeout: float) -> tuple[list[str], str | None]:
+def _ocr(
+    image: Image.Image, source_path: Path, timeout: float
+) -> tuple[list[list[str]], str | None]:
     """OCR the first frame. Returns the block texts and a limitation, if any."""
     dpi_info = image.info.get("dpi")
     try:
@@ -439,7 +446,7 @@ _DECODE_ERRORS = (
 
 def _extract(
     raw: bytes, source_path: Path, max_pixels: int, timeout: float
-) -> tuple[MediaProperties, list[str], tuple[str, ...]]:
+) -> tuple[MediaProperties, list[list[str]], tuple[str, ...]]:
     """Decode, describe and OCR the image. Blocking; runs on the OCR executor."""
     try:
         image = Image.open(SourceBytes(raw, source_path), formats=_FORMATS)
@@ -515,12 +522,14 @@ class ImageAdapter(SourceAdapter):
                 raise
             raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
         loop = asyncio.get_running_loop()
-        properties, blocks, limitations = await loop.run_in_executor(
+        properties, paragraphs, limitations = await loop.run_in_executor(
             get_ocr_executor(), _extract, raw, source_path, max_pixels, float(timeout)
         )
+        blocks = ["\n".join(block) for block in paragraphs]
         labels = [f"Text block {n}" for n in range(1, len(blocks) + 1)]
         headings = [
-            HeadingNode(1, label, label, block) for label, block in zip(labels, blocks, strict=True)
+            HeadingNode(1, label, label, text, paragraph_starts=paragraph_starts(block))
+            for label, text, block in zip(labels, blocks, paragraphs, strict=True)
         ]
         return ProjectionResult(
             text="\n\n".join(

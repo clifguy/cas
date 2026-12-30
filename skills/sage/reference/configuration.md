@@ -30,6 +30,51 @@ explicit, schema-valid `doc_type` can bypass that filename inference constraint;
 a new source format alone is not a reason to edit vault configuration. Confirm the
 served adapter/source-type support separately.
 
+## Splitting paragraphs for search
+
+A heading section is normally one passage with one embedding. Where a section
+covers several subjects, as diary entries and running notes do, that one vector
+stands for all of them and a semantic search for any one subject ranks poorly.
+Set `"split_paragraphs": true` on such a document type, and each paragraph becomes
+a passage of its own. Leave it off for documents whose sections each keep to one
+subject: it gains them nothing and still costs the vectors.
+
+What counts as a paragraph depends on the format:
+
+- **Markdown and other text:** a blank line ends one.
+- **Word and PowerPoint:** each paragraph counts, list items included, and a table is
+  one. A slide without a title takes a short first text box as its heading, and that box
+  stays one passage.
+- **Images:** each paragraph that text recognition finds counts.
+- **Data files:** each row of a CSV or TSV file becomes a passage, and so does each
+  record or top-level group of a JSON, JSON Lines, YAML or TOML file. XML is split the
+  same way only where its elements stand on lines of their own. A value that contains a
+  blank line is cut there.
+- **PDF:** the text SAGE reads has line ends but no paragraph marks. It is cut where a
+  page ends, even in mid-sentence, and little else is split, so the setting does not
+  help these files. Scanned PDFs are the same.
+- **Excel:** passages are not affected.
+
+What it costs and changes:
+
+- One vector per paragraph, several times as many as before in ordinary prose. The
+  heading path is embedded with each, so a long document reaches its embedding
+  allowance sooner. Paragraphs left without a vector are reported in
+  `processing_coverage` as `selection_budget`, and stay readable and findable by
+  keyword.
+- A quoted phrase or an exclusion in a keyword query is met within one passage, so
+  it no longer spans paragraphs.
+- A search result shows the matching paragraph. Use `read_section` for its context.
+- `read_projection`, `read_section` and `list_headings` return the same text either
+  way.
+
+The setting has no per-document override. The type a document ends up with at
+ingest decides, `misc` included. Changing the setting, or a document's type, leaves
+stored passages as they are, and so does `migrate_vault`. To apply it to a document
+already stored, call `recompute_pipeline` with a `reprocessing_decision`; that also
+regenerates the abstract. Try it on a few documents and compare searches before
+recomputing a whole type.
+
 ## Declaring dates
 
 In a `metadata_schema`, declare a calendar day as `"type": "string", "format":
