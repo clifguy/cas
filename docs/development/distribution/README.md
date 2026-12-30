@@ -72,9 +72,9 @@ live deployment/cohort/service acceptance. Packaging alone proves none of those.
 ## Personal SAGE dependency
 
 New CAS consumer packages select the shared personal dependency contract. Use the
-shared release pinned above and the CAS package from `005f201397e35cfc13022e3c8448dd1c5b8696fd`, whose manifest
-SHA-256 is `3e3d23b009d1aa4644b810c5488cd27c747936e353fa81bce863b3ac4ce4a2fa`
-and whose recorded `cas_release` is `v3.12.0-6-g005f2013`.
+shared release pinned above and the CAS package from `bedafcf61ba63f905ad56a50c8fbcca3d5c76d29`, whose manifest
+SHA-256 is `f66605eecc22dcc63fae62c1da6ab5e4a1397f5027eaccb6557cabe858813a99`
+and whose recorded `cas_release` is `v3.17.0-1-gbedafcf6`.
 Rebuild it from a clone that carries the release tags: the manifest records
 `git describe --tags`, so a tagless clone of the same commit, or a git configured
 for a different commit-abbreviation length (`core.abbrev`), yields a different
@@ -90,7 +90,7 @@ From the compatible shared source, with absolute paths supplied explicitly:
 python scripts/package_workflow_bundle.py "$OUTPUT" --platform codex \
   --declaration "$CAS/docs/development/distribution/composition.json" \
   --source "cas=$CAS" --sage-personal-manifest "$SAGE_PACKAGE/manifest.json" \
-  --sage-manifest-sha256 3e3d23b009d1aa4644b810c5488cd27c747936e353fa81bce863b3ac4ce4a2fa
+  --sage-manifest-sha256 f66605eecc22dcc63fae62c1da6ab5e4a1397f5027eaccb6557cabe858813a99
 python scripts/package_workflow_bundle.py "$OUTPUT" --verify
 ```
 
