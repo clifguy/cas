@@ -499,13 +499,14 @@ runtime fallback. LLM failure is a genuine failure requiring re-ingestion.
 **Rationale:** Distinguishes between "we chose not to generate abstracts" and
 "we tried and failed."
 
-### TEST-SAGE-BH-026: Pipeline stages run sequentially within ingest
+### TEST-SAGE-BH-026: Pipeline stages run sequentially when the caller waits
 
 **Artifact:** SAGE ingestion pipeline, sequential execution model
 **Category:** ingestion, execution
-**Decision:** Stages 1-3 run sequentially within the `ingest()` call. The method
-returns only after all stages complete (or fail). This replaces the previous
-`asyncio.create_task` background model to cap peak memory during bulk ingest.
+**Decision:** With `wait_for_pipeline=True`, which bulk ingest uses, Stages 1-3
+run sequentially within the `ingest()` call. The method returns only after all
+stages complete (or fail), which caps peak memory during bulk ingest. A
+single-document ingest returns earlier, on every surface (BH-130).
 
 **Precondition:** SAGE vault initialized.
 
@@ -1655,13 +1656,14 @@ file moves to a new path, force re-ingestion should update the path on the
 existing record rather than creating a duplicate. This keeps edges, metadata,
 and document identity stable across file reorganizations.
 
-### TEST-SAGE-BH-068: Sequential pipeline sets final status before returning
+### TEST-SAGE-BH-068: A waited ingest sets final status before returning
 
 **Artifact:** SAGE ingestion pipeline, sequential execution model
 **Category:** ingestion, execution, memory
-**Decision:** `ingest()` awaits the full pipeline (projection, indexing,
-abstraction) and re-fetches the document before returning, so the caller
-receives the terminal pipeline status without polling.
+**Decision:** With `wait_for_pipeline=True`, which bulk ingest uses, `ingest()`
+awaits the full pipeline (projection, indexing, abstraction) and re-fetches the
+document before returning, so the caller receives the terminal pipeline status
+without polling.
 
 **Precondition:** SAGE vault initialized with abstraction enabled.
 
@@ -3239,35 +3241,39 @@ and must be atomic with the RPC response so the client never observes
 a partial version chain. Slow steps (embedding, abstraction) are
 decoupled from the response path.
 
-### TEST-SAGE-BH-130: ingest with wait_for_pipeline=False returns in bounded time
+### TEST-SAGE-BH-130: a single-document ingest returns once the document is stored
 
-**Artifact:** `sage/services/ingestion.py` (fire-and-forget dispatch)
+**Artifact:** `sage/services/ingestion.py` (`ingest_from_caller`)
 **Category:** ingestion
-**Decision:** `IngestionService.ingest(wait_for_pipeline=False)`
-dispatches Stages 2-3 via `asyncio.create_task` and returns after
-Stage 1 (projection) plus synchronous record/metadata/supersede
-operations complete. The call duration is independent of abstraction
-provider latency.
+**Decision:** The service decides when a single-document ingest returns, beneath
+every request surface (CAS-ADR-052). The call returns after Stage 1 (projection)
+and the record, metadata and supersede writes, and hands Stages 2-3 to the
+vault's single abstraction worker. No surface can ask it to wait. Only
+`ingest()` itself, which bulk ingest calls, takes `wait_for_pipeline`.
 
-**Precondition:** An abstraction provider whose `generate_abstract` call
-is artificially slow (e.g., sleeps for several seconds) is wired into
-the ingestion service.
+**Precondition:** An abstraction provider held open until the test releases it.
+One vault served over both the Core API and MCP.
 
-**Input (two cases):**
-- Ingest a new document with `wait_for_pipeline=False`.
-- Ingest a new document with `wait_for_pipeline=True`.
+**Input:** On each surface, ingest a document by `source` and by
+`transfer_token`.
 
 **Expected:**
-- Case 1 returns within a small bound (e.g., under 2 seconds), well
-  below the artificial abstraction delay.
-- Case 2 returns only after the artificial delay elapses.
-- Both cases eventually observe `pipeline_status=abstraction_complete`
-  via polling.
+- Every call returns while abstraction is held, and both surfaces report the
+  same non-terminal `pipeline_status`.
+- While it is held, the document can be read with its content, patched, linked
+  and superseded; a superseded predecessor is already `archived`.
+- Bytes the vault already holds are refused as `duplicate_content` in the
+  answer, and no second document exists.
+- After release, both documents reach `abstraction_complete`. A provider that
+  keeps failing leaves both `failed` with the same `pipeline_error`.
+- Work a stopped worker left behind completes after recovery, whichever surface
+  stored it.
+- A burst of concurrent ingests never runs two abstractions at once.
+- `ingest(wait_for_pipeline=True)` still returns only after abstraction.
 
-**Rationale:** Fast-ack is the core correctness property that rescues
-ingest_document from the 60s MCP client ceiling. The test pins both
-directions (fast path fast; sync path still waits) so regressions in
-either are caught.
+**Rationale:** Processing can outlast the timeout a caller's transport imposes,
+and no caller that only needs the stored document should pay for it. Comparing
+the surfaces keeps the choice from moving back into one of them.
 
 ### TEST-SAGE-BH-131: Adapter-emitted tags merge into document.tags on new ingest
 

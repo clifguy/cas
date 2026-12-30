@@ -1,0 +1,30 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  A single-document ingest over the Core API returns once the document is stored, as the
+  MCP tool already did, instead of waiting for indexing and abstraction. The service
+  decides this for every request surface. No schema changes shape: pipeline_status in the
+  response is now non-terminal. The ingest_document descriptions in both specifications
+  state the same timing, and now say that the stored text projection waits for indexing
+  too. Links inferred from a document's text are now written outside the request, so they
+  record no creator, as those of an MCP ingest already did. Bulk ingest is unchanged. The
+  change ships without a prior deprecation: the project owner waived the notice period on
+  2026-12-30.
+for_callers: >-
+  This breaks Core API callers that read a final pipeline_status, passages, projection
+  text or an abstract straight after POST /sage_vaults/{vault_id}/documents, and it takes
+  effect at once, without a deprecation period. Read the document until pipeline_status is
+  abstraction_complete, abstraction_skipped, failed or abstraction_interrupted before any
+  step that needs what processing produces, and bound the wait. Processing failures now
+  appear on the document rather than in the ingest response. Reading, patching, linking and
+  superseding the document need no wait. recompute_pipeline, recompute_abstract and
+  migrate_vault do. Until processing finishes, recompute_pipeline answers 409
+  recompute_pipeline_already_in_flight and migrate_vault 409 pipeline_work_in_flight;
+  recompute_abstract answers 404 no_projection until the document is indexed, then 409
+  reabstract_document_already_in_flight. Let processing finish before update_vault_config
+  or reload_vault too: they can succeed while a document is waiting and leave it at
+  abstraction_interrupted until recompute_pipeline or a restart takes it up. On links SAGE
+  infers from the document's text, created_by, created_by_name, created_client and
+  created_agent are now null; read the creator from the document itself. Links already
+  stored keep theirs. Where a user's display name changes while their document is still processing,
+  finishing it can make a lookup by name use the former name until their next write.

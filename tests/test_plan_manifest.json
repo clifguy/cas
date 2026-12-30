@@ -1,8 +1,8 @@
 {
   "title": "CAS Test Plan Manifest",
   "description": "Inventory of test specification files, their coverage targets, and implementation status. Follows the pattern of docs/fs/manifest.json.",
-  "manifest_version": "0.9.28",
-  "manifest_date": "2026-12-29",
+  "manifest_version": "0.9.29",
+  "manifest_date": "2026-12-30",
   "tiers": {
     "1": "Contract tests: schema validation and API contract shape verification, mechanically derived from the formal substrate.",
     "2": "Behavioral tests: semantic rules, error paths, lifecycle logic, policy enforcement. Requires design decisions.",
@@ -412,6 +412,11 @@
       "version": "0.9.28",
       "date": "2026-12-29",
       "summary": "tests/sage/behavioral_tests.md gains TEST-SAGE-BH-205 to BH-210: a document type can store its documents one passage per paragraph (how a section is divided, which type decides, what reads return, what a changed setting or type does, what keeps a document's recorded split, and what coverage reports when the allowance runs out). Implemented in tests/sage/test_paragraph_splitting.py. Behavioral test count: 209 -> 215."
+    },
+    {
+      "version": "0.9.29",
+      "date": "2026-12-30",
+      "summary": "tests/sage/behavioral_tests.md: TEST-SAGE-BH-130 now states that a single-document ingest returns once the document is stored, on every request surface, and what each surface must then report, refuse and recover alike (CAS-ADR-052). BH-026 and BH-068 are scoped to an ingest whose caller waits, which bulk ingest does. Implemented in tests/sage/test_ingest_return_parity.py. Test count unchanged."
     }
   ]
 }

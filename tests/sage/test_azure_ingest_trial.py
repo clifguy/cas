@@ -122,24 +122,39 @@ async def test_csv_upload_uses_structured_data_and_scoped_byte_auth(tmp_path, mo
     await _exercise_digest_bound_upload(tmp_path, monkeypatch, ".csv")
 
 
-async def _exercise_digest_bound_upload(tmp_path, monkeypatch, suffix):
+@pytest.mark.parametrize("ending", ["failed", "abstraction_interrupted"])
+async def test_a_stored_source_that_is_not_processed_is_no_success(tmp_path, monkeypatch, ending):
+    with pytest.raises(ValueError, match="did not complete"):
+        await _exercise_digest_bound_upload(tmp_path, monkeypatch, ".md", ending)
+
+
+async def _exercise_digest_bound_upload(
+    tmp_path, monkeypatch, suffix, ending="abstraction_complete"
+):
     import hashlib
 
     import httpx
 
+    from sage.utils import azure_ingest_trial
     from sage.utils.azure_ingest_trial import ingest_source
+
+    monkeypatch.setattr(azure_ingest_trial, "POLL_SECONDS", 0)
 
     path = tmp_path / ("witness" + suffix)
     path.write_text("A positive search witness.")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     observed = []
+    statuses = iter(["indexing_in_progress", "abstraction_in_progress", ending])
 
     def service(request):
         import json
 
+        assert request.headers["authorization"] == "Bearer private"
+        if request.method == "GET":
+            assert request.url.path == "/sage_vaults/perf-one/documents/document"
+            return httpx.Response(200, json={"id": "document", "pipeline_status": next(statuses)})
         payload = json.loads(request.content)
         observed.append(payload)
-        assert request.headers["authorization"] == "Bearer private"
         if "source" in payload:
             return httpx.Response(
                 200,
@@ -161,7 +176,7 @@ async def _exercise_digest_bound_upload(tmp_path, monkeypatch, suffix):
         return httpx.Response(
             201,
             json={
-                "pipeline_status": "abstraction_complete",
+                "pipeline_status": "indexing_in_progress",
                 "document": {"id": "document", "source_content_hash": "sha256:" + digest},
             },
         )
@@ -204,6 +219,8 @@ async def _exercise_digest_bound_upload(tmp_path, monkeypatch, suffix):
         result = await ingest_source(client, "https://perf.example.com", "perf-one", path)
     assert result["document_id"] == "document"
     assert result["source_sha256"] == digest
+    assert result["pipeline_status"] == ending
+    assert next(statuses, None) is None, "every status was read"
     assert len(observed) == 2
     assert uploaded == [path.read_bytes()]
 

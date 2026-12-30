@@ -755,7 +755,7 @@ async def test_bh_025_abstraction_disabled(
 
 
 # ---------------------------------------------------------------------------
-# BH-026: Pipeline stages run sequentially within ingest
+# BH-026: Pipeline stages run sequentially when the caller waits
 # ---------------------------------------------------------------------------
 
 
@@ -2031,7 +2031,7 @@ async def test_non_force_ingest_still_ignores_a_pin(tmp_vault_dir, graph_store, 
 
 
 # ---------------------------------------------------------------------------
-# BH-068: Sequential pipeline sets final status before returning
+# BH-068: A waited ingest sets final status before returning
 # ---------------------------------------------------------------------------
 
 

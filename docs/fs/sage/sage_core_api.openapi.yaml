@@ -630,34 +630,24 @@ paths:
            semantic abstract (if enabled in vault configuration).
 
 
-        The HTTP endpoint runs all three stages synchronously and returns
-        with `pipeline_status` at its terminal value
-        (`abstraction_complete`, `abstraction_skipped`, or `failed`).
-        This sequential execution bounds peak memory at one document's
-        worth of embeddings and abstraction context (BH-026, BH-068),
-        which is what the bulk-ingest callers rely on.
-
-
-        The MCP `ingest_document` tool wraps this same service but dispatches
-        Stages 2-3 as a background task and returns in seconds with
-        `pipeline_status` at a non-terminal value (typically
-        `indexing_in_progress`). The document can at once be read, patched,
-        linked and superseded. Only passage search waits on indexing, and the
-        abstract on abstraction, so wait for a terminal `pipeline_status` only
-        when the next step needs one, else once per batch, bounded:
-        `abstraction_complete`, `abstraction_skipped`, `failed` (sets
-        `pipeline_error`) or `abstraction_interrupted` (resumed at once after
-        an edit, else at the next start). This
-        exists because the MCP client transport imposes a 60-second RPC timeout
-        that abstraction on large documents can exceed (BH-130).
+        The call returns once the document is stored and any requested
+        supersede complete, with `pipeline_status` at a non-terminal value.
+        Indexing and abstraction follow. The document can at once be read,
+        with or without its content, patched, linked and superseded. The
+        stored projection, its headings and sections, passage search and
+        inferred links wait on indexing, and the abstract on abstraction,
+        so wait for a terminal `pipeline_status` only when the next step
+        needs one, else once per batch, bounded: `abstraction_complete`, `abstraction_skipped`,
+        `failed` (sets `pipeline_error`) or `abstraction_interrupted`
+        (resumed at once after an edit, else at the next start). A failure
+        after the document is stored is reported there, not by this call.
 
 
         If `predecessor_id` is provided, the supersede lifecycle
         transition (creating the `supersedes` edge and archiving the
-        predecessor) runs synchronously with document record insertion,
-        before Stages 2-3 begin. The version chain is complete the
-        moment the call returns, regardless of pipeline-stage timing
-        (BH-129).
+        predecessor) is stored together with the document, before
+        indexing begins. The version chain is complete the moment the
+        call returns (BH-129).
 
 
         Records provenance: source_content_hash, adapter_version, created_by.
@@ -750,10 +740,10 @@ paths:
                   - $ref: "#/components/schemas/UploadRecipe"
         "201":
           description: >-
-            Document record created. For the REST surface, the pipeline
-            has reached a terminal `pipeline_status` value
-            (`abstraction_complete`, `abstraction_skipped`, or
-            `failed`) by the time this response returns.
+            Document stored. Indexing and abstraction follow this
+            response, so `pipeline_status` is non-terminal; read the
+            document until it is terminal if the next step needs what they
+            produce.
           content:
             application/json:
               schema:
@@ -8703,14 +8693,10 @@ components:
     IngestResponse:
       type: object
       description: >-
-        Returned by `POST /sage_vaults/{vault_id}/documents` after the
-        three-stage pipeline completes. The REST endpoint is
-        synchronous: `pipeline_status` is at a terminal value
-        (`abstraction_complete`, `abstraction_skipped`, or `failed`)
-        by the time this response is returned. The MCP `ingest_document`
-        wrapper inverts this and returns early with a non-terminal
-        status; that behavior is MCP-specific and does not affect the
-        REST surface.
+        Returned by `POST /sage_vaults/{vault_id}/documents` once the
+        document is stored. Indexing and abstraction follow, so
+        `pipeline_status` is non-terminal here; the document's own
+        `pipeline_status` reports when they finish and how.
       required: [document, pipeline_status]
       properties:
         document:

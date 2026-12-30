@@ -749,7 +749,9 @@ async def test_a_call_uses_the_stores_only_while_it_is_counted(
         request = IngestRequest(
             **REQUEST | {"source": "a.md" if forced else "next.md"}, force=forced, **fields
         )
-        return ingestion.ingest_from_request(request, wait_for_pipeline=call == "waited ingest")
+        if call == "waited ingest":
+            return ingestion.ingest(request, wait_for_pipeline=True)
+        return ingestion.ingest_from_request(request)
 
     uses = _record_store_uses(monkeypatch, old)
     admission = {
