@@ -41,7 +41,7 @@ from typing import ContextManager, Protocol, runtime_checkable
 
 from sage.adapters.interfaces import source_path_key
 from sage.config import SageCoreConfig, StackDocumentStoreConfig
-from sage.instrumentation.performance import span
+from sage.instrumentation.performance import current_trace, span
 
 logger = logging.getLogger(__name__)
 
@@ -540,6 +540,18 @@ class VaultSourceStore(ABC):
         )
 
     @abstractmethod
+    def keeps_verbatim(self, source_path: str) -> bool:
+        """Whether the store holds a source of this name exactly as it was sent.
+
+        A property of the format, told from the name's suffix, and declared by
+        the binding because a store may rewrite some formats at rest
+        (CAS-ADR-043). For a name this answers True to, :meth:`retain_source`
+        returns only once the copy is known to be the bytes it was given, so a
+        caller still holding those bytes need not read the copy back. For any
+        other name only the copy itself says what the store holds.
+        """
+
+    @abstractmethod
     def retain_source(
         self,
         vault_id: str,
@@ -568,9 +580,11 @@ class VaultSourceStore(ABC):
         that must hash before retaining -- an ingest resolves content identity
         first, so it always does -- passes it here rather than leaving the
         binding to take a second digest of the same file. It decides both the
-        identical-content reuse and the disambiguation suffix. The filesystem
-        binding also holds a new copy to it, and raises
-        :class:`SourceChangedError` when the copied bytes do not have it. Optional,
+        identical-content reuse and the disambiguation suffix. Where the
+        binding :meth:`keeps_verbatim`, a new copy is held to it too:
+        :class:`SourceChangedError` when ``source_path`` no longer has it, and a
+        refusal when the store's copy does not. ``claims.created`` is told of
+        such a copy first, so that it can be removed. Optional,
         and defaulting to computing it, so the port stays satisfiable by its
         weakest binding and no caller is obliged to hash first.
         """
@@ -1037,6 +1051,9 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             return internal
         return f"imports/{safe_retained_name(source_path.name)}"
 
+    def keeps_verbatim(self, source_path: str) -> bool:
+        return True
+
     def retain_source(
         self,
         vault_id: str,
@@ -1335,6 +1352,11 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             remove_tree_tolerating_concurrent_writer(resolved)
 
 
+# The formats a document library is known to keep byte for byte. It rewrites
+# Office packages; a format is added here only on evidence that it is left alone.
+_VERBATIM_SUFFIXES = frozenset({".md", ".markdown"})
+
+
 class DocumentStoreVaultSourceStore(VaultSourceStore):
     """The cloud document-store binding: a SharePoint library over Graph (CAS-ADR-043).
 
@@ -1382,6 +1404,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         # operation here.
         return f"imports/{safe_retained_name(source_path.name)}"
 
+    def keeps_verbatim(self, source_path: str) -> bool:
+        return PurePosixPath(source_path).suffix.lower() in _VERBATIM_SUFFIXES
+
     def retain_source(
         self,
         vault_id: str,
@@ -1399,7 +1424,19 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         #
         # The caller's digest when it has one, else a streamed one: the file
         # is never loaded here, since the upload streams it from its path.
-        content_hash = delivered_hash or hash_file(source_path)
+        # A verbatim copy is confirmed by the store's own digest of it, so the file
+        # is read once for both that and SAGE's.
+        sent: str | None = None
+        if self.keeps_verbatim(self.planned_source_path(vault_id, storage_root, source_path)):
+            from sage.vault_source_document_store import source_digests
+
+            with source_path.open("rb") as stream:
+                found, sent = source_digests(stream)
+            if delivered_hash is not None and found != delivered_hash:
+                raise SourceChangedError(delivered_hash, found)
+            content_hash = found
+        else:
+            content_hash = delivered_hash or hash_file(source_path)
         names = self.candidate_source_paths(vault_id, storage_root, source_path, content_hash)
         with _holding_name(vault_id, names[0]):
             # Different content under the first name: disambiguate with the hash.
@@ -1418,6 +1455,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
                     name,
                     source_path,
                     content_hash,
+                    sent=sent,
                     create=claims.may_create(name),
                     created=claims.created,
                 ):
@@ -1431,6 +1469,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         source_path: Path,
         content_hash: str,
         *,
+        sent: str | None,
         create: bool,
         created: Callable[[str, str], None] | None = None,
     ) -> bool:
@@ -1438,7 +1477,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
         The store creates the item only if the name is free. An item already
         there is hashed at the store, streamed, and is never replaced. Without
-        ``create`` a free name is left free, and the answer is False.
+        ``create`` a free name is left free, and the answer is False. ``sent`` is
+        the file's digest as the store computes it, given when the new copy must
+        be confirmed to hold the same bytes.
         """
         client = self._get_client()
         with span("store.stat"):
@@ -1446,13 +1487,45 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         if free:
             if not create:
                 return False
-            kwargs = {} if created is None else {"created": lambda version: created(rel, version)}
+            reported: list[str | None] = []
+            kwargs: dict = {"reported": reported.append}
+            if created is not None:
+                kwargs["created"] = lambda version: created(rel, version)
             with span("store.upload"):
                 stored = client.upload_source(vault_id, rel, source_path, new=True, **kwargs)  # type: ignore[attr-defined]
             if stored:
+                if sent is not None:
+                    self._confirm(vault_id, rel, content_hash, sent, reported[0])
                 return True
         with span("store.collision_hash"):
             return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
+
+    def _confirm(
+        self, vault_id: str, rel: str, content_hash: str, sent: str, reported: str | None
+    ) -> None:
+        """Refuse a new copy that does not hold the bytes that were sent.
+
+        The store's digest from its upload reply settles it. A store that gave
+        none is read instead, streamed, for SAGE's own.
+        """
+        if reported is None:
+            outcome = "absent"
+            with span("store.confirm"):
+                held = self._get_client().hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
+        else:
+            held = reported == sent
+            outcome = "match" if held else "mismatch"
+        if (trace := current_trace()) is not None:
+            trace.count(f"store.upload_hash.{outcome}", 1)
+        if not held:
+            from sage.vault_source_document_store import SourceStoreRefusalError
+
+            raise SourceStoreRefusalError(
+                "the document store holds other bytes than the ones it was sent",
+                operation="confirm source",
+                target=f"{vault_id}/{rel}",
+                retryable=True,  # A transfer that damaged the bytes may not do so again.
+            )
 
     def write_source(
         self, vault_id: str, storage_root: Path, source_path: str, source_file: Path

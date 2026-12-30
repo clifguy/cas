@@ -366,6 +366,13 @@ are byte-identical to what was ingested. It does not do this for the `.docx`
 probe, and must not: retrieval returns the retained copy, which for a rewritten
 package is legitimately not the file that was uploaded.
 
+The ingest relies on the same line. For a format the binding declares verbatim
+(Markdown), it projects the delivered bytes instead of downloading the copy it just
+uploaded. The binding first compares the `quickXorHash` in the library's upload reply
+with the file's own, or hashes the stored copy when the reply gives none. A copy that
+differs is removed and the ingest fails with `vault_source_store_unavailable`. Every
+other format is still read back.
+
 `provenance` carries the `.docx` probe's contract instead. It confirms the
 record's `source_content_hash` is the digest of the bytes the driver *delivered*,
 that a separate `stored_content_hash` is recorded, that it is the digest of what

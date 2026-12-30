@@ -54,6 +54,7 @@ _RETAINED = "imports/r.md"
 #: name here instead of as a lookup error inside a case.
 CALL_ARGS: dict[str, tuple] = {
     "planned_source_path": ("v", _STORAGE_ROOT, _STAGED),
+    "keeps_verbatim": (_RETAINED,),
     "retain_source": ("v", _STORAGE_ROOT, _STAGED),
     "write_source": ("v", _STORAGE_ROOT, _RETAINED, _STAGED),
     "source_exists": ("v", _STORAGE_ROOT, _RETAINED),
@@ -79,6 +80,7 @@ CALL_ARGS: dict[str, tuple] = {
 #: names the vault instead, that being what its caller can act on.
 EXPECTED_REPORTED_PATH: dict[str, str] = {
     "planned_source_path": str(_STAGED),
+    "keeps_verbatim": _RETAINED,
     "retain_source": str(_STAGED),
     "write_source": _RETAINED,
     "source_exists": _RETAINED,

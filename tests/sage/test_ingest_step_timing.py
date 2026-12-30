@@ -2,15 +2,17 @@
 
 import base64
 import hashlib
+import io
 import json
 import logging
 
 import httpx
 import pytest
 
-from sage.instrumentation.performance import scope
+from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
-from sage.vault_source_document_store import quick_xor_hash
+from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
+from sage.vault_source_document_store import source_digests
 from tests.helpers.vault_source_selection import select_vault_source_binding
 from tests.sage.test_vault_source_document_store import _client
 
@@ -18,6 +20,7 @@ STORE_STEPS = {
     "store.stat",
     "store.upload",
     "store.collision_hash",
+    "store.confirm",
     "store.exists",
     "store.read_back",
 }
@@ -49,12 +52,31 @@ async def test_fresh_ingest_times_each_store_step_once(
     [row] = _records(caplog, "ingest")
     stages = row["stages"]
     counts = {name: stages[name]["count"] for name in STORE_STEPS & stages.keys()}
-    assert counts == {"store.stat": 1, "store.upload": 1, "store.exists": 1, "store.read_back": 1}
+    assert counts == {"store.stat": 1, "store.upload": 1}
     assert stages["retain.lookup"]["count"] == 1
     assert "other" not in stages
-    order = ["retain.lookup", "store.stat", "store.upload", "store.exists", "store.read_back"]
+    order = ["retain.lookup", "store.stat", "store.upload", "projection.execute"]
     for before, after in zip(order, order[1:], strict=False):
         assert stages[before]["last_end_ns"] <= stages[after]["first_start_ns"]
+    assert row["counts"]["store.upload_hash.match"] == 1
+    assert (fake.source_uploads, fake.source_reads, fake.source_hashes) == (1, 0, 0)
+
+
+async def test_a_format_the_store_may_rewrite_is_timed_through_its_read_back(
+    ingestion_service, tmp_vault_dir, monkeypatch, caplog
+):
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    ingestion_service._adapters[SourceType.STRUCTURED_DATA] = StructuredDataAdapter()
+    caplog.set_level(logging.INFO, logger="sage.ingestion.performance")
+    source = tmp_vault_dir / "in" / "data.csv"
+    source.parent.mkdir(exist_ok=True)
+    source.write_text("a,b\n1,2\n")
+    await ingestion_service.ingest(IngestRequest(source=str(source)))
+
+    [row] = _records(caplog, "ingest")
+    counts = {name: row["stages"][name]["count"] for name in STORE_STEPS & row["stages"].keys()}
+    assert counts == {"store.stat": 1, "store.upload": 1, "store.exists": 1, "store.read_back": 1}
+    assert not HASH_COUNTS & row["counts"].keys()
     assert (fake.source_uploads, fake.source_reads, fake.source_hashes) == (1, 1, 0)
 
 
@@ -112,39 +134,34 @@ def _published_algorithm(data: bytes) -> str:
         (b"\xb5\xb4", "taAFAAAAAAAAAAAAAgAAAAAAAAA="),
     ],
 )
-def test_quick_xor_hash_known_values(tmp_path, data, digest):
-    path = tmp_path / "f"
-    path.write_bytes(data)
-    assert quick_xor_hash(path) == digest == _published_algorithm(data)
+def test_quick_xor_known_values(data, digest):
+    assert source_digests(io.BytesIO(data)).quick_xor == digest == _published_algorithm(data)
 
 
-@pytest.mark.parametrize("size", [15, 19, 20, 159, 160, 161, 5000, 65_536, 655_521])
-def test_quick_xor_hash_matches_the_published_algorithm(tmp_path, size):
+@pytest.mark.parametrize("size", [15, 19, 20, 159, 160, 161, 5000, 65_440, 65_441, 200_000])
+def test_one_pass_yields_both_published_digests(size):
     data = hashlib.shake_256(str(size).encode()).digest(size)
-    path = tmp_path / "f"
-    path.write_bytes(data)
-    assert quick_xor_hash(path) == _published_algorithm(data)
+    digests = source_digests(io.BytesIO(data))
+    assert digests.quick_xor == _published_algorithm(data)
+    assert digests.sha256 == "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 _BODY = b"# Uploaded\n"
-_RIGHT = {"file": {"hashes": {"quickXorHash": _published_algorithm(_BODY)}}}
+_HASH = _published_algorithm(_BODY)
 
 
 @pytest.mark.parametrize(
-    ("name", "reply", "outcome"),
+    ("reply", "seen"),
     [
-        ("a.md", _RIGHT, "match"),
-        ("a.MARKDOWN", _RIGHT, "match"),
-        ("a.md", {"file": {"hashes": {"quickXorHash": _published_algorithm(b"x")}}}, "mismatch"),
-        ("a.md", {"file": {"hashes": {}}}, "absent"),
-        ("a.md", {"file": {}}, "absent"),
-        ("a.md", {"file": {"hashes": {"quickXorHash": 7}}}, "absent"),
-        ("a.md", [], "absent"),
-        ("a.md", None, "absent"),
-        ("a.docx", _RIGHT, None),
+        ({"file": {"hashes": {"quickXorHash": _HASH}}}, _HASH),
+        ({"file": {"hashes": {}}}, None),
+        ({"file": {}}, None),
+        ({"file": {"hashes": {"quickXorHash": 7}}}, None),
+        ([], None),
+        (None, None),
     ],
 )
-def test_upload_hash_is_counted_and_changes_nothing(tmp_path, caplog, name, reply, outcome):
+def test_an_upload_reports_the_hash_its_reply_carries(tmp_path, reply, seen):
     if isinstance(reply, dict):
         reply = {"eTag": '"v"', **reply}
 
@@ -154,43 +171,17 @@ def test_upload_hash_is_counted_and_changes_nothing(tmp_path, caplog, name, repl
             return httpx.Response(201, content=b"not json")
         return httpx.Response(201, json=reply)
 
-    source = tmp_path / name
-    source.write_bytes(_BODY)
-    created = []
-    caplog.set_level(logging.INFO, logger="sage.ingestion.performance")
-    with scope("v", "", "ingest"):
-        stored = _client(handler).upload_source(
-            "v", f"imports/{name}", source, new=True, created=created.append
-        )
-
-    assert stored is True
-    assert created == (['"v"'] if isinstance(reply, dict) else [])
-    [row] = _records(caplog, "ingest")
-    seen = {key: value for key, value in row["counts"].items() if key in HASH_COUNTS}
-    assert seen == ({f"store.upload_hash.{outcome}": 1} if outcome else {})
-
-
-def test_upload_hash_is_not_computed_without_a_trace(tmp_path, monkeypatch):
-    def refuse(path):
-        raise AssertionError("hashed with timing off")
-
-    monkeypatch.setattr("sage.vault_source_document_store.quick_xor_hash", refuse)
     source = tmp_path / "a.md"
     source.write_bytes(_BODY)
-    client = _client(lambda request: httpx.Response(201, json=_RIGHT))
-    assert client.upload_source("v", "imports/a.md", source, new=True) is True
-
-
-def test_upload_survives_a_source_that_cannot_be_read_again(tmp_path, monkeypatch, caplog):
-    def vanish(path):
-        raise FileNotFoundError(path)
-
-    monkeypatch.setattr("sage.vault_source_document_store.quick_xor_hash", vanish)
-    source = tmp_path / "a.md"
-    source.write_bytes(_BODY)
-    client = _client(lambda request: httpx.Response(201, json=_RIGHT))
-    caplog.set_level(logging.INFO, logger="sage.ingestion.performance")
-    with scope("v", "", "ingest"):
-        assert client.upload_source("v", "imports/a.md", source, new=True) is True
-    [row] = _records(caplog, "ingest")
-    assert not HASH_COUNTS & row["counts"].keys()
+    calls = []
+    assert _client(handler).upload_source(
+        "v",
+        "imports/a.md",
+        source,
+        new=True,
+        created=lambda version: calls.append(("created", version)),
+        reported=lambda value: calls.append(("reported", value)),
+    )
+    # The creation is recorded first, so a copy found wrong can still be removed.
+    made = [("created", '"v"')] if isinstance(reply, dict) else []
+    assert calls == [*made, ("reported", seen)]
