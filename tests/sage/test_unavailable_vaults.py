@@ -8,7 +8,7 @@ rather than ``vault_not_found``, on both request surfaces (CAS-ADR-052).
   unknown id, and reads the listing and the refusal over REST and MCP.
 - UV-2 holds the startup failure's own text to the log.
 - UV-3 covers what must not be reported: a schema that is no vault, a create
-  that never finished, and a vault torn down since startup.
+  that never finished, and a vault torn down since startup, until it is put back.
 - UV-4 covers a server that could not enumerate its vaults.
 - UV-5 covers a vault that becomes available again, and one that cannot be
   replaced while it is unavailable.
@@ -134,6 +134,18 @@ async def _break(reason: str, connection, declare, monkeypatch) -> None:
         _fail_initialization(monkeypatch)
 
 
+async def _store_document(connection, vault_id: str = BROKEN) -> None:
+    await connection.execute(
+        _statement(
+            "INSERT INTO {}.documents (id, title, source_type, source_path, source_content_hash, "
+            "adapter_version, created_by, created_at, last_modified_by, updated_at) "
+            "VALUES ('00000000_kept', 'Kept', 'markdown', 'kept.md', 'x', '1', 'test', 'now', "
+            "'test', 'now')",
+            vault_id,
+        )
+    )
+
+
 def _fail_initialization(monkeypatch) -> None:
     import sage.app
 
@@ -203,6 +215,77 @@ async def test_an_unreadable_configuration_is_a_load_failure(
     monkeypatch.setattr(PostgresVaultStorageProvisioner, "read_vault_config", failing)
     async with serving() as surfaces:
         for listing in await surfaces.listings():
+            assert listing["unavailable_vaults"] == [{"id": BROKEN, "reason": "load_failed"}]
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["loadable-schema", "no-edge-keys"])
+async def test_documents_without_their_configuration_are_a_vault(
+    keyed, connection, declare, serving, caplog
+) -> None:
+    """UV-1: an emptied configuration table is an unfinished create only while the
+    schema holds no document; the second vault, without one, is the control."""
+    await declare(HEALTHY)
+    for vault_id in (BROKEN, "unfinished_create"):
+        await declare(vault_id)
+        await connection.execute(_statement("DELETE FROM {}.vault_config", vault_id))
+        if not keyed:
+            await connection.execute(
+                _statement(
+                    "ALTER TABLE {}.edges DROP CONSTRAINT edges_edge_type_policy_fkey", vault_id
+                )
+            )
+    await _store_document(connection)
+
+    async with serving() as surfaces:
+        for listing in await surfaces.listings():
+            assert listing["unavailable_vaults"] == [
+                {"id": BROKEN, "reason": "configuration_missing"}
+            ]
+        assert {code for _, code, *_ in await surfaces.refusals(BROKEN)} == {"vault_unavailable"}
+    assert f"Skipping vault {BROKEN}" in caplog.text
+    assert "unfinished_create" not in caplog.text
+
+
+async def test_a_configuration_without_its_documents_table_is_a_vault(
+    connection, declare, serving, caplog
+) -> None:
+    """UV-1: it is not served either, since loading it would present an empty vault."""
+    await declare(HEALTHY)
+    await declare(BROKEN)
+    await connection.execute(_statement("DROP TABLE {}.documents CASCADE"))
+    # Another component's table of the same name, with none of the vault's others.
+    await connection.execute("CREATE SCHEMA other_component")
+    await connection.execute("CREATE TABLE other_component.vault_config (setting text)")
+    await connection.execute("INSERT INTO other_component.vault_config VALUES ('x')")
+
+    async with serving() as surfaces:
+        for listing in await surfaces.listings():
+            assert [v["id"] for v in listing["vaults"]] == [HEALTHY]
+            assert listing["unavailable_vaults"] == [{"id": BROKEN, "reason": "storage_outdated"}]
+        assert {code for _, code, *_ in await surfaces.refusals(BROKEN)} == {"vault_unavailable"}
+    assert f"Skipping vault {BROKEN}" in caplog.text
+    assert "other_component" not in caplog.text
+
+
+async def test_an_unread_configuration_of_an_unloadable_schema_does_not_stop_startup(
+    connection, declare, serving, monkeypatch
+) -> None:
+    """UV-1: finding out why a schema was never a candidate can fail as well."""
+    from sage.storage_binding import PostgresVaultStorageProvisioner
+
+    await declare(HEALTHY)
+    await _break("storage_outdated", connection, declare, monkeypatch)
+    read = PostgresVaultStorageProvisioner.read_vault_config
+
+    async def failing(self, vault_id, **kwargs):
+        if vault_id == BROKEN:
+            raise psycopg.OperationalError("connection reset")
+        return await read(self, vault_id, **kwargs)
+
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "read_vault_config", failing)
+    async with serving() as surfaces:
+        for listing in await surfaces.listings():
+            assert [v["id"] for v in listing["vaults"]] == [HEALTHY]
             assert listing["unavailable_vaults"] == [{"id": BROKEN, "reason": "load_failed"}]
 
 
@@ -277,6 +360,46 @@ async def test_a_vault_torn_down_since_startup_is_not_found(
         assert {code for _, code, *_ in await surfaces.refusals(BROKEN)} == {"vault_not_found"}
         for listing in await surfaces.listings():
             assert listing["unavailable_vaults"] == []
+
+
+async def test_a_skipped_vault_put_back_after_a_check_is_reported_again(
+    connection, declare, serving
+) -> None:
+    """UV-3: a restore replaces the schema, so an answer given meanwhile is not final."""
+    await declare(HEALTHY)
+    await legacy_storage_schema(connection, BROKEN)
+
+    async with serving() as surfaces:
+        await connection.execute(f"ALTER SCHEMA {BROKEN} RENAME TO set_aside")
+        for listing in await surfaces.listings():
+            assert listing["unavailable_vaults"] == []
+        assert {code for _, code, *_ in await surfaces.refusals(BROKEN)} == {"vault_not_found"}
+        await connection.execute(f"ALTER SCHEMA set_aside RENAME TO {BROKEN}")
+        for listing in await surfaces.listings():
+            assert [v["id"] for v in listing["unavailable_vaults"]] == [BROKEN]
+        assert {code for _, code, *_ in await surfaces.refusals(BROKEN)} == {"vault_unavailable"}
+
+
+async def test_unavailable_vaults_are_listed_by_id(
+    connection, declare, serving, monkeypatch
+) -> None:
+    """UV-6: whether startup skipped them or the listing met the failure."""
+    await declare("m_loaded")
+    for skipped in ("a_skipped", "z_skipped"):
+        await legacy_storage_schema(connection, skipped)
+    async with serving() as surfaces:
+
+        async def absent(vault_id):
+            return False
+
+        store = surfaces.app.state.vault_registry["m_loaded"].graph_store
+        monkeypatch.setattr(store, "storage_present", absent)
+        for listing in await surfaces.listings():
+            assert [v["id"] for v in listing["unavailable_vaults"]] == [
+                "a_skipped",
+                "m_loaded",
+                "z_skipped",
+            ]
 
 
 async def test_a_reload_of_a_skipped_vault_is_refused_by_the_service(

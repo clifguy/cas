@@ -187,7 +187,7 @@ async def test_startup_serves_exactly_the_schemas_holding_a_row(
     ]
     assert len(diagnostics) == 1, diagnostics
     assert (
-        "no stored configuration or missing required edge keys; the vault is not served "
+        "no stored configuration, or missing required tables or edge keys; the vault is not served "
         "(remove the schema with delete_vault or restore it from a backup)"
     ) in diagnostics[0]
     assert "convert_vault" not in diagnostics[0]

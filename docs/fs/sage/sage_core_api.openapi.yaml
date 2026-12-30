@@ -9505,7 +9505,7 @@ components:
             Why the vault is unavailable. `configuration_missing`: no stored
             configuration. `configuration_invalid`: the stored configuration
             fails validation. `storage_outdated`: the vault's storage schema
-            lacks required keys. `load_failed`: any other failure to load at
+            lacks required tables or keys. `load_failed`: any other failure to load at
             startup. `storage_absent`: the vault's storage is gone.
             `storage_error`: its storage failed while the listing was read.
             The server log carries the failure itself.

@@ -14,6 +14,7 @@ for_callers: >-
   replacement, and do not retry until the server has been repaired and restarted. Code
   that recognised such a vault by vault_not_found must accept the new code as well.
   Before concluding that a vault does not exist, check that it is in neither vaults nor
-  unavailable_vaults and that inventory_complete is true. The reason codes are
+  unavailable_vaults and that inventory_complete is true. Even then, a vault that another
+  process added after the server started stays unlisted until a restart. The reason codes are
   configuration_missing, configuration_invalid, storage_outdated, load_failed,
   storage_absent and storage_error; the server log carries the failure itself.

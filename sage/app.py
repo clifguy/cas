@@ -747,17 +747,17 @@ def create_app(
                     logger.error("Could not list vault schemas: %s", exc)
                     schemas = {}
                     registry_service.record_unread_inventory()
+                unloadable = (
+                    "no stored configuration, or missing required tables or edge keys; "
+                    "the vault is not served "
+                    "(remove the schema with delete_vault or restore it from a backup)"
+                )
                 for vault_id, candidate in schemas.items():
                     if candidate is None:
                         continue
                     if not candidate:
-                        reason = (
-                            "no stored configuration or missing required edge keys; "
-                            "the vault is not served "
-                            "(remove the schema with delete_vault or restore it from a backup)"
-                        )
-                        logger.error("Skipping vault %s: %s", vault_id, reason)
-                        skipped_vaults.append((vault_id, reason))
+                        logger.error("Skipping vault %s: %s", vault_id, unloadable)
+                        skipped_vaults.append((vault_id, unloadable))
                         await registry_service.record_skipped(vault_id)
                         continue
                     try:
@@ -765,6 +765,11 @@ def create_app(
                             vault_id, include_definitions=True
                         )
                         if row is None:
+                            # Without documents either, a create that never finished.
+                            if await provisioner.holds_vault(vault_id):
+                                logger.error("Skipping vault %s: %s", vault_id, unloadable)
+                                skipped_vaults.append((vault_id, unloadable))
+                                await registry_service.record_skipped(vault_id)
                             continue
                         document, generation, definitions = row
                         await _initialize_vault(

@@ -863,13 +863,13 @@ def register_sage_tools(
         """Ingest a file through projection, indexing and abstraction.
 
         Stages 2-3 run in the background; a requested supersede runs
-        synchronously, so the version chain is complete on return. It
-        can at once be read, patched, linked and superseded;
+        synchronously, so the version chain is complete on return. The
+        document can at once be read, patched, linked or superseded;
         only passage search and the abstract wait.
         Wait for a terminal ``pipeline_status`` if a next step needs
         it, else once per batch, bounded: ``abstraction_complete``,
         ``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or
-        ``abstraction_interrupted`` (resumes after an edit, else at restart).
+        ``abstraction_interrupted`` (resumes on an edit or restart).
 
         Metadata is caller-authoritative.
 

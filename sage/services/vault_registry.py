@@ -129,13 +129,15 @@ class VaultRegistryService:
                     else VaultUnavailableReason.STORAGE_OUTDATED
                 )
         self._skipped[vault_id] = reason
-        await self._skipped_reason(vault_id)
+        if await self._skipped_reason(vault_id) is None:
+            self._skipped.pop(vault_id, None)
 
     async def _skipped_reason(self, vault_id: str) -> VaultUnavailableReason | None:
         """Return why startup skipped ``vault_id``, if it still exists and is not served.
 
-        Deletion runs in another process, so each answer checks the storage and
-        forgets a vault that is gone. A check that fails leaves the record.
+        Deletion and restore run in other processes, so each answer checks the
+        storage. The record outlives an absence, since a vault put back is still
+        not served. A check that fails does not hide the vault.
         """
         if vault_id in self._skipped and vault_id not in self._registry:
             try:
@@ -144,7 +146,7 @@ class VaultRegistryService:
                 logger.exception("Could not check whether vault %s still exists", vault_id)
                 held = True
             if not held:
-                self._skipped.pop(vault_id, None)
+                return None
         # Read after the check, during which the vault may have been installed.
         if vault_id in self._registry:
             self._skipped.pop(vault_id, None)

@@ -160,8 +160,9 @@ A request naming a vault that was skipped when the server started is refused as
 `vault_unavailable` (503), with the same code in `detail.reason`.
 
 Such a vault needs repair by the SAGE operator. Do not create a replacement.
-Conclude that a vault does not exist only when it is in neither list and
-`inventory_complete` is true.
+A vault in neither list, with `inventory_complete` true, did not exist when the
+server started and has not been created through it since. One that another
+process added later stays unlisted until the server restarts.
 
 ---
 

@@ -3,7 +3,7 @@ import type { UnavailableVault, VaultUnavailableReason } from '../api/types';
 const REASONS: Record<VaultUnavailableReason, string> = {
   configuration_missing: 'it has no stored configuration',
   configuration_invalid: 'its configuration is invalid',
-  storage_outdated: 'its storage needs an upgrade',
+  storage_outdated: 'its storage is outdated or incomplete',
   load_failed: 'it failed to load',
   storage_absent: 'its storage is missing',
   storage_error: 'its storage is not responding',
