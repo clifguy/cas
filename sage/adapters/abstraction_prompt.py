@@ -95,6 +95,16 @@ VALUE_KINDS_INSTRUCTION = (
     "prices. Do not state or guess a value you are not given.\n\n"
 )
 
+#: Follows the framed source, and only one that carries such a label. A model that has
+#: just read a heading with nothing under it often reports the values as missing despite
+#: the instruction above, and far less often when told again after the source. It stands
+#: outside the frame, where the source cannot forge or displace it.
+VALUE_KINDS_REMINDER = (
+    "\n\nDescribe the source now. Where a field label names a kind of value, the source does "
+    "give those values: say what the field records, and write no clause about values being "
+    "absent, not given, not shown or not reproduced."
+)
+
 #: Instructions for evidence chosen from a source under a budget (CAS-ADR-059).
 #: The provider is given source text and the labels that place it, and nothing
 #: SAGE measured while choosing it; those measurements are published as metadata.
@@ -187,5 +197,10 @@ def wrap_source_document(text: str) -> str:
     first (:func:`neutralize_source_text`) and otherwise passed through
     unaltered: the framing changes the document's standing within the call,
     never what it says.
+
+    Text recorded as naming withheld kinds of value is followed, outside the
+    frame, by :data:`VALUE_KINDS_REMINDER`. The text carries that record itself,
+    so a caller that sends or measures it cannot leave the reminder out.
     """
-    return f"{SOURCE_OPEN}\n{neutralize_source_text(text)}\n{SOURCE_CLOSE}"
+    reminder = VALUE_KINDS_REMINDER if getattr(text, "names_value_kinds", False) else ""
+    return f"{SOURCE_OPEN}\n{neutralize_source_text(text)}\n{SOURCE_CLOSE}{reminder}"
