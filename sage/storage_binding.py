@@ -63,16 +63,21 @@ def stored_config_document(config: VaultConfig) -> dict:
     return document
 
 
-_EDGE_TABLES = frozenset({"edges", "staging_edges"})
-
-
 async def _holds_rows(conn: AsyncConnection, schema: str, tables: Collection[str]) -> bool:
-    """Whether a schema stores a configuration or a document."""
+    """Whether a schema stores a configuration or a document.
+
+    ``tables`` names the tables the schema had when it was read; one dropped
+    since holds nothing.
+    """
     for table in ("vault_config", "documents"):
         if table in tables:
-            found = await conn.execute(
-                sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(sql.Identifier(schema, table))
+            query = sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(
+                sql.Identifier(schema, table)
             )
+            try:
+                found = await conn.execute(query)
+            except UndefinedTable:
+                continue
             (present,) = await found.fetchone()
             if present:
                 return True
@@ -237,7 +242,7 @@ class VaultStorageProvisioner(ABC):
         """Classify vault schemas by stored configuration and edge constraints.
 
         A schema is listed if it has a ``documents`` table, or a config table
-        beside the edge tables. True identifies a candidate with a config table,
+        with the columns a vault's has. True identifies a candidate with a config table,
         a ``documents`` table and edge keys. None identifies a create that never
         finished: no candidate, an empty config table and no document. False
         identifies any other schema, which cannot be loaded. The caller still
@@ -497,7 +502,11 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                        EXISTS (SELECT 1
                                  FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
                                 WHERE c.relnamespace = n.oid AND c.relname = 'edges'
-                                  AND k.conname = 'edges_edge_type_policy_fkey') AS has_edge_keys
+                                  AND k.conname = 'edges_edge_type_policy_fkey') AS has_edge_keys,
+                       (SELECT count(*)
+                          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+                         WHERE c.relnamespace = n.oid AND c.relname = 'vault_config'
+                           AND a.attname IN ('config', 'generation')) = 2 AS has_vault_config
                   FROM pg_namespace n
                  WHERE EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
                                 AND c.relname IN ('documents', 'vault_config')
@@ -506,8 +515,8 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                 """
             )
             schemas = {}
-            for name, tables, has_edge_keys in await rows.fetchall():
-                if "documents" not in tables and not _EDGE_TABLES <= set(tables):
+            for name, tables, has_edge_keys, has_vault_config in await rows.fetchall():
+                if "documents" not in tables and not has_vault_config:
                     continue
                 if "vault_config" not in tables:
                     schemas[name] = False
@@ -533,7 +542,7 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
             )
             tables = {name for (name,) in await rows.fetchall()}
             if "vault_config" not in tables:
-                return {"documents"} | _EDGE_TABLES <= tables
+                return {"documents", "edges", "staging_edges"} <= tables
             return await _holds_rows(conn, vault_id, tables)
 
     async def read_vault_config(

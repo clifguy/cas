@@ -20,11 +20,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import httpx
 import psycopg
 import pytest
+import yaml
 from psycopg import sql
 
 from sage import mcp_init
@@ -246,13 +248,16 @@ async def test_documents_without_their_configuration_are_a_vault(
     assert "unfinished_create" not in caplog.text
 
 
+@pytest.mark.parametrize("also_missing", [None, "staging_edges"])
 async def test_a_configuration_without_its_documents_table_is_a_vault(
-    connection, declare, serving, caplog
+    also_missing, connection, declare, serving, caplog
 ) -> None:
     """UV-1: it is not served either, since loading it would present an empty vault."""
     await declare(HEALTHY)
     await declare(BROKEN)
     await connection.execute(_statement("DROP TABLE {}.documents CASCADE"))
+    if also_missing:
+        await connection.execute(_statement("DROP TABLE {}." + also_missing))
     # Another component's table of the same name, with none of the vault's others.
     await connection.execute("CREATE SCHEMA other_component")
     await connection.execute("CREATE TABLE other_component.vault_config (setting text)")
@@ -265,6 +270,57 @@ async def test_a_configuration_without_its_documents_table_is_a_vault(
         assert {code for _, code, *_ in await surfaces.refusals(BROKEN)} == {"vault_unavailable"}
     assert f"Skipping vault {BROKEN}" in caplog.text
     assert "other_component" not in caplog.text
+
+
+async def test_a_reserved_schema_with_vault_tables_is_no_vault(connection, declare) -> None:
+    """UV-3: no vault can be named after it, whatever it holds."""
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    await declare(HEALTHY)
+    tables = ("documents", "edges", "staging_edges")
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
+    try:
+        for table in tables:
+            await connection.execute(f"CREATE TABLE public.{table} (id text)")
+        assert await provisioner.holds_vault("public") is False
+        assert await provisioner.holds_vault(HEALTHY) is True
+    finally:
+        for table in tables:
+            await connection.execute(f"DROP TABLE IF EXISTS public.{table}")
+
+
+async def test_a_schema_dropped_while_it_is_read_holds_nothing(connection, declare) -> None:
+    """UV-3: startup reads the inventory while another process may delete a vault."""
+    from sage.storage_binding import _holds_rows
+
+    await declare(HEALTHY)
+    tables = ["vault_config", "documents"]
+    assert await _holds_rows(connection, HEALTHY, tables) is True
+    assert await _holds_rows(connection, "dropped_vault", tables) is False
+
+
+@pytest.mark.parametrize(
+    "path", ["sage/sage_core_api.openapi.yaml", "cas_app_api.openapi.yaml"], ids=["core", "app"]
+)
+def test_the_specifications_publish_every_reason(path) -> None:
+    """UV-6: each reason list, in the listing and in the refusal, is the whole set."""
+    published = []
+
+    def collect(node) -> None:
+        if isinstance(node, dict):
+            if "configuration_missing" in node.get("enum", ()):
+                published.append(node["enum"])
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect(value)
+
+    specification = Path(__file__).parents[2] / "docs" / "fs" / path
+    collect(yaml.safe_load(specification.read_text(encoding="utf-8")))
+    assert published
+    for reasons in published:
+        assert reasons == [reason.value for reason in VaultUnavailableReason]
 
 
 async def test_an_unread_configuration_of_an_unloadable_schema_does_not_stop_startup(
