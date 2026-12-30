@@ -199,8 +199,9 @@ def wrap_source_document(text: str) -> str:
     never what it says.
 
     Text recorded as naming withheld kinds of value is followed, outside the
-    frame, by :data:`VALUE_KINDS_REMINDER`. The text carries that record itself,
-    so a caller that sends or measures it cannot leave the reminder out.
+    frame, by :data:`VALUE_KINDS_REMINDER`. The text object carries that record, so
+    every caller that passes it on whole sends and measures the reminder too; a
+    slice or copy made as a plain string loses it.
     """
     reminder = VALUE_KINDS_REMINDER if getattr(text, "names_value_kinds", False) else ""
     return f"{SOURCE_OPEN}\n{neutralize_source_text(text)}\n{SOURCE_CLOSE}{reminder}"

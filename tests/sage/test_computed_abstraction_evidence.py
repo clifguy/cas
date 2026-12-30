@@ -180,12 +180,14 @@ def test_the_value_kinds_reminder_follows_only_a_source_with_a_value_kinds_label
 
 
 def test_the_value_kinds_reminder_denies_only_that_labelled_values_are_missing():
+    """Compared whole: a clause added to it could deny that anything is missing."""
     from sage.adapters.abstraction_prompt import VALUE_KINDS_REMINDER
 
-    assert VALUE_KINDS_REMINDER.startswith("\n\n")
-    assert "Where a field label names a kind of value" in VALUE_KINDS_REMINDER
-    assert "the source does give those values" in VALUE_KINDS_REMINDER
-    assert "write no clause about values being absent" in VALUE_KINDS_REMINDER
+    assert VALUE_KINDS_REMINDER == (
+        "\n\nDescribe the source now. Where a field label names a kind of value, the source "
+        "does give those values: say what the field records, and write no clause about values "
+        "being absent, not given, not shown or not reproduced."
+    )
 
 
 @pytest.mark.parametrize("hybrid", [False, True])
@@ -377,6 +379,62 @@ async def test_every_provider_sends_the_instruction_and_reminder_its_evidence_ca
     local._emit_latency_record = lambda *a: None
     await local.generate_abstract(request.text, 100, None)
     assert seen == [expected] * 3
+
+
+@pytest.mark.parametrize("hosted", ["anthropic", "foundry"])
+@pytest.mark.parametrize("fits", [True, False])
+async def test_a_hosted_size_check_counts_the_reminder_and_never_sends_without_it(hosted, fits):
+    from types import SimpleNamespace
+
+    from sage.adapters.abstraction_anthropic import (
+        AnthropicAbstractionProvider,
+        _input_budget_tokens,
+    )
+    from sage.adapters.abstraction_foundry import FoundryAbstractionProvider
+    from sage.adapters.abstraction_prompt import VALUE_KINDS_REMINDER, _format_system_prompt
+    from sage.adapters.interfaces import AbstractionInputTooLargeError
+
+    text = abstraction_request(
+        typed_evidence(("item", "lantern"), ("quantity", 41)), VaultAbstractionConfig()
+    ).text
+    framed = wrap_source_document(text)
+    assert framed.endswith(VALUE_KINDS_REMINDER)
+    # One byte short of the framed source, so only the reminder makes a count necessary.
+    system = _format_system_prompt(None, bounded=True, value_kinds=True)
+    budget = len(framed.encode()) - 1
+    limit = next(n for n in range(32768) if _input_budget_tokens(n, 100, system) == budget)
+    counted, sent = [], []
+
+    async def count_tokens(**kwargs):
+        counted.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(input_tokens=budget if fits else budget + 1)
+
+    async def create(**kwargs):
+        sent.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="An order list.")])
+
+    async def token():
+        return "token"
+
+    provider = (
+        AnthropicAbstractionProvider("test-model")
+        if hosted == "anthropic"
+        else FoundryAbstractionProvider(
+            "test-model", resource="tenant", max_input_tokens=limit, token_provider=token
+        )
+    )
+    provider._client = SimpleNamespace(
+        messages=SimpleNamespace(create=create, count_tokens=count_tokens)
+    )
+    provider._input_limit_resolved = True
+    provider._input_limit = limit
+    if fits:
+        await provider.generate_abstract(text, 100, None)
+    else:
+        with pytest.raises(AbstractionInputTooLargeError):
+            await provider.generate_abstract(text, 100, None)
+    assert counted == [framed]
+    assert sent == ([framed] if fits else [])
 
 
 @pytest.mark.parametrize("hybrid", [False, True])

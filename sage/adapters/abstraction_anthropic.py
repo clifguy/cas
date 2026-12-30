@@ -267,8 +267,11 @@ class AnthropicAbstractionProvider(AbstractionProvider):
         """Reduce text to fit a token budget, counting only when it may not.
 
         Returns the text unchanged whenever it already fits, so the ordinary
-        document pays nothing for the guard.
+        document pays nothing for the guard. Bounded evidence is never
+        shortened: its selection is already recorded, so an overrun is refused.
         """
+        from sage.adapters.interfaces import BoundedEvidenceText
+
         # A token never encodes to fewer than one byte, so text whose UTF-8
         # length is already within the budget cannot overrun it. That holds
         # without a round trip, which keeps counting off the path every
@@ -283,6 +286,8 @@ class AnthropicAbstractionProvider(AbstractionProvider):
         counted = await self._count_input_tokens(text, system_prompt)
         if counted <= budget:
             return text
+        if isinstance(text, BoundedEvidenceText):
+            raise AbstractionInputTooLargeError(self._model_id, counted, budget)
 
         original_tokens = counted
         candidate = text
@@ -333,7 +338,7 @@ class AnthropicAbstractionProvider(AbstractionProvider):
 
         Raises:
             AbstractionInputTooLargeError: If the API rejects the request as
-                over-length. Non-retryable.
+                over-length, or bounded evidence exceeds the budget. Non-retryable.
             RuntimeError: If text is empty or the model produces empty output.
         """
         if not text or not text.strip():
@@ -351,12 +356,7 @@ class AnthropicAbstractionProvider(AbstractionProvider):
             limit = await self._resolve_input_limit()
             if limit is not None:
                 budget = _input_budget_tokens(limit, max_tokens, system_prompt)
-                fitted = await self._fit_to_budget(text, budget, system_prompt)
-                from sage.adapters.interfaces import BoundedEvidenceText
-
-                if isinstance(text, BoundedEvidenceText) and fitted != text:
-                    raise AbstractionInputTooLargeError(self._model_id, None, budget)
-                text = fitted
+                text = await self._fit_to_budget(text, budget, system_prompt)
         trace = current_trace()
         if trace is not None:
             trace.count("abstraction.submitted_characters", len(text))
