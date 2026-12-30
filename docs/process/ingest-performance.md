@@ -191,9 +191,11 @@ subsequent sources create the measured request load. Use dense quoted JSON/multi
 cells for the structured source. Retain exact source hashes and byte counts. The
 runner refuses an already-populated vault rather than replaying uncertain writes.
 
-Require at least 30 positive samples per probe class during ingest requests. This
-is **request overlap**, not independently proven overlap with inference: align stage
-records and bulk progress before claiming contention evidence. The runner validates
+Require at least 30 positive samples per probe class between the start of each
+source's delivery and the end of its processing. The ingest request answers once the
+document is stored, so most of that window is the runner polling the document. This is
+**delivery and processing overlap**, not independently proven overlap with inference:
+align stage records and bulk progress before claiming contention evidence. The runner validates
 terminal pipeline status and source digest, but does not by itself verify complete
 projection reconstruction, stored vector association, recovery or coverage. Its
 summary explicitly keeps these acceptance checks pending.

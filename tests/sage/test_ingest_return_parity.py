@@ -8,7 +8,7 @@ and later records must therefore match.
 
 The abstraction provider is held on an event throughout, so a call that waited
 for processing could not return at all. ``_RETURNS_WITHIN`` turns that hang into
-a failure; nothing here depends on how fast processing runs.
+a failure; no result here depends on how fast processing runs.
 """
 
 import asyncio
@@ -41,6 +41,8 @@ _DOCUMENTS = f"/sage_vaults/{_VAULT_ID}/documents"
 _SURFACES = ("rest", "mcp")
 # Far beyond what storing a small Markdown file needs, and still a bound.
 _RETURNS_WITHIN = 5.0
+# Long enough for a second generation to start, were anything to start one.
+_NOTHING_OVERLAPS_WITHIN = 1.0
 
 
 class _HeldAbstraction(AbstractionProvider):
@@ -52,13 +54,14 @@ class _HeldAbstraction(AbstractionProvider):
         self.failure: str | None = None
         self.calls = 0
         self.active = 0
-        self.most_active = 0
+        self.overlapped = asyncio.Event()
 
     async def generate_abstract(self, text: str, max_tokens: int, doc_type: str | None) -> str:
         self.calls += 1
         self.active += 1
-        self.most_active = max(self.most_active, self.active)
         self.entered.set()
+        if self.active > 1:
+            self.overlapped.set()
         try:
             await self.released.wait()
             if self.failure is not None:
@@ -188,12 +191,7 @@ def _fresh_transfer_store():
 
 @pytest.fixture
 async def vault(minimal_vault_config_dict):
-    fields = dict(minimal_vault_config_dict)
-    fields["abstraction"] = {
-        **fields.get("abstraction", {}),
-        "retry_backoff_base_seconds": 0,
-    }
-    config = VaultConfig.model_validate(fields)
+    config = VaultConfig.model_validate(minimal_vault_config_dict)
     application = create_app(config=config)
     held = _HeldAbstraction()
     await _initialize_services(
@@ -334,10 +332,15 @@ async def test_concurrent_ingests_are_processed_one_at_a_time(vault):
     )
     assert all("error" not in document for document in stored), stored
 
-    await vault.finish()
+    # Held open, the first generation leaves any other time to start beside it.
+    await asyncio.wait_for(vault.held.entered.wait(), _RETURNS_WITHIN)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(vault.held.overlapped.wait(), _NOTHING_OVERLAPS_WITHIN)
+    assert vault.held.calls == 1
 
+    await vault.finish()
     assert vault.held.calls == len(names)
-    assert vault.held.most_active == 1
+    assert not vault.held.overlapped.is_set()
 
 
 @pytest.mark.parametrize("entry", ["ingest_from_request", "ingest_from_caller"])

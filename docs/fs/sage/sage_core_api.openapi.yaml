@@ -632,13 +632,12 @@ paths:
 
         The call returns once the document is stored and any requested
         supersede complete, with `pipeline_status` at a non-terminal value.
-        Indexing and abstraction follow, one document at a time in each
-        vault. The document can at once be read, with or without its
-        content, patched, linked and superseded. The stored projection, its
-        headings and sections, passage search and inferred links wait on
-        indexing, and the abstract on abstraction, so wait for a terminal
-        `pipeline_status` only when the next step needs one, else once per
-        batch, bounded: `abstraction_complete`, `abstraction_skipped`,
+        Indexing and abstraction follow. The document can at once be read,
+        with or without its content, patched, linked and superseded. The
+        stored projection, its headings and sections, passage search and
+        inferred links wait on indexing, and the abstract on abstraction,
+        so wait for a terminal `pipeline_status` only when the next step
+        needs one, else once per batch, bounded: `abstraction_complete`, `abstraction_skipped`,
         `failed` (sets `pipeline_error`) or `abstraction_interrupted`
         (resumed at once after an edit, else at the next start). A failure
         after the document is stored is reported there, not by this call.

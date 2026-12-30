@@ -1161,6 +1161,74 @@ async def test_w1_edge_created_outside_a_request_is_unattributed(auth_app, tmp_v
     )
 
 
+@pytest.fixture
+async def mentions_app(minimal_vault_config_dict, monkeypatch) -> AsyncIterator[object]:
+    """``auth_app`` over a vault that links a document to the notes it mentions."""
+    config = dict(minimal_vault_config_dict)
+    note_id = {"type": "object", "properties": {"note_id": {"type": "string"}}}
+    config["document_types"] = {
+        "doc_types": [{"value": "note", "label": "Note", "metadata_schema": note_id}]
+    }
+    config["edge_inference"] = {
+        "tier_assignments": [
+            {
+                "edge_type": "references",
+                "tier": 1,
+                "inference_rules": [
+                    {
+                        "method": "identifier_mention",
+                        "patterns": [
+                            {
+                                "regex": r"\bNOTE-\d{3}\b",
+                                "target_tier3": {"note_id": "{id}"},
+                                "target_doc_type": "note",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    install_stub(monkeypatch, _PRINCIPALS)
+    async with running_app(VaultConfig.model_validate(config), _ENABLED) as app:
+        yield app
+
+
+async def test_w1_an_inferred_link_names_no_creator_on_either_surface(
+    mentions_app, tmp_vault_dir
+) -> None:
+    """Links are inferred after the ingest answers, outside the request that asked for it."""
+    target = await _rest_ingest(
+        mentions_app,
+        "alice-bff",
+        _CLAUDE_UA,
+        seed(tmp_vault_dir, "target.md"),
+        metadata={"doc_type": "note"},
+        tier3_metadata={"note_id": "NOTE-001"},
+    )
+    rest = await _rest_ingest(
+        mentions_app,
+        "alice-bff",
+        _CLAUDE_UA,
+        seed(tmp_vault_dir, "rest.md", "# Rest\n\nSee NOTE-001.\n"),
+    )
+    async with mcp_running(mentions_app):
+        mcp = await _mcp_ingest(
+            mentions_app,
+            "alice-bff",
+            _CLAUDE_UA,
+            seed(tmp_vault_dir, "mcp.md", "# Mcp\n\nSee NOTE-001.\n"),
+        )
+    registry = mentions_app.state.vault_registry
+    await drain_vaults(registry, [VAULT])
+
+    for document in (rest, mcp):
+        assert _created(document) == (_ALICE, "cas-app", _agent("claude-code", "header"))
+        (edge,) = await registry[VAULT].graph_store.get_edges_by_source(document["id"])
+        assert edge.target_id == target["id"]
+        assert (edge.created_by, edge.created_client, edge.created_agent) == (None, None, None)
+
+
 async def test_w1_abstraction_worker_clears_every_identity(noauth_app) -> None:
     service = noauth_app.state.vault_registry[VAULT].ingestion_service
     await service.stop_worker()
