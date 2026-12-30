@@ -44,7 +44,9 @@ module foundation 'modules/foundation.bicep' = {
 The foundation module exposes `vnetId`, `acaEnvironmentId`,
 `acaEnvironmentDefaultDomain`, `acrLoginServer`, `acaInfraSubnetId`, and
 `postgresSubnetId` as outputs for later modules (a relational store, an API
-facade, …) to consume.
+facade, …) to consume. It also declares the `private-endpoints` subnet, which
+[`../evaluation.bicep`](../evaluation.bicep) uses. That template is deployed
+separately; see [Evaluating a hosted vault](../../docs/process/hosted-evaluation.md).
 
 The relational-store module (`postgres.bicep`) deploys into the delegated
 Postgres subnet and exposes `postgresServerFqdn`, `postgresDatabaseName`, and

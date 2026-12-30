@@ -72,6 +72,67 @@ RUN uv sync --locked --no-dev --extra ocr
 RUN .venv/bin/python -c "from sage.adapters.embedding_nomic import NomicEmbeddingProvider; NomicEmbeddingProvider()"
 
 # --------------------------------------------------------------------------
+# Evaluation: private evaluation of hosted vaults, built only when named with
+# `--target evaluation`. It adds the evaluation code and a PostgreSQL server for
+# disposable copies. It sits before the last stage, which stays the default.
+# See docs/process/hosted-evaluation.md.
+# --------------------------------------------------------------------------
+FROM python-base AS evaluation
+
+ARG EVALUATION_REFRESH
+COPY versions.json /opt/sage/versions.json
+
+# The server major and the pgvector release come from versions.json, and the build
+# fails if the package archive has moved past that release. The source's sorting
+# rules need its locale; `recover` needs ps.
+RUN set -eux; \
+    : "apt refresh key: ${EVALUATION_REFRESH:-unset}"; \
+    declared() { python -c "import json,sys; print(json.load(open('/opt/sage/versions.json'))['postgres'][sys.argv[1]])" "$1"; }; \
+    major="$(declared deploy_major)"; \
+    pgvector="$(declared pgvector)"; \
+    apt-get update; \
+    apt-get upgrade -y; \
+    apt-get install -y --no-install-recommends ca-certificates curl locales procps; \
+    install -d /usr/share/postgresql-common/pgdg; \
+    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+      -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
+    . /etc/os-release; \
+    echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list; \
+    echo "en_US.UTF-8 UTF-8" > /etc/locale.gen; \
+    locale-gen; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      "postgresql-${major}" "postgresql-${major}-pgvector=${pgvector}-*"; \
+    apt-get purge -y --auto-remove curl; \
+    rm -rf /var/lib/apt/lists/* /var/lib/postgresql
+
+RUN groupadd --system sage \
+    && useradd --system --gid sage --create-home --home-dir /home/sage sage
+
+ARG SAGE_BUILD_VERSION
+ARG SAGE_BUILD_IDENTITY
+ENV SAGE_BUILD_VERSION=${SAGE_BUILD_VERSION} \
+    SAGE_BUILD_IDENTITY=${SAGE_BUILD_IDENTITY} \
+    PATH=/opt/sage/.venv/bin:$PATH \
+    PYTHONPATH=/opt/sage \
+    HF_HOME=/opt/hf \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1
+
+WORKDIR /opt/sage
+COPY --from=builder /opt/sage/.venv /opt/sage/.venv
+COPY --from=builder --chown=sage:sage /opt/hf /opt/hf
+COPY --from=builder /opt/sage/sage /opt/sage/sage
+COPY uv.lock /opt/sage/uv.lock
+COPY docs/fs/sage/sage_core_config.schema.json /opt/sage/docs/fs/sage/sage_core_config.schema.json
+COPY scripts/private_evaluation/ /opt/sage/scripts/private_evaluation
+COPY scripts/retrieval_evaluation/ /opt/sage/scripts/retrieval_evaluation
+
+USER sage
+ENTRYPOINT ["python", "-m", "scripts.private_evaluation.hosted"]
+
+# --------------------------------------------------------------------------
 # Runtime: non-root, minimized, offline model cache, health check.
 # --------------------------------------------------------------------------
 FROM python-base AS runtime

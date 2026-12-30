@@ -20,11 +20,10 @@ Deterministic mode:
 
 import difflib
 import logging
-import math
 import os
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from typing import Final
 
 import pydantic_core
@@ -98,8 +97,7 @@ from sage.services.deprecations import (
 )
 from sage.services.passage_split import group_sections, section_text
 from sage.services.read_diagnostics import build_not_found_detail
-from sage.utils.date_parsing import parse_document_date
-from sage.utils.rrf import rrf_fuse
+from sage.utils.rrf import DEFAULT_RRF_K, rrf_fuse
 
 
 def _provenance_constraints(
@@ -675,6 +673,22 @@ def _apply_facets_budget_hint(response: DiscoverResponse) -> None:
         response.hints = {**response.hints, **budget_hint}
 
 
+@dataclass(frozen=True)
+class RankingSettings:
+    """What decides the order of a semantic search. The defaults are what callers are served.
+
+    ``arm_depth`` is how many documents each list gives the fusion, and ``pool``
+    how many fused documents the boosts see. ``None`` derives each from the request.
+    """
+
+    arm_depth: int | None = None
+    pool: int | None = None
+    fusion_constant: int = DEFAULT_RRF_K
+    keyword_weight: float = 1.0
+    title_boost: bool = True
+    abstract_boost: bool = True
+
+
 class RetrievalService:
     def __init__(
         self,
@@ -684,6 +698,7 @@ class RetrievalService:
         config: VaultConfig,
         *,
         query_timer: QueryTimer | NullQueryTimer = NULL_QUERY_TIMER,
+        ranking: RankingSettings = RankingSettings(),
     ) -> None:
         self._graph = graph_store
         self._content = content_store
@@ -692,6 +707,7 @@ class RetrievalService:
         self._embedding = embedding_provider
         self._config = config
         self._query_timer = query_timer
+        self._ranking = ranking
 
     @staticmethod
     def _fetch_limit(request: DiscoverRequest) -> int:
@@ -1901,7 +1917,7 @@ class RetrievalService:
 
         # Over-fetch when filters are active so post-filter results
         # aren't depleted by non-matching documents.
-        fetch_limit = self._fetch_limit(request)
+        fetch_limit = self._ranking.pool or self._fetch_limit(request)
 
         with phases.phase("embed"):
             try:
@@ -1975,7 +1991,7 @@ class RetrievalService:
         document the final ordering would have kept (CAS-ADR-062).
         """
         # Fetch more candidates than needed so RRF can re-rank
-        fetch_limit = limit * 3
+        fetch_limit = self._ranking.arm_depth or limit * 3
         displacement = self._config.lifecycle.displacement()
 
         async with self._content.processing_snapshot():
@@ -1992,7 +2008,13 @@ class RetrievalService:
                 displacement=displacement,
             )
 
-        return rrf_fuse(vector_results, bm25_results, limit)
+        return rrf_fuse(
+            vector_results,
+            bm25_results,
+            limit,
+            k=self._ranking.fusion_constant,
+            secondary_weight=self._ranking.keyword_weight,
+        )
 
     async def _results_to_hits(
         self,
@@ -2142,7 +2164,7 @@ class RetrievalService:
         admits here is authored, which is why a filename no longer reaches a
         document by this route.
         """
-        if not request.query:
+        if not self._ranking.title_boost or not request.query:
             return hits
 
         # The cap stays, and two properties of the store's search are what
@@ -2151,8 +2173,8 @@ class RetrievalService:
         # metadata match ahead of the content hits the caller actually searched
         # for and count them all into ``total_available``. What a cap needs in
         # exchange is that the documents it keeps are the same ones twice and
-        # the best ones to keep -- the store orders by match quality, then by
-        # the same salience this pipeline reranks on below, then by the primary
+        # the best ones to keep -- the store orders by match quality, then puts
+        # displaced documents last and newer ones first, then by the primary
         # key -- and that they are drawn from the documents this caller can
         # use, which is why its filters are supplied to the search rather than
         # applied to what the search returns. Ranking the cut over the whole
@@ -2233,7 +2255,7 @@ class RetrievalService:
 
         Disabled when use_abstract_prefilter=False on the request.
         """
-        if not request.use_abstract_prefilter:
+        if not self._ranking.abstract_boost or not request.use_abstract_prefilter:
             return hits
         if not request.query:
             return hits
@@ -2244,10 +2266,9 @@ class RetrievalService:
         # membership is read below, so the store's ordering is invisible here
         # in every respect but the one that matters: on a corpus with more
         # matches than the cap, the order is what decides which of them the
-        # cap keeps. The store ranks that cut by salience and breaks the
-        # remaining ties on the primary key, so the same query boosts the same
-        # documents twice, and the ones it keeps are the ones the rerank below
-        # would have raised anyway.
+        # cap keeps. The store puts displaced documents last and newer ones
+        # first and breaks the remaining ties on the primary key, so the same
+        # query boosts the same documents twice.
         #
         # The request's filters go with it for the reason they do at the
         # sibling boost above, and the consequence here is quieter: what is
@@ -2276,19 +2297,14 @@ class RetrievalService:
         return hits
 
     # ------------------------------------------------------------------
-    # Salience reranking (BH-069, BH-070)
+    # Salience reranking (BH-069)
     # ------------------------------------------------------------------
-
-    # Recency boost: maximum multiplicative boost for very recent documents.
-    # Decays exponentially with a half-life of 365 days.
-    _RECENCY_MAX_BOOST = 0.10
-    _RECENCY_HALF_LIFE_DAYS = 365.0
 
     async def _rerank_salience(
         self,
         hits: list[DiscoverHit],
     ) -> list[DiscoverHit]:
-        """Apply lifecycle tier sort and recency boost.
+        """Sort by lifecycle tier, then by score.
 
         BH-069: Displaced documents rank below every other document.
         Sorting is by (lifecycle_tier, score) where a document whose state
@@ -2300,31 +2316,14 @@ class RetrievalService:
         lookups, while a completed document -- finished, not displaced --
         competes with active ones on score.
 
-        BH-070: Within each tier, documents with recent dates receive an
-        additional decaying multiplicative boost.
+        BH-070: A document's date plays no part. The sort is stable, so
+        documents with equal scores keep the order they arrive in.
 
-        Uses fields already present on DocumentSummary (document_date,
-        source_modified_at, lifecycle_status) -- no extra graph queries.
+        Uses fields already present on DocumentSummary (doc_type,
+        lifecycle_status) -- no extra graph queries.
         """
         if not hits:
             return hits
-
-        now = datetime.now(timezone.utc)
-
-        for hit in hits:
-            if hit.relevance_score is None:
-                continue
-
-            score = hit.relevance_score
-
-            # BH-070: Recency boost from summary fields
-            ref_date = self._resolve_document_date(hit.document, now)
-            if ref_date is not None:
-                age_days = max((now - ref_date).total_seconds() / 86400.0, 0.0)
-                decay = math.exp(-age_days * math.log(2) / self._RECENCY_HALF_LIFE_DAYS)
-                score *= 1.0 + self._RECENCY_MAX_BOOST * decay
-
-            hit.relevance_score = score
 
         # BH-069: Sort by (lifecycle_tier, score desc). Displaced documents
         # (tier 1) rank below every other document (tier 0). The displaced
@@ -2340,33 +2339,6 @@ class RetrievalService:
 
         hits.sort(key=lambda h: (tier(h), -(h.relevance_score or 0.0)))
         return hits
-
-    @staticmethod
-    def _resolve_document_date(
-        summary: DocumentSummary,
-        now: datetime,
-    ) -> datetime | None:
-        """Pick the best available date for recency scoring.
-
-        Priority: document_date > source_modified_at.
-        Returns None if neither is available.
-
-        ``document_date`` is a bare YYYY-MM-DD calendar-date string on
-        DocumentSummary; parse it to a UTC-anchored datetime here, at
-        the consumer, since the caller does date math
-        (``(now - ref_date).total_seconds()``). Calendar-to-instant
-        conversion belongs at the use site where the instant is needed,
-        not at the projection boundary where it would re-promote a
-        calendar date to a UTC instant and shift the wire-side calendar
-        for non-UTC consumers.
-        """
-        if summary.document_date:
-            return parse_document_date(summary.document_date)
-
-        if summary.source_modified_at:
-            return summary.source_modified_at
-
-        return None
 
     def _passes_scope(self, doc: Document, request: DiscoverRequest) -> bool:
         """Check whether a document passes scope and filter criteria."""

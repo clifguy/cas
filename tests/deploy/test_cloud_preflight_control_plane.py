@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.deploy._preflight_harness import (
+    _BASH_BIN_PARAMS,
     _NEEDS_RUNTIME,
     _STACK_CONFIG_BODY,
     _STACK_CONFIG_PATH,
@@ -296,3 +297,36 @@ def test_foundry_deployment_skips_for_another_provider_or_without_the_seam(tmp_p
 
     verdicts, out, _ = _foundry_run(tmp_path, "", arm=False)
     assert verdicts["foundry_deployment"] == "SKIP", out
+
+
+@_NEEDS_RUNTIME
+@pytest.mark.parametrize("bash_bin", _BASH_BIN_PARAMS)
+@pytest.mark.parametrize("challenged", [True, False], ids=["challenge", "no-challenge"])
+def test_retired_admin_preflight_sees_a_challenge_ahead_of_long_headers(
+    tmp_path: Path, bash_bin: str, challenged: bool
+) -> None:
+    """An OAuth challenge at the head of a header block larger than a pipe
+    buffer still refuses retirement. Here a missed match is a false PASS: the
+    check proves the challenge is absent. The same block without a challenge
+    passes, so the length alone refuses nothing.
+    """
+    probe = _write_probe_stub(tmp_path, "mode=roundtrip mount=/mcp_maint initialize=ok", 0)
+
+    def stub(method: str, path: str, body: bytes) -> tuple[int, str, dict[str, str]]:
+        if path == "/mcp_admin" and method == "GET":
+            headers = (
+                {"WWW-Authenticate": 'Bearer resource_metadata="legacy"'} if challenged else {}
+            )
+            headers.update({f"X-Padding-{n:04d}": "x" * 1000 for n in range(200)})
+            return 404, "{}", headers
+        return _green(method, path, body)
+
+    with serve(stub) as url:
+        proc = _run(
+            _base_env(url, PREFLIGHT_CHECKS="mcp_admin_retired", PREFLIGHT_MCP_PROBE_CMD=probe),
+            bash_bin=bash_bin,
+        )
+    expected = "FAIL" if challenged else "PASS"
+    assert _verdicts(proc.stdout).get("mcp_admin_retired") == expected, proc.stdout
+    if challenged:
+        assert "/mcp_admin must return 404 without" in proc.stdout, proc.stdout

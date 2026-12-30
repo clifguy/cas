@@ -109,7 +109,7 @@ if listed="$(az keyvault certificate contact list --vault-name "${KV}" \
 fi
 
 for contact in "${contacts[@]}"; do
-  if printf '%s\n' "$existing" | grep -qxF -- "$(lower "$contact")"; then
+  if grep -qxF -- "$(lower "$contact")" <<<"$existing"; then
     echo "contact ${contact}: already present"
     continue
   fi
@@ -136,7 +136,7 @@ az keyvault certificate set-attributes --vault-name "${KV}" --name "${CERT_NAME}
 applied="$(az keyvault certificate show --vault-name "${KV}" --name "${CERT_NAME}" \
   --query "policy.lifetimeActions[?action.actionType=='EmailContacts'].trigger.daysBeforeExpiry" \
   -o tsv)"
-if ! printf '%s\n' "$applied" | grep -qx -- "$days"; then
+if ! grep -qx -- "$days" <<<"$applied"; then
   fail "${CERT_NAME} in ${KV} does not read back an EmailContacts action at ${days} days before expiry (read: '${applied}')"
 fi
 echo "${CERT_NAME} in ${KV}: contacts are emailed ${days} days before expiry"

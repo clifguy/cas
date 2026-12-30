@@ -84,8 +84,21 @@ def test_the_refusal_names_every_known_command(monkeypatch, capsys):
         "reabstract",
         "source_baseline",
         "recompute",
+        "grant_evaluation_reader",
+        "revoke_evaluation_reader",
     ):
         assert command in err
+
+
+def test_routes_both_reader_commands_to_the_reader_entrypoint(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "sage.maintenance.evaluation_reader_cloud.main", lambda: calls.append("e") or 0
+    )
+    for command in ("grant_evaluation_reader", "revoke_evaluation_reader"):
+        monkeypatch.setenv("SAGE_MAINTENANCE_COMMAND", command)
+        assert main() == 0
+    assert calls == ["e", "e"]
 
 
 def test_cloud_job_refuses_convert_vault_as_unknown(monkeypatch, capsys):

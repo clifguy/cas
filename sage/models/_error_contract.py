@@ -1359,6 +1359,7 @@ SCHEMAS = json.loads(
         "vault_source_path_refused": "#/components/schemas/VaultSourcePathRefusedError",
         "vault_source_store_refused": "#/components/schemas/VaultSourceStoreRefusedError",
         "vault_source_store_unavailable": "#/components/schemas/VaultSourceStoreUnavailableError",
+        "vault_unavailable": "#/components/schemas/VaultUnavailableError",
         "write_path_exists": "#/components/schemas/WritePathExistsError",
         "write_path_invalid": "#/components/schemas/WritePathInvalidError"
       },
@@ -1798,6 +1799,9 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/VaultSourceStoreUnavailableError"
       },
       {
+        "$ref": "#/components/schemas/VaultUnavailableError"
+      },
+      {
         "$ref": "#/components/schemas/WritePathExistsError"
       },
       {
@@ -1895,7 +1899,8 @@ SCHEMAS = json.loads(
         "vault_not_found",
         "vault_source_path_refused",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "chain": [
         "ambiguous_document_identifier",
@@ -1908,7 +1913,8 @@ SCHEMAS = json.loads(
         "statement_timeout",
         "undeclared_edge_type",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "create_edges": [
         "document_not_found",
@@ -1933,7 +1939,8 @@ SCHEMAS = json.loads(
         "tbd_policy_edge",
         "undeclared_key",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "create_vault": [
         "internal_error",
@@ -1952,7 +1959,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "export_projection": [
         "caller_filesystem_unavailable",
@@ -1966,7 +1974,8 @@ SCHEMAS = json.loads(
         "path_traversal_denied",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "get_default_vault_config": [
         "internal_error",
@@ -1993,6 +2002,7 @@ SCHEMAS = json.loads(
         "vault_not_found",
         "vault_source_store_refused",
         "vault_source_store_unavailable",
+        "vault_unavailable",
         "write_path_exists",
         "write_path_invalid"
       ],
@@ -2003,7 +2013,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "get_stack_config": [
         "internal_error",
@@ -2017,7 +2028,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "get_vault_stats": [
         "internal_error",
@@ -2025,7 +2037,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "ingest_document": [
         "adapter_config_invalid",
@@ -2091,7 +2104,8 @@ SCHEMAS = json.loads(
         "vault_not_found",
         "vault_source_path_refused",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "list_directory": [
         "caller_filesystem_unavailable",
@@ -2101,7 +2115,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "list_edge_types": [
         "internal_error",
@@ -2109,7 +2124,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "list_headings": [
         "ambiguous_document_identifier",
@@ -2122,7 +2138,8 @@ SCHEMAS = json.loads(
         "no_projection",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "list_pending_metadata": [
         "internal_error",
@@ -2130,7 +2147,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "list_staging_edges": [
         "internal_error",
@@ -2138,7 +2156,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "list_vaults": [
         "internal_error",
@@ -2156,7 +2175,8 @@ SCHEMAS = json.loads(
         "statement_timeout",
         "unknown_parameter",
         "vault_migration_in_flight",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "optimize_vault_content_store": [
         "internal_error",
@@ -2164,7 +2184,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "read_projection": [
         "ambiguous_document_identifier",
@@ -2182,6 +2203,7 @@ SCHEMAS = json.loads(
         "vault_not_found",
         "vault_source_store_refused",
         "vault_source_store_unavailable",
+        "vault_unavailable",
         "write_path_exists",
         "write_path_invalid"
       ],
@@ -2197,7 +2219,8 @@ SCHEMAS = json.loads(
         "no_projection",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "recompute_abstract": [
         "adapter_not_found",
@@ -2223,7 +2246,8 @@ SCHEMAS = json.loads(
         "vault_migration_in_flight",
         "vault_not_found",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "recompute_deferred_vault_abstracts": [
         "adapter_not_found",
@@ -2249,7 +2273,8 @@ SCHEMAS = json.loads(
         "vault_migration_in_flight",
         "vault_not_found",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "recompute_pipeline": [
         "adapter_config_invalid",
@@ -2275,7 +2300,8 @@ SCHEMAS = json.loads(
         "vault_migration_in_flight",
         "vault_not_found",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "recompute_views": [
         "caller_filesystem_unavailable",
@@ -2284,7 +2310,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "reload_vault": [
         "internal_error",
@@ -2296,7 +2323,8 @@ SCHEMAS = json.loads(
         "vault_config_validation_error",
         "vault_migration_in_flight",
         "vault_not_found",
-        "vault_schema_busy"
+        "vault_schema_busy",
+        "vault_unavailable"
       ],
       "restore_vault_source_file": [
         "ambiguous_ingest_source",
@@ -2322,7 +2350,8 @@ SCHEMAS = json.loads(
         "vault_not_found",
         "vault_source_path_refused",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "search": [
         "document_not_found",
@@ -2348,7 +2377,8 @@ SCHEMAS = json.loads(
         "unknown_filter_key",
         "undeclared_edge_type",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "traverse": [
         "ambiguous_document_identifier",
@@ -2362,7 +2392,8 @@ SCHEMAS = json.loads(
         "tbd_policy_edge",
         "undeclared_edge_type",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "update_lifecycles": [
         "ambiguous_document_identifier",
@@ -2391,7 +2422,8 @@ SCHEMAS = json.loads(
         "unexpected_relocated_to",
         "unexpected_successor_id",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "update_metadata": [
         "ambiguous_document_identifier",
@@ -2419,7 +2451,8 @@ SCHEMAS = json.loads(
         "tier3_unset_conflict",
         "undeclared_key",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "update_staging_edge": [
         "internal_error",
@@ -2434,7 +2467,8 @@ SCHEMAS = json.loads(
         "undeclared_edge_type",
         "tbd_policy_edge",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "update_vault_config": [
         "destructive_config_change",
@@ -2451,7 +2485,8 @@ SCHEMAS = json.loads(
         "vault_config_validation_error",
         "vault_migration_in_flight",
         "vault_not_found",
-        "vault_schema_busy"
+        "vault_schema_busy",
+        "vault_unavailable"
       ],
       "verify_hashes": [
         "internal_error",
@@ -2460,7 +2495,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "verify_preconditions": [
         "document_not_found",
@@ -2470,7 +2506,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "verify_vault_drift": [
         "internal_error",
@@ -2478,7 +2515,8 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "statement_timeout",
         "unknown_parameter",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_unavailable"
       ],
       "verify_vault_retrieval": [
         "assertions_file_invalid",
@@ -2492,7 +2530,8 @@ SCHEMAS = json.loads(
         "unknown_parameter",
         "vault_not_found",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ],
       "verify_vault_source_files": [
         "document_scope_unmatched",
@@ -2504,7 +2543,8 @@ SCHEMAS = json.loads(
         "unknown_parameter",
         "vault_not_found",
         "vault_source_store_refused",
-        "vault_source_store_unavailable"
+        "vault_source_store_unavailable",
+        "vault_unavailable"
       ]
     }
   },
@@ -2691,6 +2731,7 @@ SCHEMAS = json.loads(
             "vault_source_path_refused",
             "vault_source_store_refused",
             "vault_source_store_unavailable",
+            "vault_unavailable",
             "write_path_exists",
             "write_path_invalid"
           ]
@@ -8228,6 +8269,60 @@ SCHEMAS = json.loads(
     "required": [
       "source_path",
       "operation"
+    ],
+    "type": "object"
+  },
+  "VaultUnavailableError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "vault_unavailable",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/VaultUnavailableErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "VaultUnavailableErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "reason": {
+        "description": "Why the vault is unavailable.",
+        "enum": [
+          "configuration_missing",
+          "configuration_invalid",
+          "storage_outdated",
+          "load_failed",
+          "storage_absent",
+          "storage_error"
+        ],
+        "type": "string"
+      },
+      "vault_id": {
+        "description": "Vault id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "vault_id",
+      "reason"
     ],
     "type": "object"
   },

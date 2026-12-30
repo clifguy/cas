@@ -28,6 +28,13 @@ if [ -n "${ENTRA_APP_SUFFIX}" ] && ! (
   echo "ERROR: ENTRA_APP_SUFFIX must start with an ASCII alphanumeric and contain only ASCII alphanumerics or hyphens." >&2
   exit 1
 fi
+# The role this variable named has a new name. Ignoring the old variable could
+# mint a different role id from the one the operator meant to keep.
+if [ -n "${SAGE_READER_ROLE_ID:-}" ]; then
+  echo "ERROR: SAGE_READER_ROLE_ID is retired; pass the role id as" \
+    "SAGE_READWRITE_ROLE_ID, or unset it to keep the id the registration carries." >&2
+  exit 1
+fi
 SAGE_APP_NAME="sage-resource-server${ENTRA_APP_SUFFIX:+-${ENTRA_APP_SUFFIX}}"
 BFF_APP_NAME="cas-bff${ENTRA_APP_SUFFIX:+-${ENTRA_APP_SUFFIX}}"
 MCP_CLIENT_APP_NAME="cas-mcp-client${ENTRA_APP_SUFFIX:+-${ENTRA_APP_SUFFIX}}"
@@ -242,7 +249,7 @@ SAGE_SP_ID="$(ensure_sp "${SAGE_APP_ID}")"
 # this resource via the /.default scope endpoint carries the tenant's v2.0 issuer
 # -- the issuer APIM validate-jwt and the SAGE backend require. The scope and
 # role ids are generated once: a re-run reuses the ids the registration already
-# carries (or ACCESS_SCOPE_ID / SAGE_READER_ROLE_ID from the environment), since
+# carries (or ACCESS_SCOPE_ID / SAGE_READWRITE_ROLE_ID from the environment), since
 # replacing a stable id would orphan every
 # consent grant and role assignment made against the old one.
 #
@@ -295,7 +302,7 @@ fi
 # The helper uses only Python's standard library and this same az login.
 RECONCILE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/entra-reconcile.py"
 RESOURCE_IDS="$(python3 "${RECONCILE}" resource "${SAGE_OBJECT_ID}" "${SAGE_SP_ID}" "${AZURE_CLI_APP_ID}")"
-read -r ACCESS_SCOPE_ID SAGE_READER_ROLE_ID <<<"${RESOURCE_IDS}"
+read -r ACCESS_SCOPE_ID SAGE_READWRITE_ROLE_ID <<<"${RESOURCE_IDS}"
 
 # 2. The single SAGE access-provisioning group (CAS-ADR-044): binary membership,
 # uniform across every interactive surface (browser and agent alike). Every
@@ -323,25 +330,25 @@ fi
 # the resource, Entra issues a token for the SAGE audience only to an assigned
 # principal, whichever client requests it -- the BFF (for its delegated SAGE
 # token), the public MCP client, Azure CLI, or an application acting as itself. The
-# group is assigned to Sage.Reader, the role the registration declares for
+# group is assigned to Sage.ReadWrite, the role the registration declares for
 # users; an application principal (the CI deploy identity) holds its own
-# Sage.Reader assignment, granted separately, which keeps its client-credentials
+# Sage.ReadWrite assignment, granted separately, which keeps its client-credentials
 # path working.
 #
 # Requiring assignment stops any application principal without that grant from
 # obtaining a token. A fresh tenant has none yet (the deploy identity is granted
 # after this bootstrap), so their absence is reported rather than refused.
-APP_READERS="$(az rest --method GET \
+APP_HOLDERS="$(az rest --method GET \
   --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo" \
-  --query "value[?principalType=='ServicePrincipal' && appRoleId=='${SAGE_READER_ROLE_ID}'].id" \
+  --query "value[?principalType=='ServicePrincipal' && appRoleId=='${SAGE_READWRITE_ROLE_ID}'].id" \
   -o tsv)"
-if [ -z "${APP_READERS}" ]; then
-  echo "WARNING: no application principal holds Sage.Reader on the SAGE resource." \
+if [ -z "${APP_HOLDERS}" ]; then
+  echo "WARNING: no application principal holds Sage.ReadWrite on the SAGE resource." \
     "Once assignment is required, an application without it (the CI deploy" \
     "identity included) cannot obtain a SAGE token; grant it as described in" \
     "docs/process/azure-deployment.md." >&2
 fi
-ensure_group_gate "${SAGE_SP_ID}" "${SAGE_READER_ROLE_ID}"
+ensure_group_gate "${SAGE_SP_ID}" "${SAGE_READWRITE_ROLE_ID}"
 
 # The default-access app role id is the well-known all-zero Microsoft Graph
 # sentinel used to assign a principal to an application that defines no custom

@@ -27,7 +27,7 @@ For recovery preparation and rollout:
 
 - `<domain>` — the tenant domain. Resolved to a GitHub Environment via the map below.
 - `--dry-run` — inspect preconditions once, report CI readiness and the would-be command, then stop without waiting or dispatching.
-- `--allow-red-main` — explicitly bypass a known non-success, pending or absent CI run with a visible warning. It does not bypass failed API/auth reads or other preconditions.
+- `--allow-red-main` — deploy although CI failed, is unfinished or has no run for this commit, with a visible warning. It does not cover a CI state that could not be read, or any other precondition.
 - `--update-pgvector-extension` — set the workflow's `update_pgvector_extension` input, so this deploy's database bootstrap job updates the `vector` extension to the library on the server. Use it only as part of the procedure in `docs/process/postgres-entra-bootstrap.md` (Updating the pgvector extension); the deploy without it never updates the extension.
 
 ### Selecting previous images
@@ -94,30 +94,33 @@ before checking readiness or dispatching.
    working tree (Discipline Principle 1). `git fetch origin main`, then capture the SHA and subject
    that will deploy: `git rev-parse --short origin/main` and `git log -1 --format='%s' origin/main`.
    Report them — the operator should see exactly which commit is going out.
-3. **Wait for the exact commit's CI.** Capture the full `origin/main` SHA from the successful fetch in item 2. Only a completed, successful `ci.yml` **push-to-main** run for this exact SHA satisfies the gate. A PR-head or merge-group run is not a substitute. Query explicitly:
+3. **CI has tested that commit.** The workflow refuses a forward deployment of a commit CI has not
+   tested. Ask the same check first, with the full `origin/main` SHA:
 
    ```
-   gh -R "$repo" run list --workflow ci.yml --branch main --event push --commit "$full_sha" --limit 10 --json databaseId,headSha,event,status,conclusion,url,createdAt,attempt
+   python3 deploy/source_ci.py "$repo" "$full_sha"
    ```
 
-   Verify the returned SHA/event and select the newest matching run, retaining its `databaseId`, attempt and URL. Re-read its status with `gh -R "$repo" run view "$CI_RUN_ID" --json headSha,event,status,conclusion,url,attempt`; verify the identity on every read. An older successful run must not mask a newer queued or failed run/attempt. Re-query the exact-SHA list before accepting success to detect a newer run or rerun.
+   It accepts a passing CI run on `main`, or a passing pull-request run that built the images and
+   tested exactly the content that landed. The second usually lets a deployment start without
+   waiting for `main`.
 
-   **Normal invocation:** if CI is queued, requested, waiting, pending or in progress, announce once that deployment is waiting, with the commit and run URL. Poll about every 30 seconds, using the silent-loop discipline below. Continue automatically when CI succeeds; no second confirmation is needed. If no matching run has appeared yet, poll discovery for up to 120 seconds to accommodate the delay after merge. Absence after that window is a halt, not permission to deploy.
+   - **Accepted:** report the run it names and proceed.
+   - **CI on main has not finished, or is being run again:** run the `gh run watch` command it prints
+     through the selected host adapter's supported waiting mechanism, discarding its output, then ask
+     the check again. Allow 50 minutes in total, then halt and report the run URL.
+   - **No run for the commit:** the run can take a moment to appear after a merge. Ask again for up to
+     two minutes, then halt.
+   - **Anything else:** halt with its message. Never cancel or rerun CI automatically.
 
-   On first entry to this precheck, record its start time, even if the first run is already green. Use a 3000-second wall-clock deadline from that time for the entire prerequisite wait, including discovery, retries and any changed-main checks. This is a bounded wait, not a promise that queued CI will finish in that time. Do not reset the deadline after a new attempt or main revision; each new SHA may get its own discovery grace only within the original total deadline. On each tick evaluate:
+   A recovery does not build this commit, so skip this item for one.
 
-   - **Completed with success:** revalidate the newest run/attempt and proceed to the pre-dispatch revision check below.
-   - **Completed with any other conclusion:** halt immediately with `CI_FAILED`, the exact conclusion and URL. Failure, cancelled, timed_out, startup_failure, skipped, neutral, stale or an empty/unknown conclusion are not success. Never cancel or rerun CI automatically.
-   - **Action required:** halt with `CI_ACTION_REQUIRED` and the run URL; a person must resolve it.
-   - **Known nonterminal state:** continue until the deadline; then halt with `CI_PENDING`, elapsed time and URL. CI remains running; no deploy has been dispatched. Re-invocation can resume observing it.
-   - **No run after the discovery window:** halt with `CI_MISSING` and the exact SHA.
-   - **Failed API/auth/parse read, identity mismatch or unrecognized status:** do not treat it as pending, absent or green. Retry transient reads at most three consecutive times within the same deadline, then halt with `CI_LOOKUP_FAILED` and the diagnostic. Authentication failures and identity mismatches halt immediately.
+   **Dry-run:** ask once, report the answer and do not wait.
 
-   **Silent-loop mechanics:** use the selected host adapter's supported execution/waiting mechanism and retain its durable local watcher handle. Set repository, SHA, run and the original deadline explicitly on every invocation. Emit no per-tick stdout/stderr; retain diagnostics and one terminal result with run identity. Keep waits at most 60 seconds and report meaningful changes. Await actual completion; an ended assistant turn is not a wakeup mechanism. If cancellation is requested, stop the local watcher and do not dispatch or cancel remote CI. Missing waiting/status/cancellation capability blocks the dependent operation; never call another host's tools.
-
-   **Dry-run:** perform one exact-SHA lookup and report green, pending, missing, failed or unavailable, plus the run URL when present. Do not start the wait loop. Show the would-be deployment command labeled with its blocked prerequisites; printing it is not a claim that dispatch is permitted.
-
-   **Explicit override:** `--allow-red-main` skips waiting for a known pending/non-success/absent run and prints an unsuppressible warning naming the SHA, observed state and URL (or no-run result). It never turns an API error into a known CI state and never bypasses tenant/auth/environment checks. Preserve this override only when the caller supplied it; a timeout does not enable it automatically.
+   **Explicit override:** with `--allow-red-main`, ask once, report the answer as a warning the
+   operator cannot miss, and dispatch with `-f allow_red_main=true`. The override does not cover a
+   state the check could not read, and the workflow still refuses that. Use it only when the caller
+   supplied it; a refusal or a timeout does not enable it.
 4. **Tenant configuration and Environment exist.** Verify the current repository/tenant configuration agrees with the map and resolves the tenant's actual served endpoint and deployment parameter set. A remembered domain, guessed/default URL or absent target evidence is a halt before dispatch; a valid configured tenant is the positive control. Then verify the Environment exists. Confirm the resolved `env` is a real Environment:
    `gh api "repos/$repo/environments" --jq '.environments[].name'` must include `env`. If not, halt:
    `Environment '<env>' does not exist; this skill does not bootstrap new tenants.`
@@ -129,11 +132,13 @@ before checking readiness or dispatching.
 ### Step 2 — Dispatch (fire on invocation)
 
 **Dry-run:** print the resolved `env`, the `origin/main` SHA + subject, and the exact command that
-*would* run, including any selected pgvector or recovery inputs, then stop. Do not dispatch.
+*would* run, including any selected pgvector, override or recovery inputs, then stop. Do not dispatch.
 
-**Revalidate immediately before dispatch.** Fetch `origin/main` again and compare its full SHA with the one checked. If it changed, report the new SHA/subject and repeat Step 1.3 for that revision within the original wait deadline. Do not dispatch a new main using an older SHA's green run. Revalidate the exact-SHA newest CI run/attempt even when main is unchanged. If the deadline has elapsed, report pending and stop; do not dispatch. An explicit `--allow-red-main` still requires a fresh known-state warning for the new SHA.
+Fetch `origin/main` again. If its full SHA changed, report the new SHA and subject and repeat Step 1.3
+for it. The workflow checks the commit it actually receives, so a landing after this point cannot
+ship untested.
 
-Then record the dispatch wall-clock time and dispatch against committed main:
+Record the dispatch wall-clock time and dispatch against committed main:
 
 ```
 dispatched_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -143,7 +148,8 @@ gh -R "$repo" workflow run infra.yml -f environment="$env" --ref main
 `-f environment=<env>` supplies the `environment`-typed `workflow_dispatch` input; `--ref main`
 deploys the committed default branch. With `--update-pgvector-extension`, append
 `-f update_pgvector_extension=true` to that command (and show it in the dry-run's would-be
-command); without the flag, pass nothing, so the input keeps its `false` default.
+command); without the flag, pass nothing, so the input keeps its `false` default. Do the same with
+`-f allow_red_main=true` for `--allow-red-main`.
 
 Map `--recovery-run`, `--recovery-attempt` and `--recovery-preparation`
 to `-f recovery_run="$source_run"`, `-f recovery_attempt="$source_attempt"`
@@ -164,15 +170,19 @@ Concurrent candidates, unavailable input evidence or lookup failure leave run id
 unknown: report the dispatch receipt and candidates, do not dispatch again.
 
 Compare the identified run's actual full `headSha` with the checked SHA immediately.
-A mismatch is `DISPATCH_REVISION_MISMATCH`: surface it at once, retain the actual
-run/tenant/SHA evidence, and never claim that revision passed the prerequisite gate.
+A mismatch is `DISPATCH_REVISION_MISMATCH`: surface it at once and retain the actual
+run/tenant/SHA evidence. The `dispatch` job's log says whether that revision passed the CI check.
 Do not retry dispatch or cancel the remote run automatically. Read-only monitoring
 may establish its eventual outcome, clearly separated from checked-revision success.
 
 ### Step 4 — Monitor to completion
 
-Launch a **silent** polling loop through the selected host adapter execution/session mechanisms described
-in Step 1.3, mirroring the `/merge` wait-loop discipline: zero stdout on non-terminal ticks, exactly one terminal line. Poll
+Launch a **silent** polling loop through the selected host adapter's supported execution and waiting
+mechanism: zero stdout on non-terminal ticks, exactly one terminal line. Retain its durable local
+handle, and set the repository, run and deadline explicitly on every invocation. An ended assistant
+turn is not a wakeup mechanism. If cancellation is requested, stop the local watcher and do not
+cancel the remote run. A missing waiting, status or cancellation capability blocks this step; never
+call another host's tools. Poll
 `gh run view "$RUN_ID" --json status,conclusion` every ~30s. The deploy job allows 150 minutes,
 including bootstrap. Add five minutes for the build and set the
 monitor ceiling to 155 minutes (9300 seconds). For recovery preparation,
@@ -227,7 +237,7 @@ RUN: <run url>
 
 ### Production image verification
 
-`--allow-red-main` affects only the source CI precheck. It cannot waive the
+`--allow-red-main` affects only the source CI check. It cannot waive the
 two final-image scans, receipt verification or serving comparison. For each
 run report the attempt and verification outcome. Treat unavailable serving
 evidence as pending and flag disagreement explicitly. Follow the
@@ -251,6 +261,10 @@ for an authorized read-only comparison. Never paste receipts into a PR.
   Startup can time out, and the operator has no separate command to build them first. Review
   [Postgres runtime guidance](../../process/postgres-local-runtime.md#7-vector-indexes-and-rollback)
   before running `migrate_vault` on a hosted vault or loading a large new vault.
+- **Application-role compatibility.** An image from before SAGE accepted the role name
+  `Sage.ReadWrite` refuses every application once the tenant's role has been renamed. Before
+  recovering such an image, rename the role back and wait for issued tokens to expire. Review
+  [Renaming the application role](../../process/entra-app-registrations.md#renaming-the-application-role).
 - **Non-cas repos.** The skill is CAS-specific (the domain→Environment map and `infra.yml` shape).
 
 ## Notes
@@ -265,12 +279,7 @@ for an authorized read-only comparison. Never paste receipts into a PR.
 - **Dispatch correlation.** Follow Step 3; timestamps discover candidates but never establish identity by themselves.
 - **Adding a tenant.** Add a row to the domain→Environment map. The Environment itself, its
   federated deploy identity, and its parameter set are provisioned out of band (the manual floor).
-- **Green-main precheck (v0.2.0).** The ruleset's strict up-to-date policy came off, so `main` can
-  be transiently red where it previously could not: a pull request may land having been tested
-  against an older `main`, and the `push` run after the squash is the first to see the merged tree.
-  This skill dispatches `origin/main` HEAD and used to inherit a green `main` for free; Step 1 now
-  reads that commit's CI conclusion itself. `--allow-red-main` keeps an infrastructure-only deploy
-  possible during a red suite, at the cost of an unsuppressible warning.
-
-- **Prerequisite CI wait (v0.3.0).** Pending exact-SHA push CI now waits instead of requiring repeated deploy invocations. Discovery has a 120-second grace period and the total wait has a 3000-second ceiling. Non-success terminal states and failed lookups block deployment; dry-run reports immediately. Main and the newest CI attempt are revalidated before dispatch. The existing explicit override is preserved.
-- **Branch-ref limitation.** Dispatch still uses `--ref main`, so an update between the final check and GitHub accepting the dispatch can race it. Resolve the deployment run's actual `headSha` and compare it with the checked SHA before reporting which revision shipped. If they differ, surface the mismatch immediately; do not claim the deployed revision passed this gate or dispatch again. Eliminating that last race requires a workflow-level immutable-revision contract, outside this wait-loop change.
+- **Why the workflow checks CI.** The ruleset does not require a pull request to be up to date with
+  `main`, so a landing can be untested against its actual parent. The `dispatch` job settles that for
+  the commit it was given. It refuses rather than waits, because a waiting run would hold the tenant's
+  concurrency group, which maintenance and migration share.

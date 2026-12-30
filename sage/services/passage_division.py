@@ -5,7 +5,13 @@ from typing import Protocol
 
 from sage.adapters.interfaces import Chunk
 from sage.adapters.tokenization import MAX_TOKENIZATION_CHARACTERS
-from sage.services.passage_split import embedding_input, group_sections, section_text, split_passage
+from sage.services.passage_split import (
+    embedding_input,
+    group_sections,
+    paragraphs_of,
+    section_text,
+    split_passage,
+)
 from sage.source_adapters.base import ProjectionResult
 
 
@@ -58,8 +64,10 @@ def divide_projection(
             for index, p in enumerate(projection.passages)
         ]
     sections: list[tuple[str, str]] = []
+    starts: list[tuple[int, ...]] = []
     if projection.headings and projection.preamble.strip():
         sections.append(("", projection.preamble))
+        starts.append(projection.paragraph_starts)
     for heading in projection.headings:
         # Prepend the ATX heading line to the section's content so the
         # heading mark survives into the reconstructed projection text.
@@ -68,18 +76,34 @@ def divide_projection(
         atx_line = ("#" * heading.level) + " " + heading.text
         content = f"{atx_line}\n\n{heading.content}" if heading.content else atx_line
         sections.append((heading.path, content))
+        shift = len(content) - len(heading.content)
+        starts.append(tuple(start + shift for start in heading.paragraph_starts))
 
     # If no headings, the full text is a single section
     if not sections and projection.text.strip():
         sections.append(("", projection.text))
+        starts.append(projection.paragraph_starts)
 
-    return divide_sections(provider, document_id, sections)
+    paragraphs = None
+    if projection.split_paragraphs:
+        paragraphs = [
+            paragraphs_of(content, frozenset(at))
+            for (_, content), at in zip(sections, starts, strict=True)
+        ]
+    return divide_sections(provider, document_id, sections, paragraphs=paragraphs)
 
 
 def divide_sections(
-    provider: Tokenizer, document_id: str, sections: Sequence[tuple[str, str]]
+    provider: Tokenizer,
+    document_id: str,
+    sections: Sequence[tuple[str, str]],
+    *,
+    paragraphs: Sequence[Sequence[str]] | None = None,
 ) -> list[Chunk]:
     """Divide ``(heading_path, content)`` sections using the embedding budget.
+
+    ``paragraphs`` cuts each section's content into pieces that are passages of
+    their own, however short, so that only one over the budget is divided further.
 
     A path leaving less than a quarter of the budget (rounded down) keeps
     the entire section together. That section, or an indivisible code point
@@ -102,7 +126,11 @@ def divide_sections(
             else 0
         )
         crowded = room < provider.max_input_tokens // 4
-        pieces = [content] if crowded else split_passage(content, fits)
+        if crowded:
+            pieces = [content]
+        else:
+            parts = paragraphs[section_index] if paragraphs is not None else [content]
+            pieces = [piece for part in parts for piece in split_passage(part, fits)]
         for piece in pieces:
             chunks.append(
                 Chunk(
@@ -144,9 +172,14 @@ def fits_embedding_input(provider: Tokenizer, heading_path: str) -> Callable[[st
 
 
 def redivide_stored(
-    provider: Tokenizer, document_id: str, stored: Sequence[Chunk]
+    provider: Tokenizer, document_id: str, stored: Sequence[Chunk], *, split_paragraphs: bool
 ) -> list[Chunk] | None:
-    """Divide stored sections anew, leaving explicit cell evidence untouched."""
+    """Divide stored sections anew, leaving explicit cell evidence untouched.
+
+    ``split_paragraphs`` is the choice the stored passages were made under
+    (``selective_embedding.paragraphs_were_split``). Passages made under it stay
+    apart, since only the source can say that some formats' lines are paragraphs.
+    """
     if any(chunk.keyword_content is not None for chunk in stored):
         return None
     sections = group_sections(stored)
@@ -154,6 +187,14 @@ def redivide_stored(
         provider,
         document_id,
         [(section[0].heading_path, section_text(section)) for section in sections],
+        paragraphs=(
+            [
+                [p for passage in section for p in paragraphs_of(passage.content)]
+                for section in sections
+            ]
+            if split_paragraphs
+            else None
+        ),
     )
     for chunk in divided:
         origin = sections[chunk.section_key][0]

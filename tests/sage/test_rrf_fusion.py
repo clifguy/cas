@@ -56,6 +56,20 @@ def test_rrf_fuse_hand_computed_scores() -> None:
         assert r.score == pytest.approx(expected[r.document_id])
 
 
+def test_rrf_fuse_weights_the_secondary_list_alone() -> None:
+    """The weight scales every secondary contribution and no primary one."""
+    vector = [_result("d1"), _result("d2")]
+    keyword = [_result("d3"), _result("d2")]
+
+    fused = rrf_fuse(vector, keyword, limit=10, secondary_weight=3.0)
+
+    assert [(r.document_id, r.score) for r in fused] == [
+        ("d2", 1 / (K + 2) + 3 / (K + 2)),
+        ("d3", 3 / (K + 1)),
+        ("d1", 1 / (K + 1)),
+    ]
+
+
 def test_rrf_fuse_keys_on_the_document_not_the_chunk() -> None:
     """The two arms must fuse on the entity they both rank: the document.
 

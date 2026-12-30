@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,6 +61,27 @@ def stored_config_document(config: VaultConfig) -> dict:
     document = without_null_retired_sections(config.model_dump(mode="json"))
     document.pop("edge_type_registry", None)
     return document
+
+
+async def _holds_rows(conn: AsyncConnection, schema: str, tables: Collection[str]) -> bool:
+    """Whether a schema stores a configuration or a document.
+
+    ``tables`` names the tables the schema had when it was read; one dropped
+    since holds nothing.
+    """
+    for table in ("vault_config", "documents"):
+        if table in tables:
+            query = sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(
+                sql.Identifier(schema, table)
+            )
+            try:
+                found = await conn.execute(query)
+            except UndefinedTable:
+                continue
+            (present,) = await found.fetchone()
+            if present:
+                return True
+    return False
 
 
 def _vault_config_table(vault_id: str) -> sql.Identifier:
@@ -220,10 +241,23 @@ class VaultStorageProvisioner(ABC):
     async def list_vault_schemas(self) -> dict[str, bool | None]:
         """Classify vault schemas by stored configuration and edge constraints.
 
-        True identifies a candidate with a config table and edge keys. False
-        identifies a schema missing the config table or required edge keys.
-        None identifies an empty config table without edge keys. The caller
-        still checks that a candidate has a valid config row.
+        A schema is listed if it has a ``documents`` table, or a config table
+        with the columns a vault's has. True identifies a candidate with a config table,
+        a ``documents`` table and edge keys. None identifies a create that never
+        finished: no candidate, an empty config table and no document. False
+        identifies any other schema, which cannot be loaded. The caller still
+        checks that a candidate has a valid config row.
+        """
+
+    @abstractmethod
+    async def holds_vault(self, vault_id: str) -> bool:
+        """Whether a vault's storage exists under this id, loadable or not.
+
+        A schema with a config table holds a vault once that table has a row or
+        a document is stored; with neither, it is a create that never finished.
+        A schema without the table holds a vault when it has the tables every
+        vault has, so another component's schema with a table of the same name
+        as one of them does not count.
         """
 
     @overload
@@ -463,32 +497,53 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
             rows = await conn.execute(
                 """
                 SELECT n.nspname,
-                       EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
-                                AND c.relname = 'vault_config'
-                                AND c.relkind = 'r') AS has_config_table,
+                       ARRAY(SELECT c.relname::text FROM pg_class c
+                              WHERE c.relnamespace = n.oid AND c.relkind = 'r') AS tables,
                        EXISTS (SELECT 1
                                  FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
                                 WHERE c.relnamespace = n.oid AND c.relname = 'edges'
-                                  AND k.conname = 'edges_edge_type_policy_fkey') AS has_edge_keys
+                                  AND k.conname = 'edges_edge_type_policy_fkey') AS has_edge_keys,
+                       (SELECT count(*)
+                          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+                         WHERE c.relnamespace = n.oid AND c.relname = 'vault_config'
+                           AND a.attname IN ('config', 'generation')) = 2 AS has_vault_config
                   FROM pg_namespace n
                  WHERE EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
-                                AND c.relname = 'documents' AND c.relkind = 'r')
+                                AND c.relname IN ('documents', 'vault_config')
+                                AND c.relkind = 'r')
                  ORDER BY n.nspname
                 """
             )
             schemas = {}
-            for name, has_config_table, has_edge_keys in await rows.fetchall():
-                if has_config_table and not has_edge_keys:
-                    present = await conn.execute(
-                        sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(
-                            sql.Identifier(name, "vault_config")
-                        )
-                    )
-                    (has_config_row,) = await present.fetchone()
-                    schemas[name] = False if has_config_row else None
+            for name, tables, has_edge_keys, has_vault_config in await rows.fetchall():
+                if "documents" not in tables and not has_vault_config:
+                    continue
+                if "vault_config" not in tables:
+                    schemas[name] = False
+                elif "documents" in tables and has_edge_keys:
+                    schemas[name] = True
                 else:
-                    schemas[name] = has_config_table
+                    schemas[name] = False if await _holds_rows(conn, name, tables) else None
             return schemas
+
+    async def holds_vault(self, vault_id: str) -> bool:
+        try:
+            _vault_config_table(vault_id)
+        except ValueError:
+            return False
+        async with self._plain_connection() as conn:
+            rows = await conn.execute(
+                """
+                SELECT c.relname
+                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = %s AND c.relkind = 'r'
+                """,
+                (vault_id,),
+            )
+            tables = {name for (name,) in await rows.fetchall()}
+            if "vault_config" not in tables:
+                return {"documents", "edges", "staging_edges"} <= tables
+            return await _holds_rows(conn, vault_id, tables)
 
     async def read_vault_config(
         self, vault_id: str, *, include_definitions: bool = False

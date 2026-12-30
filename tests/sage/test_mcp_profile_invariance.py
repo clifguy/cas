@@ -1,4 +1,4 @@
-"""MCP profile-invariance tests (MPI-001 through MPI-017).
+"""MCP profile-invariance tests (MPI).
 
 Prove the MCP document import/export byte channel behaves identically
 whether the vault's source store is bound to the local filesystem or to a
@@ -469,51 +469,101 @@ async def test_mpi_012_unforced_redelivery_leaves_an_altered_copy_untouched(mpi_
 
 @requires_docx
 async def test_mpi_013_forced_redelivery_does_not_launder_a_drifted_copy(mpi_vault, tmp_path):
-    """MPI-013: a forced re-delivery over a copy that drifted out of band does
-    not adopt the drift as the expected state -- the audit still reports the
-    copy as mismatched afterwards.
+    """MPI-013: a forced re-delivery over a copy that drifted out of band is
+    refused, and leaves the drift reported.
 
     A forced re-ingest reuses the retained copy like any other re-delivery, so
-    it does not repair the drift; what it must not do is *hide* it. The
-    as-stored digest is refreshed only when this call actually wrote the source,
-    so a reuse leaves the recorded digest describing the copy that was last
-    written and the mismatch stays visible.
+    the bytes it would process are the drifted ones. The document's abstract
+    allowance was opened for the copy SAGE wrote, and a copy changed by
+    something other than SAGE is not covered by it, so the call is refused
+    before anything is written to the record.
 
     Repairing the drift is a separate operation the operator invokes on purpose
     (``restore_vault_source_file``, MPI-017), not something any ingest
-    does. A forced re-ingest still cannot stand in for it: retention sees only
+    does. A forced re-ingest cannot stand in for it: retention sees only
     that the bytes at its target differ from the ones offered, which is
     indistinguishable from a name collision, so it disambiguates rather than
     overwrites. Keeping repair off the ingest path is deliberate -- an ingest
     that silently restored would erase the operator's evidence that something
     other than SAGE wrote to the store, for every caller who never asked.
 
-    Anti-coincidental-pass: the audit is run and asserted *red*, which is the
-    whole claim; and the drift is asserted to have taken effect first, so the
-    red verdict cannot come from an unaltered copy. The rival this excludes --
-    refreshing the digest unconditionally on the force branch -- leaves the
-    audit green here while changing nothing else observable, which is precisely
-    what makes it invisible without this assertion.
+    Anti-coincidental-pass: the first ingest is settled before the copy is
+    altered. The refusal compares against the scope that ingest's background
+    work records, so a second call that overtakes it is accepted instead. The
+    drift is asserted to have taken effect, so the red audit cannot come from an
+    unaltered copy. The refusal comes before the digest would be written, so
+    this test cannot see a refresh on the accepted path; MPI-022 covers that.
     """
     services, config, handle = mpi_vault
     src = _write_office_file(tmp_path, "probe_alpha.docx", "Alpha")
     first = _parse(await ingest_document(_VAULT_ID, str(src), "docx"))
     assert "error" not in first, first
     retained_path = first["source_path"]
+    await await_pipeline_idle(services.graph_store, first["id"], service=services.ingestion_service)
     _alter_retained_copy(config, handle, retained_path)
 
     second = _parse(await ingest_document(_VAULT_ID, str(src), "docx", force=True))
 
-    assert "error" not in second, second
-    assert second["source_path"] == retained_path
+    assert second.get("error") == "processing_allowance_unavailable", second
+    assert second["detail"] == {
+        "document_id": first["id"],
+        "allowance": "abstract",
+        "reason": "changed",
+    }
+    await _assert_drift_still_reported(services, config, first)
 
+
+async def _assert_drift_still_reported(services, config, first: dict) -> None:
+    """The record still describes the copy SAGE wrote, and the audit says so."""
+    doc = await services.graph_store.get_document(first["id"])
+    assert doc.source_path == first["source_path"]
+    assert doc.stored_content_hash == first["stored_content_hash"], (
+        "the recorded digest must keep describing the copy SAGE last wrote"
+    )
     report = await _audit(services, config)
     assert report.summary["hash_mismatch"] == 1, (
         "a forced re-delivery must not adopt an out-of-band change as the "
         "expected state; the drift has to stay reported"
     )
-    entry = report.entries[0]
-    assert entry.expected_content_hash == second["stored_content_hash"]
+    assert report.entries[0].expected_content_hash == first["stored_content_hash"]
+
+
+@requires_docx
+async def test_mpi_022_accepted_forced_redelivery_does_not_launder_a_drifted_copy(
+    mpi_vault, tmp_path
+):
+    """MPI-022: a forced re-delivery that is accepted over a drifted copy does
+    not adopt the drift as the expected state.
+
+    Naming another adapter configuration is a decision to process the document
+    again, so it opens fresh allowances and the call MPI-013 sees refused goes
+    through. It reuses the drifted copy and writes no source bytes. The
+    as-stored digest is refreshed only when the call wrote the source, so the
+    record keeps describing the copy SAGE last wrote and the audit stays red.
+
+    Anti-coincidental-pass: the call is asserted accepted, and the new
+    configuration recorded, so the record really was rewritten. The rival this
+    excludes -- refreshing the digest whether or not the call wrote the source
+    -- moves the recorded digest and leaves the audit green, and each is asserted
+    against.
+    """
+    services, config, handle = mpi_vault
+    src = _write_office_file(tmp_path, "probe_alpha.docx", "Alpha")
+    first = _parse(await ingest_document(_VAULT_ID, str(src), "docx"))
+    assert "error" not in first, first
+    await await_pipeline_idle(services.graph_store, first["id"], service=services.ingestion_service)
+    _alter_retained_copy(config, handle, first["source_path"])
+
+    adapter_config = {"heading_style_map": {"Title": 1}}
+    second = _parse(
+        await ingest_document(_VAULT_ID, str(src), "docx", config=adapter_config, force=True)
+    )
+
+    assert "error" not in second, second
+    assert second["id"] == first["id"]
+    doc = await services.graph_store.get_document(first["id"])
+    assert doc.adapter_config == adapter_config, "the record must have been rewritten"
+    await _assert_drift_still_reported(services, config, first)
 
 
 @requires_docx
@@ -674,11 +724,10 @@ async def test_mpi_016_reuse_falls_through_when_the_stored_copy_is_gone(mpi_vaul
     re-delivery retains the bytes again instead of reusing a path that resolves
     to nothing.
 
-    The third fall-through condition in ``_retain_or_reuse`` -- the other two
-    (no document with these bytes, and a forced ingest) are covered by MPI-009
-    and MPI-013. Without the presence check a document would be "reused" onto a
-    path holding no bytes, which every later read and the integrity audit would
-    then report as missing.
+    This is the presence check in ``_retain_or_reuse``; its fall-through when no
+    document holds these bytes is covered by MPI-009. Without the presence check
+    a document would be "reused" onto a path holding no bytes, which every later
+    read and the integrity audit would then report as missing.
 
     Anti-coincidental-pass: the copy is deleted and its absence asserted, so the
     guard is the only thing standing between this call and a dangling reuse.
@@ -935,6 +984,11 @@ async def test_mpi_021_a_downloaded_copy_round_trips_to_its_document(mpi_vault, 
 
     again = _parse(await ingest_document(_VAULT_ID, str(target), "docx"))
     unpinned = _parse(await ingest_document(_VAULT_ID, str(target), "docx", force=True))
+    # Where that call re-ran the document, its background work keeps moving the
+    # record the next call has to update, and enough movement refuses it.
+    await await_pipeline_idle(
+        services.graph_store, ingest["id"], service=services.ingestion_service
+    )
     forced = _parse(
         await ingest_document(_VAULT_ID, str(target), "docx", force=True, document_id=ingest["id"])
     )

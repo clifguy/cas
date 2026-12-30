@@ -43,6 +43,26 @@ local SAGE server, deployment and live smoke tests are never granted to a cohort
 A cohort planned before the repair slice existed has none in its `cohort.md`. Its run and land
 phases follow this procedure as it stood at the cohort's base commit.
 
+**Phase settings and repair decisions.**
+
+Apply [CAS phase selection](../project-policy.md#phase-selection) within plan, run
+and land. Carry the selection evidence into `ledger.md` for every assignment and
+transition, including returns and resumes. Use the verified grant for run and
+land. Recommend the defaults on the decision sheet. Record only scoped owner
+exceptions and supported alternatives. Never treat an unavailable setting as
+permission to improvise.
+
+During run and land, including the repair slice and on resume, apply
+[diagnosis before repair](../review-records.md#diagnosis-before-repair) to all
+relevant evidence, including evidence outside review. Diagnose a design challenge
+at the halt without attempting a speculative fix. Diagnosis does not clear a
+design mismatch or permit a new mechanism.
+Record the diagnosis, dependencies and pending decision in the ledger. Contradictory
+requirements and material redesign halt affected work for the owner even where
+ordinary D1 sorting would allow a finding to be carried or accepted. Continue
+independent work within the grants. Neither sorting nor diagnosis changes the
+review count, stopping rule or requirement for approval of each round after three.
+
 ## Launch authority
 
 The shared bundle's `project-policy/references/cohort-launch.md` is the phase contract: the
@@ -115,6 +135,25 @@ launched under the earlier procedure lacks `launch.json` and `ledger.json` by de
 
 ## Plan phase
 
+**Synchronous verification trial (T-0904).** Use the next newly planned cohort with two
+related, low-risk slices that can be checked independently. Require fresh independent
+review of every slice, including repairs. For example, two isolated evaluation tools
+can qualify. A change to the production retrieval service they call cannot. Keep existing
+launches and stricter grants intact. Check T-0904 and prior cohort plans and ledgers
+before selecting the trial. Record the pairs in the plan, decisions and ledger. Bind the
+trial and pair IDs in the existing review grant. If another plan has claimed the trial,
+prior use is unclear or the cohort does not qualify, keep full checks on every slice.
+After this trial, return to that default pending the owner's assessment. Phase commands
+and grants still apply.
+
+**Plan the checks.** In each brief name the affected tests, nearby contracts and callers,
+the risk of a miss and the next full check. Have the independent plan checker verify those
+choices. Pair only consecutive, independently checkable low-risk slices. Pairs cannot
+overlap. The first can settle after focused verification and review. The second must finish
+with a full local suite. Always run the full suite for unpaired slices and the final repair
+slice, before integrating dependent work, and whenever shared production behavior, broad
+fixtures or uncertain scope are involved.
+
 The plan phase produces every file in the table above except the reports, and ends when the
 owner has answered the decision sheet and the launch file is bound. It writes nothing to the
 repository and changes nothing in any vault.
@@ -133,13 +172,23 @@ repository and changes nothing in any vault.
    turns on an unanswered decision, record it as conditional on that decision. List other
    in-flight work (open branches and pull requests) that touches a file in any fence, and
    record the expected conflict in the affected brief.
-3. **Cut slices.** Order the work so each slice builds on the last and leaves the suite green.
+3. **Cut slices.** Apply the trial criteria above before finalizing briefs.
+   Order the work so each slice builds on the last and leaves the suite green.
    Give each slice a file fence (the non-test files it may change, narrowed to a region of a
    file where only that region may change), the tests it writes first and their controls,
    its promise (the behavior a reader can check afterwards), and its dependencies. A finding a
    ticket defers stays deferred. Two slices whose fences overlap must be ordered.
    The last slice is always the repair slice. It depends on every other slice, and its brief is
    the standing one in the templates, because the run finds its work.
+   Both the author and the independent checker test joint feasibility across slices
+   under `project-policy/policies/review.md#joint-feasibility`. For each shared
+   constraint trace one execution through all affected promises, tests and consumers,
+   including timing, ordering, failure and recovery. Put all raw inputs in `cohort.md`,
+   including requirements, assumptions, dependencies and source evidence. Keep the
+   author's assessment in the planning context for comparison in step 6. It records
+   the execution or the smallest conflict, counterexample, evidence and affected
+   dependencies. Flag unknowns separately. Return contradictions to the owner with
+   options and tradeoffs before launch.
 4. **Write the briefs** from the brief template, one per slice. A brief is the whole scope of
    its slice. Every path a brief cites must exist at the base or be created by an earlier slice.
 5. **Collect owner decisions.** Every interface, convention or tradeoff a brief depends on that
@@ -155,11 +204,17 @@ repository and changes nothing in any vault.
    ask again for standing access. Never expand an existing launch on resume or
    infer missing permission from a newer template. The planning phase remains
    read-only in SAGE.
-6. **Check the plan independently.** A fresh context with no author history reads the briefs,
-   `cohort.md`, `decisions.md` and the code at the base, and reports into `check.md`: fence
-   gaps, missing or stale paths, ordering errors, tests that cannot fail at the base, decisions
-   a brief takes without the sheet. The author repairs the plan and fills the Resolution
-   column; the same checker, or another fresh context, re-checks the repaired plan, until the
+6. **Check the plan independently.** Withhold the author's feasibility assessment
+   from every checker input until the independent result is recorded. Keep all raw
+   evidence, design proposals, owner questions and answers available.
+   A fresh context with no author history reads the briefs,
+   `cohort.md`, `decisions.md` and the code at the base, and reports into `check.md`: independent
+   joint feasibility evidence for the whole plan, fence gaps, missing or stale paths,
+   ordering errors, tests that cannot fail at the base, decisions a brief takes without
+   the sheet. Only then does the author append the assessment and comparison to
+   `check.md`, repair the plan and fill the Resolution column. For each re-check
+   repeat this order with the revised inputs, excluding prior comparisons. Use the same
+   checker if still independent or a fresh context otherwise. Re-check until the
    report has no blocking item. Repair against the recommended answers while the sheet is
    open; an answer that differs from a recommendation reopens the briefs it touches and their
    check.
@@ -203,16 +258,50 @@ the run has no network access, first copy the populated default into it, since t
 embedding model and the package caches. Configuration directories, such as the GitHub CLI's, are
 not caches and stay where they are.
 
+**Run synchronously.** At launch and on resume, stop if a required launch record is
+missing, a decision is unanswered or the grant, decisions, plan, briefs and ledger
+contradict one another. Running more tests cannot resolve an authority conflict.
+After a valid launch, only the first slice of an agreed trial pair may use focused
+verification. Use the full suite for other slices or uncertain test coverage. Verify the
+worktree's locked environment and disposable database before testing. For every candidate
+follow [What to run locally](../checks.md#what-to-run-locally),
+including repository-wide tests and every applicable platform and path gate. Combine overlapping
+pytest selections in one invocation where practical. Include adjacent modules even when their
+names differ from the changed files. A full run covers the tests it actually executes.
+Keep mutation checks and any separately selected tiers. Finish the required checks before
+review and settle the review before starting the next slice. Do not code ahead.
+
+After a repair, reassess the actual diff, rerun affected checks and satisfy the slice's
+gates on the resulting candidate. A checkpoint requires a passing full suite on its final
+tree. Reuse a passing result for identical content, environment and checks unless a
+fresh run is required. A rebase with conflict resolution always requires a fresh full run.
+If scope expands, coverage is uncertain or a new dependency appears, run the full suite
+before proceeding. On resume check the ledger for the last passing tree and any pending
+checkpoint. Missing test evidence after a valid launch requires a full run. Never count a failed, interrupted or
+mixed-tree run. Resolve failures before continuing under the existing repair and halt rules.
+If a later check exposes a miss, record where it arose and how far it traveled. If coverage
+proved inadequate or recovery outweighs savings, use full checks for the rest of the cohort.
+
+**Assess the trial.** Use the existing ledger and completion report. Record the candidate,
+selection and reason, pass/fail/skip totals, elapsed time and any pending checkpoint.
+Separate coding time from time waiting for local checks, review and CI. Count overlaps once,
+exclude owner pauses and report token use when available. Include delayed failures, repair
+distance and time, retries, troubleshooting and owner interventions. Compare with observed
+full runs on comparable work, label estimates and unknowns, and weigh quality and maintenance
+alongside time and tokens. The 25% benchmark is advisory. Report the outcome at land, including
+any misses first found there, before recommending wider use.
+
 **Per slice.**
 
 1. Confirm the worktree is on the integration branch at the previous slice's recorded head.
    Open the slice's ledger section as in progress, with that start head.
 2. Write the brief's tests first, commit them, and show each fails at that head for the
    brief's stated reason. An import or collection error is not that reason.
-3. Implement inside the fence. Run the gates the brief lists and the [checks](../checks.md) the
-   slice's paths select, with one discriminating mutation per new test, restored exactly.
+3. Implement inside the fence. Run the brief's gates, the [local checks](../checks.md) and
+   the full suite unless this is the first slice of an approved [trial pair](#plan-phase).
+   Make one discriminating mutation per new test and restore it exactly.
 4. Commit with the slice id in each subject line. Push the integration branch.
-5. If the plan asks for per-slice review, dispatch a fresh reviewer on
+5. For the trial and whenever the plan requires per-slice review, dispatch a fresh reviewer on
    `<previous slice head>..<slice head>`; the author dispositions it. Records go in `reviews/`.
    The stopping rule is the one [review records](../review-records.md) state. A finding whose
    repair the slice cannot make is carried: enter it on the ledger's carried line, and record it
@@ -224,7 +313,7 @@ not caches and stay where they are.
 **Allowed without asking.** These are the worker's defaults; the grants may narrow them.
 
 - Modify an existing test. Setup may change; what the test asserts stays, and a test whose
-  behavior is removed is replaced or declared in the test-surface allowlist with a reason.
+  behavior is removed is replaced, or its removal is recorded in the ledger with a reason.
 - Proceed past a minor mismatch between a brief and the code, such as a moved line, a renamed
   helper or a consequential edit the brief did not foresee, and record it in the ledger.
 - Fix a defect the slice uncovers when the fix stays inside that slice's fence. Record it.
@@ -233,6 +322,10 @@ not caches and stay where they are.
 
 **Stops.** The worker stops only for:
 
+- a required check that still fails and cannot be repaired within the slice's authority;
+- an unresolved [phase setting or repair decision](#invocation)
+  that blocks the work, including an unsupported required switch without an authorized
+  and supported alternative;
 - a design mismatch with the plan: the brief or design cannot deliver its promise, or doing so
   needs a new mechanism the plan did not name;
 - a decision reserved to the owner that `decisions.md` does not answer;
@@ -257,7 +350,9 @@ each carried finding one outcome:
   when its repair needs an owner decision or a mechanism the plan did not name (D1), a file
   outside this fence (D2), or a gate or deployment the run cannot reach (D3). The conditions are
   those of the [ticket procedures](../ticket-procedures.md).
-  Neither D1 case is a stop here, unless the cohort introduced the defect as described below.
+  Neither D1 case is a stop here for ordinary sorting, except for the introduced
+  defect below. The [owner decision halts](#invocation) for contradictory requirements
+  and material redesign always take precedence.
 - **Ticket candidate.** An unrepaired finding that ordinary use can reach, and that then gives a
   wrong answer, loses or damages data, leaves work stuck, exposes something it should not, or
   harms other users. Record its condition, its evidence, and how it is reached.
@@ -275,9 +370,9 @@ into the completion report, and the land phase puts them to the owner.
 
 **Not stops.** Repair these and record them: a cache or temporary-file write denied by the
 sandbox; a local tracking ref that failed to update after a successful push (fetch to repair);
-a review that cannot be dispatched with the requested settings when the `review` grant names a
-fallback. CI does not run on the integration branch; the run's gates are the local ones each
-brief lists.
+a review that cannot be dispatched with the requested settings when the `review` grant names an
+applicable supported fallback (select it again and record it). CI does not run on the
+integration branch. The run's gates are the local ones each brief lists.
 
 **Resume.** On compaction, restart or a new session, repeat the launch check, read the ledger,
 verify the integration branch head against the last settled slice, and continue with the next
@@ -320,7 +415,12 @@ how the whole-change review becomes a cross-host review.
    reverted, and the land section records their commits. Step 7 then repairs or sorts every carried
    finding still without an outcome and lists the result below the disposition's table, except one
    that concerned only reverted work, which is closed.
-5. **Open the landing pull request** from the integration branch to `main` as a draft, through
+5. **Verify the landing tree locally.** Require a passing full suite on the final integration
+   tree, including after a cut. Reuse recorded local evidence only for identical content,
+   environment and checks. Rerun after resolving rebase conflicts and refresh full verification
+   after any landing repair before declaring the change ready. A local pass never replaces required CI.
+
+   **Open the landing pull request** from the integration branch to `main` as a draft, through
    the commit procedure. Its body lists the tickets, the slices and the release classification.
 6. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
    rerun once; if it fails again, run the same check at the base. A defect in the change is
@@ -351,8 +451,8 @@ how the whole-change review becomes a cross-host review.
    merge through the merge procedure once the pull request is `ready_for_merge`. Otherwise halt
    there and report.
 10. **Release.** Record the release status of the merged `main`. A release is tagged only by a
-    separately authorized owner action, and only after a review of the release change; that
-    review cannot be waived.
+    separately authorized owner action, and only after the owner has read the tag, commit and
+    notes that the release command prints without `--push`; that reading cannot be waived.
 11. **Report.** Append the landing report to `report.md`, with what the owner decided on each
     ticket candidate, and end by listing the tickets that are landed and awaiting a live smoke
     test.
@@ -372,11 +472,14 @@ procedure assigns a phase to a host. Host mechanics live in the per-host adapter
 has; such a feature is an optional accelerator.
 
 The ledger records which host, model and effort ran each phase, and which ran each review,
-requested and observed separately. Reviewing on the other host from the one that wrote the code
-is the recommended default for the whole-change review: the owner launches land on the other
+requested and observed separately. Prefer cross-model whole-change review.
+Check the actual model identities. A different host alone proves no model difference.
+By default the owner launches land on the other
 host from the run, and land's reviewer is dispatched from there. The `review` grant may override
 it. Neither host adapter names a way for one host to dispatch a reviewer on the other, so
-per-slice review is dispatched on the run's host.
+per-slice review is dispatched on the run's host. Fresh same-model slice review
+is allowed. Keep all reviewers independent of author history and use canonical
+CAS code review.
 
 ## Never
 

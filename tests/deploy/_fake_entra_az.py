@@ -494,6 +494,10 @@ def _rest(state: dict, args: list[str]) -> Any:
         if method == "GET":
             if state.get("malformed_application_read"):
                 return []
+            if state.get("app_role_reads"):
+                # The role collections the next reads report instead of the
+                # saved one, as a replica that lags behind a write does.
+                return {**app, "appRoles": state["app_role_reads"].pop(0)}
             return app
         if method != "PATCH":
             raise AssertionError(method)
@@ -527,6 +531,11 @@ def _rest(state: dict, args: list[str]) -> Any:
             if state.get("sp_visibility_delay", 0):
                 state["sp_visibility_delay"] -= 1
                 return {**view, "oauth2PermissionScopes": [], "appRoles": []}
+            if state.get("sp_stale_role_reads", 0):
+                # Graph updates a service principal some time after its
+                # application, so it can still show a role's previous name.
+                state["sp_stale_role_reads"] -= 1
+                return {**view, "appRoles": state["sp_stale_roles"]}
             return view
         if method != "PATCH":
             raise AssertionError(f"fake az: unsupported {method} on a service principal")

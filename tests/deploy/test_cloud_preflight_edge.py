@@ -9,12 +9,14 @@ guarantee).
 from __future__ import annotations
 
 import glob
+import json
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.deploy._preflight_harness import (
+    _BASH_BIN_PARAMS,
     _DISCOVERY_BODY,
     _HTTP_CHECKS,
     _NEEDS_RUNTIME,
@@ -699,6 +701,7 @@ def _openapi_spec_stub(
     discovery_status: int = 200,
     cors_on_get: bool = True,
     cors_on_options: bool = True,
+    long_multiline: bool = False,
 ) -> Callable[[str, str, bytes], "tuple[int, str, dict[str, str]]"]:
     """A stub for the schema-document check.
 
@@ -712,6 +715,10 @@ def _openapi_spec_stub(
     policy's CORS block has to reach the GET response a browser-context reader
     actually consumes -- the preflight OPTIONS is answered by a different
     operation, so a header present there says nothing about this one.
+
+    ``long_multiline`` turns no regression on: it serves the same document
+    indented over many lines, with enough paths after the matched fields to
+    exceed any pipe buffer.
     """
 
     def responder(method: str, path: str, body: bytes) -> "tuple[int, str, dict[str, str]]":
@@ -735,11 +742,18 @@ def _openapi_spec_stub(
                 if carries_prose
                 else "Salience-Aware Graph Engine - Core API"
             )
+            text = (
+                f'{{"openapi":"3.1.0","info":{{"title":"{title}","version":"2.0.0",'
+                f'"description":"{description}"}},"components":{{{components}}},'
+                f'"paths":{{"/sage_vaults":{{"get":{{}}}}}}}}'
+            )
+            if long_multiline:
+                document = json.loads(text)
+                document["paths"].update({f"/padding/{n:05d}": {"get": {}} for n in range(8000)})
+                text = json.dumps(document, indent=2)
             return (
                 200,
-                f'{{"openapi":"3.1.0","info":{{"title":"{title}","version":"2.0.0",'
-                f'"description":"{description}"}},'
-                f'"paths":{{"/sage_vaults":{{"get":{{}}}}}},"components":{{{components}}}}}',
+                text,
                 {"Access-Control-Allow-Origin": "*"} if cors_on_get else {},
             )
         if p in ("/mcp", "/mcp_maint"):
@@ -760,6 +774,43 @@ def test_serves_openapi_spec_passes() -> None:
     verdicts = _verdicts(proc.stdout)
     assert verdicts.get("edge_serves_openapi_spec") == "PASS", (proc.stdout, proc.stderr)
     assert proc.returncode == 0
+
+
+@_NEEDS_RUNTIME
+@pytest.mark.parametrize("bash_bin", _BASH_BIN_PARAMS)
+def test_serves_openapi_spec_long_multiline_document_passes(bash_bin: str) -> None:
+    """A healthy document larger than a pipe buffer, laid out over many lines,
+    still passes. Each field the check looks for sits near the top, so a writer
+    cut off by the early match must not turn that match into a miss.
+    """
+    with serve(_openapi_spec_stub(long_multiline=True)) as url:
+        proc = _run(_base_env(url, PREFLIGHT_CHECKS="edge_serves_openapi_spec"), bash_bin=bash_bin)
+    verdicts = _verdicts(proc.stdout)
+    assert verdicts.get("edge_serves_openapi_spec") == "PASS", (proc.stdout, proc.stderr)
+    assert proc.returncode == 0
+
+
+@_NEEDS_RUNTIME
+@pytest.mark.parametrize("bash_bin", _BASH_BIN_PARAMS)
+@pytest.mark.parametrize(
+    ("knob", "reason"),
+    [
+        ({"title": "Some Other API"}, "not the SAGE Core API document"),
+        ({"declares_scheme": False}, "entraBearer"),
+        ({"carries_prose": False}, "authored prose"),
+    ],
+    ids=["foreign", "no-scheme", "no-prose"],
+)
+def test_serves_openapi_spec_long_multiline_document_still_refused(
+    bash_bin: str, knob: dict, reason: str
+) -> None:
+    """Length credits nothing: the same long layout missing one field FAILs,
+    and names that field.
+    """
+    with serve(_openapi_spec_stub(long_multiline=True, **knob)) as url:
+        proc = _run(_base_env(url, PREFLIGHT_CHECKS="edge_serves_openapi_spec"), bash_bin=bash_bin)
+    assert _verdicts(proc.stdout).get("edge_serves_openapi_spec") == "FAIL", proc.stdout
+    assert reason in _detail(proc.stdout, "edge_serves_openapi_spec"), proc.stdout
 
 
 @_NEEDS_RUNTIME

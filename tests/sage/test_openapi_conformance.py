@@ -37,7 +37,6 @@ from pydantic_core import PydanticCustomError
 from sage import build_info
 from sage.app import create_app
 from sage.models.schemas import DocumentIdStr
-from scripts.substrate_changes import contract_version_ok, head_release, tag_exists
 from tests.helpers.adapter_claims import ENABLEMENT_CLAIM_MARKERS
 from tests.helpers.spec_loading import load_yaml
 
@@ -546,60 +545,27 @@ def test_spec_is_valid_openapi_31(
 
 
 # ---------------------------------------------------------------------------
-# Test 3a: info.version is single-sourced from build_info.API_VERSION
+# Test 3a: the served document carries the release version; the files do not
 # ---------------------------------------------------------------------------
 
 
-def test_openapi_info_version_matches_api_version(
+def test_only_the_served_document_carries_the_release_version(
     sage_core_spec: dict | None,
     cas_app_spec: dict | None,
     live_openapi: dict,
 ):
-    """The live /openapi.json info.version, BOTH committed specs that the
-    single FastAPI app serves (SAGE Core API and CAS Application API), and
-    build_info.API_VERSION agree.
+    """The live /openapi.json declares the version this build derives from its
+    release tag. The committed specifications declare one fixed placeholder, so
+    a release changes no file (CAS-ADR-008) and none can go stale.
 
-    Single-source guard. The API version is VCS-derived and read once via
-    build_info.API_VERSION; the FastAPI ``version=`` argument (and thus the
-    live OpenAPI document) must equal it exactly. The committed specs declare
-    it too, with one sequencing allowance (CAS-ADR-008): once a release change
-    has landed, both specs declare the manifest's newest release while the
-    build still derives the previous version, and only until that release's
-    tag exists. The rule itself lives in ``contract_version_ok`` so the release
-    tooling and this gate cannot disagree about it. Where git cannot say whether
-    the tag exists, no allowance is made.
-
-    The CAS App spec is mounted at /app on the same server, so it shares the
-    live version and is checked alongside the SAGE Core spec. Skipped only when
-    no version can resolve at all (API_VERSION == UNKNOWN).
+    Where no version resolves, API_VERSION and the served version are both
+    ``unknown``, which is still agreement.
     """
     assert sage_core_spec is not None, f"SAGE Core API spec missing at {SAGE_CORE_SPEC_PATH}"
     assert cas_app_spec is not None, f"CAS Application API spec missing at {CAS_APP_SPEC_PATH}"
-    if build_info.API_VERSION == build_info.UNKNOWN:
-        pytest.skip("no release version resolves (API_VERSION is unknown)")
 
-    assert live_openapi["info"]["version"] == build_info.API_VERSION, (
-        "live /openapi.json info.version diverges from build_info.API_VERSION "
-        "(the FastAPI version= argument is not wired to the single source)"
-    )
-
-    release = head_release(json.loads(SUBSTRATE_MANIFEST_PATH.read_text()))
-    exists = True if release is None else tag_exists(_REPO_ROOT, release)
-    errors = contract_version_ok(
-        build_info.API_VERSION,
-        {
-            "sage_core_api": sage_core_spec["info"]["version"],
-            "cas_app_api": cas_app_spec["info"]["version"],
-        },
-        release,
-        tag_exists=exists is not False,
-    )
-    assert not errors, (
-        "committed spec info.version disagrees with the release version:\n  "
-        + "\n  ".join(errors)
-        + "\nThe contract version moves only through the release step; see "
-        "docs/process/substrate-releases.md"
-    )
+    assert live_openapi["info"]["version"] == build_info.API_VERSION
+    assert sage_core_spec["info"]["version"] == cas_app_spec["info"]["version"] == "0.0.0"
 
 
 # ---------------------------------------------------------------------------
@@ -2130,12 +2096,32 @@ def test_path_shape_detectors_have_teeth():
 def _store_refusal_statuses(responses: dict) -> set[str]:
     """The 502 and 503 an operation declares for the vault-source store.
 
-    A 503 whose text is about the vault's own schema being busy, and not about
-    the store, is a different refusal and has no 502 beside it.
+    Told by the code each names, since a 503 also answers for refusals that
+    are not the store's and have no 502 beside them.
     """
-    unavailable = (responses.get("503") or {}).get("description") or ""
-    other = "vault_schema_busy" in unavailable and "vault_source_store" not in unavailable
-    return set(responses) & ({"502"} if other else {"502", "503"})
+    codes = {"502": "vault_source_store_refused", "503": "vault_source_store_unavailable"}
+    return {
+        status
+        for status, code in codes.items()
+        if code in ((responses.get(status) or {}).get("description") or "")
+    }
+
+
+@pytest.mark.parametrize(
+    "declared, expected",
+    [
+        ({"502": "`vault_source_store_refused`"}, {"502"}),
+        ({"503": "`vault_source_store_unavailable`"}, {"503"}),
+        ({"502": "`vault_source_store_refused`", "503": "`vault_unavailable`"}, {"502"}),
+        ({"503": "`vault_unavailable`"}, set()),
+    ],
+)
+def test_a_lone_store_status_is_seen_beside_another_503(
+    declared: dict[str, str], expected: set[str]
+) -> None:
+    """The pairing check still sees half a pair when the other status is something else."""
+    responses = {status: {"description": text} for status, text in declared.items()}
+    assert _store_refusal_statuses(responses) == expected
 
 
 def test_store_refusal_operations_each_declare_both_not_one(live_openapi: dict):
@@ -2161,6 +2147,14 @@ def test_store_refusal_operations_each_declare_both_not_one(live_openapi: dict):
     assert not lopsided, (
         f"operations declaring one store-refusal status but not the pair: {lopsided}"
     )
+    paired = [
+        operation
+        for methods in (live_openapi.get("paths") or {}).values()
+        for operation in methods.values()
+        if isinstance(operation, dict)
+        and len(_store_refusal_statuses(operation.get("responses") or {})) == 2
+    ]
+    assert paired, "no operation names both store codes, so the check above read nothing"
 
 
 def test_precondition_operation_names_document_id_throughout(sage_core_spec):

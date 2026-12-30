@@ -186,7 +186,7 @@ def test_ad_264_tsv_grouping_by_block():
         "5\t1\t2\t1\t1\t1\t10\t200\t50\t20\t91.0\tdelta",
     ]
     blocks = image_mod._passages_from_tsv(_TSV_HEADER + "\n".join(rows) + "\n")
-    assert blocks == ["alpha beta\ngamma", "delta"]
+    assert blocks == [["alpha beta\ngamma"], ["delta"]]
 
 
 async def test_ad_265_no_text_is_complete_with_zero_passages(tmp_path, monkeypatch):
@@ -995,7 +995,7 @@ def test_ad_290_malformed_tsv_row_is_skipped():
         "5\t1\t1\t1\t1\t1\t0\t0\t9\t9\tninety\tlost",
         "5\t1\t1\t1\t1\t2\t0\t0\t9\t9\t90\tkept",
     ]
-    assert image_mod._passages_from_tsv(_TSV_HEADER + "\n".join(rows) + "\n") == ["kept"]
+    assert image_mod._passages_from_tsv(_TSV_HEADER + "\n".join(rows) + "\n") == [["kept"]]
 
 
 @pytest.mark.parametrize(

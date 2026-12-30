@@ -17,6 +17,7 @@ import sys
 _ENV_COMMAND = "SAGE_MAINTENANCE_COMMAND"
 
 _PURGE_COMMANDS = ("purge_document", "purge_chain", "purge_batch")
+_READER_COMMANDS = ("grant_evaluation_reader", "revoke_evaluation_reader")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,8 +42,19 @@ def main(argv: list[str] | None = None) -> int:
         from sage.maintenance import recompute_cloud
 
         return recompute_cloud.main()
+    if command in _READER_COMMANDS:
+        from sage.maintenance import evaluation_reader_cloud
+
+        return evaluation_reader_cloud.main()
     known = ", ".join(
-        ("delete_vault", *_PURGE_COMMANDS, "reabstract", "source_baseline", "recompute")
+        (
+            "delete_vault",
+            *_PURGE_COMMANDS,
+            "reabstract",
+            "source_baseline",
+            "recompute",
+            *_READER_COMMANDS,
+        )
     )
     print(f"refuse: {_ENV_COMMAND} must be one of {known}; got {command!r}.", file=sys.stderr)
     return 2

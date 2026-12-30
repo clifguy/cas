@@ -7,7 +7,7 @@ name: build-images
 # plus latest to the tenant registry. Rollback skips this build. Recovery
 # preparation can build the reviewed earlier source in a separate job.
 #
-# Operator tooling normally checks main CI before dispatching infra.
+# The infra workflow's dispatch job checks that CI tested the commit first.
 # The reusable build runs its own scans and verification.
 on:
   workflow_call:
@@ -21,13 +21,17 @@ on:
         type: string
         default: ''
       write_cache:
-        description: Export the layer cache from this build. The push arm always does.
+        description: Export the layer cache from this build.
         type: boolean
         default: false
       embedding_trial:
         description: Run the real-model embedding contention trial (non-push arm only).
         type: boolean
         default: false
+      scan:
+        description: Scan the images for OS-package vulnerabilities (non-push arm only).
+        type: boolean
+        default: true
     outputs:
       sage_root:
         description: Pushed sage root digest from BuildKit.
@@ -120,10 +124,9 @@ jobs:
       # externalizes state to Postgres (CAS-ADR-042); SAGE_TEST_PG_DSN, set on
       # both steps, points at this throwaway container.
       #
-      # It starts on the push arm too, where nothing consumes it, because
-      # `services:` cannot be conditioned on a workflow input. That is a known
-      # cost of keeping one job rather than splitting the build in two, not an
-      # oversight.
+      # It starts on the push arm too, where nothing uses it, and costs that arm
+      # about 20 seconds. An empty image would keep it from starting there, but
+      # the workflow scanner cannot tell that a conditional image is pinned.
       postgres:
         image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}
         env:
@@ -204,7 +207,7 @@ jobs:
           inputs.push
           && vars.AZURE_CLIENT_ID != ''
           && vars.ACR_LOGIN_SERVER != ''
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -235,13 +238,14 @@ jobs:
             ${{ inputs.push
             && vars.AZURE_CLIENT_ID != ''
             && vars.ACR_LOGIN_SERVER != '' }}
-          # Write the layer cache only from the deploy arm and from a caller
-          # that asks: the scheduled default-branch build. Every arm still reads
-          # it. A pull-request ref's cache scope is readable by nothing else, and
-          # writing from every default-branch push exports fresh blobs for each
-          # changed layer into a fixed 10 GB repository budget; either way the
-          # eviction that buys lands on the entries every other run reads.
-          WRITE_CACHE: ${{ inputs.push || inputs.write_cache }}
+          # Write the layer cache only for a caller that asks: the scheduled
+          # default-branch build. Every arm still reads it. A pull-request ref's
+          # cache scope is readable by nothing else, and each default-branch
+          # write exports fresh blobs for the changed layers into a fixed 10 GB
+          # repository budget; either way the eviction that buys lands on the
+          # entries every other run reads. On the push arm the export would also
+          # hold the deploy open after its image is already in the registry.
+          WRITE_CACHE: ${{ inputs.write_cache }}
         run: |
           set -euo pipefail
           # APT_REFRESH re-resolves the image's apt layer once per UTC day.
@@ -278,13 +282,14 @@ jobs:
             ${{ inputs.push
             && vars.AZURE_CLIENT_ID != ''
             && vars.ACR_LOGIN_SERVER != '' }}
-          # Write the layer cache only from the deploy arm and from a caller
-          # that asks: the scheduled default-branch build. Every arm still reads
-          # it. A pull-request ref's cache scope is readable by nothing else, and
-          # writing from every default-branch push exports fresh blobs for each
-          # changed layer into a fixed 10 GB repository budget; either way the
-          # eviction that buys lands on the entries every other run reads.
-          WRITE_CACHE: ${{ inputs.push || inputs.write_cache }}
+          # Write the layer cache only for a caller that asks: the scheduled
+          # default-branch build. Every arm still reads it. A pull-request ref's
+          # cache scope is readable by nothing else, and each default-branch
+          # write exports fresh blobs for the changed layers into a fixed 10 GB
+          # repository budget; either way the eviction that buys lands on the
+          # entries every other run reads. On the push arm the export would also
+          # hold the deploy open after its image is already in the registry.
+          WRITE_CACHE: ${{ inputs.write_cache }}
         run: |
           set -euo pipefail
           args=(--platform linux/amd64
@@ -314,12 +319,13 @@ jobs:
 
       - name: Scan images for OS-package vulnerabilities
         # Non-push arm only, against the two local tags the builds above loaded.
+        # The caller deploying pushed images scans them itself.
         # OS packages only: the Python packages in each image come from uv.lock,
-        # which the Security workflow's dependency-audit job covers, and the
+        # which the Dependency audit workflow covers, and the
         # SPA's npm dependencies are audited there too. Fails on a HIGH or
         # CRITICAL vulnerability that has a fixed package version, unless
         # .trivyignore.yaml accepts it with a reason and an expiry date.
-        if: ${{ !inputs.push }}
+        if: ${{ !inputs.push && inputs.scan }}
         run: |
           bash deploy/install-trivy.sh
           python3 deploy/release_images.py local

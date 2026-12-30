@@ -65,16 +65,16 @@ for _ in $(seq 1 60); do
 done
 [ -n "$body" ] || { echo "FAIL: /health never became reachable"; docker logs "$name" | tail -40; exit 1; }
 echo "    health body: $body"
-echo "$body" | grep -Eq '"status": *"ok"' || { echo "FAIL: health status not ok"; exit 1; }
-echo "$body" | grep -Eq "\"version\": *\"$version\"" || { echo "FAIL: baked version $version not reported"; exit 1; }
+grep -Eq '"status": *"ok"' <<<"$body" || { echo "FAIL: health status not ok"; exit 1; }
+grep -Eq "\"version\": *\"$version\"" <<<"$body" || { echo "FAIL: baked version $version not reported"; exit 1; }
 echo "    boot + non-loopback bind + health + version OK"
 
 echo "==> BSMK-002: serves the built SPA shell and falls back on a deep link"
 index="$(curl -fsS "http://127.0.0.1:$port/" 2>/dev/null || true)"
-echo "$index" | grep -q '<div id="root">' || { echo "FAIL: / is not the SPA shell"; exit 1; }
-echo "$index" | grep -q '/assets/' || { echo "FAIL: / lacks a built /assets reference"; exit 1; }
+grep -q '<div id="root">' <<<"$index" || { echo "FAIL: / is not the SPA shell"; exit 1; }
+grep -q '/assets/' <<<"$index" || { echo "FAIL: / lacks a built /assets reference"; exit 1; }
 deep="$(curl -fsS "http://127.0.0.1:$port/graph/deadbeef" 2>/dev/null || true)"
-echo "$deep" | grep -q '<div id="root">' || { echo "FAIL: deep link did not fall back to the SPA shell"; exit 1; }
+grep -q '<div id="root">' <<<"$deep" || { echo "FAIL: deep link did not fall back to the SPA shell"; exit 1; }
 echo "    SPA index + deep-link fallback OK"
 
 docker image inspect "$image" --format '==> Image size: {{.Size}} bytes ({{len .RootFS.Layers}} layers)' || true

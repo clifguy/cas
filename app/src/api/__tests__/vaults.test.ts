@@ -39,11 +39,13 @@ describe('listVaults', () => {
     apiGetMock.mockReset();
   });
 
-  it('returns the vaults carried in the list envelope', async () => {
+  it('returns the whole listing, unavailable vaults included', async () => {
     const vaults = [{ id: 'a' }, { id: 'b' }] as unknown as VaultSummary[];
     const served: VaultListResponse = {
       vaults,
       count: 2,
+      unavailable_vaults: [{ id: 'c', reason: 'load_failed' }],
+      inventory_complete: true,
       read_meta: { success: true, body_present: false, server_build: '1.0.0+abc' },
     };
     apiGetMock.mockResolvedValue(served);
@@ -51,6 +53,6 @@ describe('listVaults', () => {
     const result = await listVaults();
 
     expect(apiGetMock).toHaveBeenCalledWith('/sage_vaults');
-    expect(result).toBe(vaults);
+    expect(result).toBe(served);
   });
 });

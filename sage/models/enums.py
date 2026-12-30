@@ -353,6 +353,22 @@ class ReabstractOutcome(StrEnum):
     NO_READABLE_TEXT = "no_readable_text"
 
 
+class VaultUnavailableReason(StrEnum):
+    """Why a vault that exists is not being served.
+
+    The first four are settled at startup, when the vault is skipped; the last
+    two are found by the listing, on a vault that did load. The failure's own
+    text stays in the server log.
+    """
+
+    CONFIGURATION_MISSING = "configuration_missing"
+    CONFIGURATION_INVALID = "configuration_invalid"
+    STORAGE_OUTDATED = "storage_outdated"
+    LOAD_FAILED = "load_failed"
+    STORAGE_ABSENT = "storage_absent"
+    STORAGE_ERROR = "storage_error"
+
+
 class StalenessBasis(StrEnum):
     """Per-edge drift classification in a DriftReport.
 

@@ -1605,15 +1605,14 @@ class GraphStore(ABC):
         order the admitted but never widen them (CAS-ADR-049 Decision 4).
 
         Ordered by match quality first -- a title match above a source-path
-        match -- and then, among matches of equal quality, by salience:
+        match -- and then, among matches of equal quality, by preference:
         documents in a ``demoted_lifecycle_statuses`` state last, then the most
         recent, ties broken on the primary key.
         A document's date for that purpose is its authored ``document_date``,
         falling back to the date it was last modified; one with neither sorts
-        last. Callers truncate this result, so the ordering decides which
-        matches survive the cut, and these terms are what keep that cut
-        reproducible and stop it dropping a document the caller's own ranking
-        would have raised.
+        last. Callers truncate this result and may score by position, so the
+        ordering decides which matches survive the cut and which come first.
+        Preferring the newer of two equally good matches is deliberate.
 
         **Filtering happens here, ahead of the cut.** ``filters`` takes the
         same shape ``query_documents`` accepts and resolves with the same
@@ -1651,7 +1650,7 @@ class GraphStore(ABC):
     ) -> list[Document]:
         """Keyword search over generated semantic abstracts.
 
-        Ordered by the same salience terms the sibling above applies beneath
+        Ordered by the same preference terms the sibling above applies beneath
         its match-quality keys, and for the same reason, but with nothing ahead
         of them. Containment in an abstract admits a document and says nothing
         about how well it matched, so there is no quality signal to rank the

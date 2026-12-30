@@ -79,19 +79,19 @@ for _ in $(seq 1 60); do
 done
 [ -n "$body" ] || { echo "FAIL: /health never became reachable"; docker logs "$name" | tail -40; exit 1; }
 echo "    health body: $body"
-echo "$body" | grep -Eq '"status": *"ok"' || { echo "FAIL: health status not ok"; exit 1; }
-echo "$body" | grep -Eq "\"version\": *\"$version\"" || { echo "FAIL: baked version $version not reported"; exit 1; }
+grep -Eq '"status": *"ok"' <<<"$body" || { echo "FAIL: health status not ok"; exit 1; }
+grep -Eq "\"version\": *\"$version\"" <<<"$body" || { echo "FAIL: baked version $version not reported"; exit 1; }
 echo "    boot + non-loopback bind + health + version OK"
 
 echo "==> SMK-001b: build identity baked, banner reports it"
 logs="$(docker logs "$name" 2>&1)"
 if [ "$identity" = "unknown" ]; then
-  echo "$logs" | grep -q "build identity unavailable" \
+  grep -q "build identity unavailable" <<<"$logs" \
     || { echo "FAIL: expected degraded-identity banner hint not found"; exit 1; }
 else
-  echo "$logs" | grep -Fq "build $identity" \
+  grep -Fq "build $identity" <<<"$logs" \
     || { echo "FAIL: banner does not report baked identity $identity"; exit 1; }
-  echo "$logs" | grep -q "build identity unavailable" \
+  grep -q "build identity unavailable" <<<"$logs" \
     && { echo "FAIL: banner reports identity unavailable despite baked stamp"; exit 1; }
 fi
 echo "    startup banner build identity OK"

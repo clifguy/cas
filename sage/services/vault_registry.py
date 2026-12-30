@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,12 +32,16 @@ from sage.api.errors import (
     VaultConfigValidationError,
     VaultMigrationInFlightError,
     VaultNotFoundError,
+    VaultUnavailableError,
 )
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig, without_null_retired_sections
 from sage.models.edge_registry import EdgeTypeRegistry
+from sage.models.enums import VaultUnavailableReason
 from sage.models.schemas import (
+    VAULT_ID_PATTERN,
     CreateVaultRequest,
     ReloadVaultResponse,
+    UnavailableVault,
     VaultAdapterInfo,
     VaultDocTypeEntry,
     VaultLifecycleState,
@@ -87,6 +92,81 @@ class VaultRegistryService:
         self._registry = registry
         self._initialize_services = initialize_services
         self._create_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+        self.forget_startup()
+
+    def forget_startup(self) -> None:
+        """Drop what a startup recorded; the service outlives an app's lifespan."""
+        self._skipped: dict[str, VaultUnavailableReason] = {}
+        self._inventory_complete = True
+
+    def record_unread_inventory(self) -> None:
+        """Note that startup could not enumerate the vaults."""
+        self._inventory_complete = False
+
+    async def record_skipped(self, vault_id: str, failure: Exception | None = None) -> None:
+        """Note that startup left ``vault_id`` out, and why.
+
+        ``failure`` is what loading the vault raised; without one, the vault's
+        schema was never a candidate for loading. A schema that holds no vault,
+        or that is named as no vault can be, is not recorded.
+        """
+        if not re.fullmatch(VAULT_ID_PATTERN, vault_id):
+            return
+        if isinstance(failure, (*CONFIG_FAILURES, VaultConfigValidationError)):
+            reason = VaultUnavailableReason.CONFIGURATION_INVALID
+        elif failure is not None:
+            reason = VaultUnavailableReason.LOAD_FAILED
+        else:
+            try:
+                stored = await self._provisioner().read_vault_config(vault_id)
+            except Exception:
+                logger.exception("Could not read the configuration of vault %s", vault_id)
+                reason = VaultUnavailableReason.LOAD_FAILED
+            else:
+                reason = (
+                    VaultUnavailableReason.CONFIGURATION_MISSING
+                    if stored is None
+                    else VaultUnavailableReason.STORAGE_OUTDATED
+                )
+        self._skipped[vault_id] = reason
+        if await self._skipped_reason(vault_id) is None:
+            self._skipped.pop(vault_id, None)
+
+    async def _skipped_reason(self, vault_id: str) -> VaultUnavailableReason | None:
+        """Return why startup skipped ``vault_id``, if it still exists and is not served.
+
+        Deletion and restore run in other processes, so each answer checks the
+        storage. The record outlives an absence, since a vault put back is still
+        not served. A check that fails does not hide the vault.
+        """
+        if vault_id in self._skipped and vault_id not in self._registry:
+            try:
+                held = await self._provisioner().holds_vault(vault_id)
+            except Exception:
+                logger.exception("Could not check whether vault %s still exists", vault_id)
+                held = True
+            if not held:
+                return None
+        # Read after the check, during which the vault may have been installed.
+        if vault_id in self._registry:
+            self._skipped.pop(vault_id, None)
+        return self._skipped.get(vault_id)
+
+    async def resolve(self, vault_id: str) -> SAGEServices:
+        """Return the services for ``vault_id``, or raise the one refusal for it.
+
+        Every request surface resolves a vault here (CAS-ADR-052). A served
+        vault is returned without suspending.
+
+        Raises:
+            VaultUnavailableError: the vault exists but startup skipped it.
+            VaultNotFoundError: no vault with this id is known.
+        """
+        if vault_id not in self._registry:
+            reason = await self._skipped_reason(vault_id)
+            if reason is not None:
+                raise VaultUnavailableError(vault_id, reason)
+        return self.installed_services(vault_id)
 
     @asynccontextmanager
     async def _creating(self, vault_id: str) -> AsyncIterator[None]:
@@ -201,23 +281,27 @@ class VaultRegistryService:
             "abstraction": {"enabled": False},
         }
 
-    async def list_vaults(self) -> list[VaultSummary]:
-        """Return all vaults registered with the running SAGE instance.
+    async def vault_list(self) -> VaultListResponse:
+        """Return every vault known to the running SAGE instance.
 
-        Resilient per vault: a vault is skipped from the listing (and logged)
+        Resilient per vault: a vault is listed as unavailable (and logged)
         when its backing store errors OR when the storage-presence probe says
         its durable backing is gone -- one dead vault never fails the whole
-        listing. Mirrors the log-and-drop discipline of the startup discovery
-        loop. The explicit probe matters because an out-of-band teardown does
-        not reliably error: the per-vault search_path can resolve the store's
-        unqualified table names against a later entry, so a torn-down vault's
-        queries may keep succeeding against tables that are not its own.
+        listing. Vaults that startup skipped are listed with them. The explicit
+        probe matters because an out-of-band teardown does not reliably error:
+        the per-vault search_path can resolve the store's unqualified table
+        names against a later entry, so a torn-down vault's queries may keep
+        succeeding against tables that are not its own.
 
         Self-healing: if durable backing is absent and there is no stored
-        configuration, evict the vault. Failures probing the configuration
-        leave the services in place.
+        configuration, evict the vault and do not report it. Failures probing
+        the configuration leave the services in place.
+
+        The answer spans every vault, so its read markers name the build that
+        answered and no one vault's configuration (CAS-ADR-055).
         """
         results: list[VaultSummary] = []
+        unavailable: dict[str, VaultUnavailableReason] = {}
         # Snapshot: an eviction below mutates self._registry mid-iteration.
         for vault_id, services in list(self._registry.items()):
             try:
@@ -236,7 +320,9 @@ class VaultRegistryService:
                     )
                     continue
                 logger.error("Skipping vault %s from the listing: durable backing absent", vault_id)
+                reason = VaultUnavailableReason.STORAGE_ABSENT
             except Exception:
+                reason = VaultUnavailableReason.STORAGE_ERROR
                 logger.exception(
                     "Skipping vault %s from the listing: backing store error", vault_id
                 )
@@ -245,6 +331,8 @@ class VaultRegistryService:
                 if await self._provisioner().read_vault_config(vault_id) is None:
                     await self._evict(vault_id)
                     logger.warning("Evicted vault %s: no stored configuration", vault_id)
+                else:
+                    unavailable[vault_id] = reason
             except (VaultMigrationInFlightError, PipelineWorkInFlightError) as exc:
                 logger.warning(
                     "Vault %s has no stored configuration but a call is running on it (%s); "
@@ -254,16 +342,20 @@ class VaultRegistryService:
                 )
             except Exception:
                 logger.exception("Registry reconcile for vault %s failed; left in place", vault_id)
-        return results
-
-    async def vault_list(self) -> VaultListResponse:
-        """Return the registered vaults as a read response.
-
-        The answer spans every vault, so its read markers name the build that
-        answered and no one vault's configuration (CAS-ADR-055).
-        """
-        vaults = await self.list_vaults()
-        return VaultListResponse(vaults=vaults, count=len(vaults))
+                unavailable[vault_id] = reason
+        for vault_id in list(self._skipped):
+            skipped = await self._skipped_reason(vault_id)
+            if skipped is not None:
+                unavailable[vault_id] = skipped
+        return VaultListResponse(
+            vaults=results,
+            count=len(results),
+            unavailable_vaults=[
+                UnavailableVault(id=vault_id, reason=reason)
+                for vault_id, reason in sorted(unavailable.items())
+            ],
+            inventory_complete=self._inventory_complete,
+        )
 
     @staticmethod
     def _provisioner() -> VaultStorageProvisioner:
@@ -279,7 +371,11 @@ class VaultRegistryService:
         """
         services = self._registry.get(vault_id)
         if services is None:
-            raise VaultNotFoundError(vault_id, available_vaults=self._registry)
+            raise VaultNotFoundError(
+                vault_id,
+                available_vaults=self._registry,
+                inventory_complete=self._inventory_complete,
+            )
         return services
 
     async def _evict(self, vault_id: str) -> None:
@@ -489,7 +585,7 @@ class VaultRegistryService:
             install_vault_in_registry,
         )
 
-        old = self.installed_services(vault_id)
+        old = await self.resolve(vault_id)
         config = old.config
         generation = None
         vocabulary = None

@@ -301,23 +301,28 @@ only evidence that something else wrote to the store.
 
 ## MPI-013: a forced re-delivery does not launder a drifted copy
 
-**Artifact:** `sage/services/ingestion.py` (the force branch's conditional
-`stored_content_hash` refresh)
+**Artifact:** `sage/services/ingestion.py` (`_refuse_uncovered_indexing`,
+`_continue_over_rewritten_copy`)
 **Category:** mcp_tool, profile_invariance, import, integrity
 
-**Precondition:** as MPI-012.
+**Precondition:** as MPI-012, with the first ingest's background work settled
+before the copy is altered.
 
 **Input:** `ingest_document` again with the original bytes, `force=true`.
 
-**Expected:** success, same `source_path`, and the audit *still* reports one
-`hash_mismatch`; the reported `expected_content_hash` equals the document's
-recorded `stored_content_hash`.
+**Expected:** refused as `processing_allowance_unavailable`, naming the
+document, allowance `abstract` and reason `changed`. The document's
+`source_path` and `stored_content_hash` are unchanged, and the audit *still*
+reports one `hash_mismatch` whose `expected_content_hash` equals that recorded
+digest.
 
-**Anti-coincidental-pass:** the audit is asserted **red**, which is the claim.
-The rival this excludes — refreshing the as-stored digest unconditionally on the
-force branch — leaves the audit green while changing nothing else observable,
-so without this assertion it is invisible. Note what this test does *not* claim:
-a forced re-ingest does not repair the drift, and is not meant to. Repair is a
+**Anti-coincidental-pass:** the wait is part of the scenario. The refusal
+compares against the scope the first ingest's background work records, so a
+second call that overtakes that work is accepted instead, and the outcome would
+depend on timing. The audit is asserted **red**, over a copy asserted to have
+been altered. The refusal comes before the digest would be written, so this
+scenario cannot see a refresh on the accepted path; MPI-022 covers that. A
+forced re-ingest does not repair the drift, and is not meant to. Repair is a
 separate operation the operator invokes on purpose (MPI-017); keeping it off the
 ingest path is deliberate, since an ingest that silently restored would erase
 the operator's evidence that something else wrote to the store. A forced
@@ -386,9 +391,8 @@ call to be refused against, and the test would pass or fail by timing.
 **Anti-coincidental-pass:** the deletion is asserted, so the presence check is
 the only thing between this call and a reuse onto a path holding nothing.
 Mutating the guard away leaves no copy at the returned path and fails the final
-presence assertion. This is the third fall-through condition in
-`_retain_or_reuse`; the other two (no document with these bytes, and a stored
-copy whose digest differs) are covered by MPI-009 and MPI-014.
+presence assertion. The fall-through in `_retain_or_reuse` when no document
+holds these bytes is covered by MPI-009.
 
 ## MPI-017: an explicit restore repairs a drifted copy under either binding
 
@@ -520,6 +524,9 @@ write_to_path=...)`.
 
 **Input:** `ingest_document` of the downloaded file, then the same call with
 `force: true`, once unpinned and once with `document_id` naming the document.
+The background work of each accepted call is settled before the next begins; a
+forced call that meets a document still being processed may be refused as
+`vault_source_store_unavailable`, which is retryable and not under test here.
 
 **Expected:**
 - On **both** legs the plain re-ingest is refused as `duplicate_content`
@@ -535,3 +542,26 @@ delivered bytes; with a store that kept them verbatim, a lookup on the
 delivered digest alone would pass. The filesystem leg asserts the opposite
 outcome for both calls rather than skipping, so a refusal keyed on anything
 but a real divergence fails there.
+
+## MPI-022: an accepted forced re-delivery does not launder a drifted copy
+
+**Artifact:** `sage/services/ingestion.py` (the force branch's conditional
+`stored_content_hash` refresh)
+**Category:** mcp_tool, profile_invariance, import, integrity
+
+**Precondition:** as MPI-013.
+
+**Input:** `ingest_document` again with the original bytes, `force=true`, and an
+adapter `config` that differs from the document's. Naming another configuration
+is a decision to process the document again, so it opens fresh allowances.
+
+**Expected:** success on the same document, whose `adapter_config` is now the
+one named. Its `source_path` and `stored_content_hash` are unchanged, and the
+audit *still* reports one `hash_mismatch` whose `expected_content_hash` equals
+that recorded digest.
+
+**Anti-coincidental-pass:** the recorded configuration shows the call rewrote
+the record, so the unchanged digest is not the result of a refusal. The rival
+this excludes — refreshing the as-stored digest whether or not the call wrote
+the source — moves the recorded digest and leaves the audit green, and each is
+asserted against.

@@ -235,7 +235,7 @@ inside the image's vault root. Any caller the edge admits can do it: an
 MCP client on the maintenance surface calls `create_vault` with the
 file's content as `config`, or a script posts it to the REST route. The
 edge admits a member of the SAGE access group and an application that
-holds the `Sage.Reader` role
+holds the `Sage.ReadWrite` role
 ([`entra-app-registrations.md`](entra-app-registrations.md), *Gating the
 SAGE resource*); a signed-in member mints the token with the Azure CLI,
 which that bootstrap pre-authorizes. For the REST route, mint a bearer

@@ -1649,12 +1649,14 @@ class StackAuthConfig(BaseModel):
         ),
     )
     required_roles: list[str] = Field(
-        default_factory=lambda: ["Sage.Reader"],
+        default_factory=lambda: ["Sage.ReadWrite", "Sage.Reader"],
         description=(
             "Application roles (the token's 'roles' claim) of which an "
             "accepted token may instead carry at least one -- the app-only "
-            "complement to 'required_scopes'. An empty list disables "
-            "role-based acceptance."
+            "complement to 'required_scopes'. An accepted role authorizes "
+            "reads and writes alike, on every surface. The default accepts "
+            "'Sage.Reader', the former name of 'Sage.ReadWrite', while tenants "
+            "rename it. An empty list disables role-based acceptance."
         ),
     )
     client_names: dict[str, str] = Field(
@@ -1948,6 +1950,28 @@ class DocTypeEntry(BaseModel):
             "`tier3_unique_constraint_inactive`. Clean declarations are "
             "enforced from the config write, on vault load and by "
             "`migrate_vault`."
+        ),
+    )
+    split_paragraphs: bool = Field(
+        default=False,
+        description=(
+            "Store each paragraph of this doc_type's documents as a passage of "
+            "its own, with its own embedding, instead of one passage per "
+            "heading section. Use it where one section covers several subjects, "
+            "such as diary entries or running notes. It costs one vector per "
+            "paragraph, so a long document reaches its embedding allowance "
+            "sooner, and a quoted phrase or an exclusion in a keyword query is "
+            "met within one paragraph. What reads of a document or section "
+            "return is unchanged, as are Excel passages. A blank line ends a "
+            "paragraph, and Word and PowerPoint paragraphs count as they are. "
+            "Paragraphs recognized in an image count too. Each row of a CSV "
+            "file, and each record or top-level group of a JSON, YAML or TOML "
+            "file, becomes a passage. Text read from a PDF marks no paragraphs, "
+            "so it is split mainly where a page ends. The type a document has "
+            "when it is processed decides. A later change to this setting or to "
+            "the document's type leaves its passages as they are until "
+            "`recompute_pipeline`, which needs a `reprocessing_decision` where "
+            "the change alters how the document is split."
         ),
     )
 

@@ -1,13 +1,29 @@
 # CAS workflow distribution
 
-Build with shared workflow release `workflows-2026-12-21-e56a3ce`
-(`e56a3ced84b4d47a735531816c34257260600f48`), which supplies the `cohort`
-operation and the phase commands with their launch check. Use the shared packager with
+Build with shared workflow release `workflows-2026-12-28-6054976`
+(`6054976674e1bfab099a462f0d86d32f6b96315e`), which supplies the v3 phase selector,
+joint feasibility and diagnosis while retaining cohort launch verification. Use the shared packager with
 `--declaration docs/development/distribution/composition.json --source cas=<candidate-root>`. The shared root is the packager checkout. This adds next and one shared smoke-test router plus complete project-owned deploy, Azure-review and cohort entry-point components. Canonical procedures and references remain in this CAS repository and must be delivered at the same reviewed revision; the skill installer does not install repository documents. Their required bindings fail closed when missing. The historical repository-overlay declaration under proposed is not the skill-folder installer input.
 
 The complete bundle retains the eleven shared core skills and the independently managed personal SAGE dependency selected below. No generated installed bundle is tracked. Build/verify and a disposable install/rollback establish packaging, not authority activation.
 
+## Phase selection and diagnosis rollback
+
+Return to `workflows-2026-12-21-e56a3ce` (`e56a3ced84b4d47a735531816c34257260600f48`)
+only with owner authorization. That release supports cohort launch but lacks the
+[phase dependencies](../operations/references/dependencies.md). Finish affected
+work or agree a stopping point with the owner. Preserve grants, cycle counts,
+diagnoses and handoffs. Restore the matching prior CAS instructions and tests
+together with the prior pin. For each changed installation verify destination
+drift and the exact preceding package before using the logged transaction's
+`rollback`. Stop on divergence. Run `verify`, repeat personal SAGE preflight
+and fresh operation resolution on each restored layout, and record the result.
+A source-only change leaves installations untouched.
+
 ## Cohort launch pin and rollback
+
+The following earlier transition concerns adopting the launch check at
+`workflows-2026-12-21-e56a3ce`. Its rollback removes that check.
 
 The [cohort procedure](../operations/cohort.md) depends on two files the pinned release carries in
 `project-policy`: `references/cohort-launch.md` and `scripts/cohort_launch.py`. The previous pin,
@@ -56,9 +72,9 @@ live deployment/cohort/service acceptance. Packaging alone proves none of those.
 ## Personal SAGE dependency
 
 New CAS consumer packages select the shared personal dependency contract. Use the
-shared release pinned above and the CAS package from `005f201397e35cfc13022e3c8448dd1c5b8696fd`, whose manifest
-SHA-256 is `3e3d23b009d1aa4644b810c5488cd27c747936e353fa81bce863b3ac4ce4a2fa`
-and whose recorded `cas_release` is `v3.12.0-6-g005f2013`.
+shared release pinned above and the CAS package from `bedafcf61ba63f905ad56a50c8fbcca3d5c76d29`, whose manifest
+SHA-256 is `f66605eecc22dcc63fae62c1da6ab5e4a1397f5027eaccb6557cabe858813a99`
+and whose recorded `cas_release` is `v3.17.0-1-gbedafcf6`.
 Rebuild it from a clone that carries the release tags: the manifest records
 `git describe --tags`, so a tagless clone of the same commit, or a git configured
 for a different commit-abbreviation length (`core.abbrev`), yields a different
@@ -74,7 +90,7 @@ From the compatible shared source, with absolute paths supplied explicitly:
 python scripts/package_workflow_bundle.py "$OUTPUT" --platform codex \
   --declaration "$CAS/docs/development/distribution/composition.json" \
   --source "cas=$CAS" --sage-personal-manifest "$SAGE_PACKAGE/manifest.json" \
-  --sage-manifest-sha256 3e3d23b009d1aa4644b810c5488cd27c747936e353fa81bce863b3ac4ce4a2fa
+  --sage-manifest-sha256 f66605eecc22dcc63fae62c1da6ab5e4a1397f5027eaccb6557cabe858813a99
 python scripts/package_workflow_bundle.py "$OUTPUT" --verify
 ```
 

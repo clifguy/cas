@@ -11,7 +11,11 @@ from sage.adapters.interfaces import LEGACY_DOCUMENT_HEADER_CHUNK_INDEX
 from sage.services.document_surface import compose_document_surface, embedding_text
 from sage.services.passage_division import redivide_stored
 from sage.services.passage_split import SECTION_SEPARATOR
-from sage.services.selective_embedding import reindex_passages, title_tokens
+from sage.services.selective_embedding import (
+    paragraphs_were_split,
+    reindex_passages,
+    title_tokens,
+)
 from sage.storage.postgres.graph_store import PostgresGraphStore
 
 
@@ -39,7 +43,8 @@ async def rebuild(pool, provider, document_ids):
             ).fetchone()
         doc = await graph.get_document(key)
         stored = await store.get_all_chunks(key)
-        passages = redivide_stored(provider, key, stored)
+        split = paragraphs_were_split(doc.processing_coverage)
+        passages = redivide_stored(provider, key, stored, split_paragraphs=split)
         if passages is None:
             passages = stored
             marks[key].append("not_redivided")
@@ -49,6 +54,8 @@ async def rebuild(pool, provider, document_ids):
             marks[key].append("no_stored_configuration")
         else:
             configuration = json.loads(evidence.identity.configuration_json)
+        if split:
+            configuration["split_paragraphs"] = True
         await reindex_passages(store, provider, doc, passages, configuration=configuration)
         surface = compose_document_surface(key, doc)
         text = embedding_text(surface)

@@ -503,8 +503,8 @@ check_edge_cors_preflight() {
   http_options "$SAGE_BASE_URL/mcp"
   local mcp_code="$HTTP_CODE" mcp_hdrs="$HTTP_HEADERS"
   local reg_cors=no mcp_cors=no
-  printf '%s' "$reg_hdrs" | grep -qi 'access-control-allow-origin' && reg_cors=yes
-  printf '%s' "$mcp_hdrs" | grep -qi 'access-control-allow-origin' && mcp_cors=yes
+  grep -qi 'access-control-allow-origin' <<<"$reg_hdrs" && reg_cors=yes
+  grep -qi 'access-control-allow-origin' <<<"$mcp_hdrs" && mcp_cors=yes
   if _is_2xx "$reg_code" && _is_2xx "$mcp_code" && [ "$reg_cors" = yes ] && [ "$mcp_cors" = yes ]; then
     DETAIL_MSG="OPTIONS /register $reg_code and /mcp $mcp_code carry Access-Control-Allow-* (preflight answered before the JWT gate)"
     return 0
@@ -537,8 +537,8 @@ check_edge_dcr_registration() {
     '{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none","grant_types":["authorization_code"],"response_types":["code"]}'
   local code="$HTTP_CODE" body="$HTTP_BODY"
   local ruris=no scope_ok=no
-  printf '%s' "$body" | grep -qE '"redirect_uris"[[:space:]]*:[[:space:]]*\[[[:space:]]*"' && ruris=yes
-  printf '%s' "$body" | grep -qE '"scope"[[:space:]]*:[[:space:]]*"[^"]*/Sage\.Access[[:space:]"]' && scope_ok=yes
+  grep -qE '"redirect_uris"[[:space:]]*:[[:space:]]*\[[[:space:]]*"' <<<"$body" && ruris=yes
+  grep -qE '"scope"[[:space:]]*:[[:space:]]*"[^"]*/Sage\.Access[[:space:]"]' <<<"$body" && scope_ok=yes
   if _is_2xx "$code" && [ "$ruris" = yes ] && [ "$scope_ok" = yes ]; then
     DETAIL_MSG="/register $code returns non-empty redirect_uris and a resource-qualified scope (a standards MCP client can complete DCR)"
     return 0
@@ -571,14 +571,11 @@ check_edge_resource_identity() {
   http_get "$SAGE_BASE_URL/.well-known/oauth-protected-resource"
   local prm_body="$HTTP_BODY"
   local res_ok=no prm_scope_ok=no reg_scope_ok=no
-  printf '%s' "$prm_body" \
-    | grep -qE "\"resource\"[[:space:]]*:[[:space:]]*\"${esc_base}\"" && res_ok=yes
-  printf '%s' "$prm_body" \
-    | grep -qE "\"${esc_base}/Sage\.Access\"" && prm_scope_ok=yes
+  grep -qE "\"resource\"[[:space:]]*:[[:space:]]*\"${esc_base}\"" <<<"$prm_body" && res_ok=yes
+  grep -qE "\"${esc_base}/Sage\.Access\"" <<<"$prm_body" && prm_scope_ok=yes
   http_post "$SAGE_BASE_URL/register" \
     '{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none","grant_types":["authorization_code"],"response_types":["code"]}'
-  printf '%s' "$HTTP_BODY" \
-    | grep -qE "\"scope\"[[:space:]]*:[[:space:]]*\"${esc_base}/Sage\.Access[[:space:]\"]" && reg_scope_ok=yes
+  grep -qE "\"scope\"[[:space:]]*:[[:space:]]*\"${esc_base}/Sage\.Access[[:space:]\"]" <<<"$HTTP_BODY" && reg_scope_ok=yes
   if [ "$res_ok" = yes ] && [ "$prm_scope_ok" = yes ] && [ "$reg_scope_ok" = yes ]; then
     DETAIL_MSG="advertised resource, scopes_supported, and /register scope all carry $SAGE_BASE_URL (identity coherent with the public host)"
     return 0
@@ -604,11 +601,10 @@ check_edge_advertises_offline_access() {
   fi
   http_get "$SAGE_BASE_URL/.well-known/oauth-protected-resource"
   local prm_ok=no reg_ok=no
-  printf '%s' "$HTTP_BODY" | grep -qE '"offline_access"' && prm_ok=yes
+  grep -qE '"offline_access"' <<<"$HTTP_BODY" && prm_ok=yes
   http_post "$SAGE_BASE_URL/register" \
     '{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none","grant_types":["authorization_code"],"response_types":["code"]}'
-  printf '%s' "$HTTP_BODY" \
-    | grep -qE '"scope"[[:space:]]*:[[:space:]]*"[^"]*offline_access' && reg_ok=yes
+  grep -qE '"scope"[[:space:]]*:[[:space:]]*"[^"]*offline_access' <<<"$HTTP_BODY" && reg_ok=yes
   if [ "$prm_ok" = yes ] && [ "$reg_ok" = yes ]; then
     DETAIL_MSG="scopes_supported and the /register scope both advertise offline_access (a standards MCP client requests a refresh token)"
     return 0
@@ -622,7 +618,7 @@ check_edge_advertises_grant_types() {
   # acts and never attempts a grant the resource does not advertise, so an
   # unadvertised grant is indistinguishable from an unsupported one. The edge
   # honors two: authorization_code for the interactive browser flow, and
-  # client_credentials for machine callers bearing the Sage.Reader app role
+  # client_credentials for machine callers bearing the Sage.ReadWrite app role
   # (CAS-ADR-042). Each is asserted on its own rather than as one match over the
   # whole array, so dropping either -- while the document keeps 200ing and every
   # other edge check stays green -- is caught here instead of sliding through.
@@ -637,8 +633,8 @@ check_edge_advertises_grant_types() {
   # in another field, or in a neighbouring array, cannot credit this check.
   grants="$(printf '%s' "$HTTP_BODY" \
     | sed -n 's/.*"grant_types_supported"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p')"
-  printf '%s' "$grants" | grep -qE '"authorization_code"' && ac_ok=yes
-  printf '%s' "$grants" | grep -qE '"client_credentials"' && cc_ok=yes
+  grep -qE '"authorization_code"' <<<"$grants" && ac_ok=yes
+  grep -qE '"client_credentials"' <<<"$grants" && cc_ok=yes
   if [ "$as_code" = 200 ] && [ "$ac_ok" = yes ] && [ "$cc_ok" = yes ]; then
     DETAIL_MSG="grant_types_supported advertises authorization_code and client_credentials (a conformant client can reach the machine-to-machine leg, not just the interactive one)"
     return 0
@@ -674,11 +670,11 @@ check_edge_serves_openapi_spec() {
     DETAIL_MSG="/openapi.json returned $spec_code unauthenticated; a caller still needs a token to read the document that says how to obtain one (check the SAGE auth exemption and the APIM operation policy)"
     return 1
   fi
-  if ! printf '%s' "$spec_body" | grep -qE '"title"[[:space:]]*:[[:space:]]*"SAGE Core API"'; then
+  if ! grep -qE '"title"[[:space:]]*:[[:space:]]*"SAGE Core API"' <<<"$spec_body"; then
     DETAIL_MSG="/openapi.json 200 but the body is not the SAGE Core API document (some other surface answered at that path)"
     return 1
   fi
-  if ! printf '%s' "$spec_body" | grep -qE '"entraBearer"'; then
+  if ! grep -qE '"entraBearer"' <<<"$spec_body"; then
     DETAIL_MSG="/openapi.json 200 but declares no entraBearer security scheme; the document never states how to authenticate (image predates the declaration)"
     return 1
   fi
@@ -688,7 +684,7 @@ check_edge_serves_openapi_spec() {
   # built without them serves a document that looks complete -- every path
   # present, every explanation gone -- which a status code cannot distinguish
   # from a healthy one. The no-delete invariant stands in for the whole block.
-  if ! printf '%s' "$spec_body" | grep -qF 'Documents are never deleted'; then
+  if ! grep -qF 'Documents are never deleted' <<<"$spec_body"; then
     DETAIL_MSG="/openapi.json 200 but carries none of the authored prose; the served document is the generated skeleton (check that the API specifications are in the image)"
     return 1
   fi
@@ -705,7 +701,7 @@ check_edge_serves_openapi_spec() {
     DETAIL_MSG="/openapi.json answered $HTTP_CODE to an Origin-bearing GET, expected 200; the schema document is not reachable from a browser context"
     return 1
   fi
-  if ! printf '%s' "$HTTP_HEADERS" | grep -qi 'access-control-allow-origin'; then
+  if ! grep -qi 'access-control-allow-origin' <<<"$HTTP_HEADERS"; then
     DETAIL_MSG="/openapi.json 200 to an Origin-bearing GET but the response carries no Access-Control-Allow-Origin; a browser-context reader cannot load the document (the publishing operation skips the API-level policy, so it needs its own CORS block)"
     return 1
   fi
@@ -744,12 +740,10 @@ check_edge_mount_discovery() {
     local challenge_ok=no
     # The closing quote anchors exactness: the /mcp challenge must point at
     # .../oauth-protected-resource/mcp", never the root doc or another mount's.
-    printf '%s' "$HTTP_HEADERS" \
-      | grep -qE "resource_metadata=\"${esc_base}/\.well-known/oauth-protected-resource${mount}\"" && challenge_ok=yes
+    grep -qE "resource_metadata=\"${esc_base}/\.well-known/oauth-protected-resource${mount}\"" <<<"$HTTP_HEADERS" && challenge_ok=yes
     http_get "$SAGE_BASE_URL/.well-known/oauth-protected-resource$mount"
     local doc_code="$HTTP_CODE" doc_res_ok=no
-    printf '%s' "$HTTP_BODY" \
-      | grep -qE "\"resource\"[[:space:]]*:[[:space:]]*\"${esc_base}${mount}\"" && doc_res_ok=yes
+    grep -qE "\"resource\"[[:space:]]*:[[:space:]]*\"${esc_base}${mount}\"" <<<"$HTTP_BODY" && doc_res_ok=yes
     [ "$challenge_ok" = yes ] && [ "$doc_code" = 200 ] && [ "$doc_res_ok" = yes ] || ok=no
     detail="$detail $mount(challenge=$challenge_ok doc=$doc_code resource=$doc_res_ok)"
   done
@@ -923,7 +917,7 @@ check_mcp_admin_retired() {
   for path in /mcp_admin /mcp_admin/ /mcp_admin/sse /.well-known/oauth-protected-resource/mcp_admin; do
     for token in "" "$AUTH_TOKEN"; do
       http_get "$SAGE_BASE_URL$path" "$token"
-      if [ "$HTTP_CODE" != 404 ] || printf '%s' "$HTTP_HEADERS" | grep -qi 'resource_metadata='; then
+      if [ "$HTTP_CODE" != 404 ] || grep -qi 'resource_metadata=' <<<"$HTTP_HEADERS"; then
         DETAIL_MSG="retired path $path must return 404 without an OAuth resource challenge (got $HTTP_CODE)"
         return 1
       fi
@@ -962,7 +956,7 @@ check_edge_authn_backend() {
   body="$(printf '%s' "$HTTP_BODY" | sed -e 's/^[[:space:]]*//')"
   case "$body" in
     \{*)
-      if printf '%s' "$body" | grep -q '"vaults"'; then
+      if grep -q '"vaults"' <<<"$body"; then
         DETAIL_MSG="authenticated request reached backend: 200 + vault list (backend-shaped, not a canned edge 200)"
         return 0
       fi
@@ -975,7 +969,7 @@ check_edge_authn_backend() {
 check_liveness() {
   http_get "$SAGE_BASE_URL/health"
   if [ "$HTTP_CODE" = 200 ] \
-    && printf '%s' "$HTTP_BODY" | grep -qE '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+    && grep -qE '"status"[[:space:]]*:[[:space:]]*"ok"' <<<"$HTTP_BODY"; then
     DETAIL_MSG="/health 200 status=ok (process up; store-free, not vault/store readiness)"
     return 0
   fi
@@ -998,11 +992,11 @@ check_ocr_capability() {
     return 1
   fi
   local missing=""
-  printf '%s' "$HTTP_BODY" | grep -qE '"ocrmypdf"[[:space:]]*:[[:space:]]*true' \
+  grep -qE '"ocrmypdf"[[:space:]]*:[[:space:]]*true' <<<"$HTTP_BODY" \
     || missing="$missing ocrmypdf"
-  printf '%s' "$HTTP_BODY" | grep -qE '"tesseract"[[:space:]]*:[[:space:]]*true' \
+  grep -qE '"tesseract"[[:space:]]*:[[:space:]]*true' <<<"$HTTP_BODY" \
     || missing="$missing tesseract"
-  printf '%s' "$HTTP_BODY" | grep -qE '"ghostscript"[[:space:]]*:[[:space:]]*true' \
+  grep -qE '"ghostscript"[[:space:]]*:[[:space:]]*true' <<<"$HTTP_BODY" \
     || missing="$missing ghostscript"
   if [ -n "$missing" ]; then
     DETAIL_MSG="/health OCR capability missing or false:$missing (image lacks the OCR toolchain or predates the ocr field)"
@@ -1024,7 +1018,7 @@ check_transfer_upload_gate() {
     return 1
   fi
   http_put_transfer_probe "$SAGE_BASE_URL/upload" "preflight-probe.invalid"
-  if [ "$HTTP_CODE" = 410 ] && printf '%s' "$HTTP_BODY" | grep -q 'transfer_token_invalid'; then
+  if [ "$HTTP_CODE" = 410 ] && grep -q 'transfer_token_invalid' <<<"$HTTP_BODY"; then
     DETAIL_MSG="/upload 410 transfer_token_invalid unauth (operation live, jwt skipped, app token gate answered)"
     return 0
   fi
@@ -1045,7 +1039,7 @@ check_transfer_download_gate() {
     return 1
   fi
   http_get_transfer_probe "$SAGE_BASE_URL/download/preflightprobe" "preflight-probe.invalid"
-  if [ "$HTTP_CODE" = 410 ] && printf '%s' "$HTTP_BODY" | grep -q 'transfer_token_invalid'; then
+  if [ "$HTTP_CODE" = 410 ] && grep -q 'transfer_token_invalid' <<<"$HTTP_BODY"; then
     DETAIL_MSG="/download/{id} 410 transfer_token_invalid unauth (operation live, jwt skipped, app token gate answered)"
     return 0
   fi
@@ -1313,9 +1307,9 @@ resolve_probe_vault() {
   [ -n "$(get_result vault_load)" ] && return 0
   http_get "$SAGE_BASE_URL/sage_vaults" "$AUTH_TOKEN"
   [ "$HTTP_CODE" = 200 ] || return 0
-  PROBE_VAULT_ID="$(printf '%s' "$HTTP_BODY" \
-    | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 \
-    | sed -E 's/.*"([^"]*)"$/\1/')"
+  local ids
+  ids="$(vault_ids)" || return 0
+  PROBE_VAULT_ID="${ids%%$'\n'*}"
   return 0
 }
 
@@ -1359,14 +1353,14 @@ sweep_get() { # url label marker what [tolerated-status] [tolerated-error-marker
   http_get "$1" "$AUTH_TOKEN"
   if [ "$HTTP_CODE" != 200 ]; then
     if [ -n "$tolerated_status" ] && [ "$HTTP_CODE" = "$tolerated_status" ] &&
-      printf '%s' "$HTTP_BODY" | grep -q "$tolerated_marker"; then
+      grep -q "$tolerated_marker" <<<"$HTTP_BODY"; then
       SWEEP_TOLERATED="$SWEEP_TOLERATED $2 $HTTP_CODE $tolerated_marker;"
       return 0
     fi
     SWEEP_FAILURES="$SWEEP_FAILURES $2 $HTTP_CODE (expected 200);"
     return 0
   fi
-  if ! printf '%s' "$HTTP_BODY" | grep -q "$3"; then
+  if ! grep -q "$3" <<<"$HTTP_BODY"; then
     SWEEP_FAILURES="$SWEEP_FAILURES $2 200 but no $4;"
   fi
   return 0
@@ -1431,7 +1425,7 @@ check_core_api_document_reads() {
   http_post "$base/traverse" "{\"start_id\":\"$DOC_FIRST_ID\",\"depth\":1}" "$AUTH_TOKEN"
   if [ "$HTTP_CODE" != 200 ]; then
     SWEEP_FAILURES="$SWEEP_FAILURES /traverse $HTTP_CODE (expected 200);"
-  elif ! printf '%s' "$HTTP_BODY" | grep -q "\"$DOC_FIRST_ID\""; then
+  elif ! grep -q "\"$DOC_FIRST_ID\"" <<<"$HTTP_BODY"; then
     SWEEP_FAILURES="$SWEEP_FAILURES /traverse 200 but the response does not echo start_id;"
   fi
   if [ -n "$SWEEP_FAILURES" ]; then
@@ -1499,7 +1493,7 @@ check_kv_wildcard_tls() {
   esc="$(printf '%s' "$BASE_DOMAIN" | sed 's/[.[\*^$/]/\\&/g')"
   # Bounded on the right as well, so a SAN for a longer name that merely
   # begins with the domain (*.<domain>.parked.net) is not credited.
-  if printf '%s' "$out" | grep -qE "\*\.$esc([^A-Za-z0-9.-]|\$)"; then
+  if grep -qE "\*\.$esc([^A-Za-z0-9.-]|\$)" <<<"$out"; then
     DETAIL_MSG="leaf cert SAN covers *.$BASE_DOMAIN (Key Vault wildcard-tls resolved)"
     return 0
   fi
@@ -1645,7 +1639,7 @@ EOF
 check_bff_liveness() {
   http_get "$CAS_BASE_URL/health"
   if [ "$HTTP_CODE" = 200 ] \
-    && printf '%s' "$HTTP_BODY" | grep -qE '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+    && grep -qE '"status"[[:space:]]*:[[:space:]]*"ok"' <<<"$HTTP_BODY"; then
     DETAIL_MSG="BFF /health 200 status=ok (process up; store-free)"
     return 0
   fi
@@ -1665,8 +1659,8 @@ check_bff_auth_configured() {
     DETAIL_MSG="/app/auth/login returned $HTTP_CODE (expected 200 with an authorization_url)"
     return 1
   fi
-  if printf '%s' "$HTTP_BODY" | grep -q 'login.microsoftonline.com' \
-    && printf '%s' "$HTTP_BODY" | grep -q 'client_id'; then
+  if grep -q 'login.microsoftonline.com' <<<"$HTTP_BODY" \
+    && grep -q 'client_id' <<<"$HTTP_BODY"; then
     DETAIL_MSG="OIDC front-channel configured (authorization_url -> Entra w/ client_id); /app/auth/me=$me. NB: bff-client-secret is back-channel/login-only, out of unattended scope"
     return 0
   fi

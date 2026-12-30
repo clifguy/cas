@@ -36,6 +36,7 @@ def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
         "DEPLOY_ENVIRONMENT": "environment",
         "PREPARE_ONLY": "prepare_images_only",
         "VECTOR_UPDATE": "update_pgvector_extension",
+        "ALLOW_RED_MAIN": "allow_red_main",
         "RECOVERY_RUN": "recovery_run",
         "RECOVERY_ATTEMPT": "recovery_attempt",
         "RECOVERY_PREPARATION": "recovery_preparation",
@@ -45,6 +46,9 @@ def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
     assert set(input_bindings.values()) <= inputs.keys()
     for variable, input_name in input_bindings.items():
         assert infra["env"][variable] == f"${{{{ inputs.{input_name} }}}}"
+    # Deploying a commit CI has not passed is asked for, never the default.
+    allow = inputs["allow_red_main"]
+    assert (allow["type"], allow["required"], allow["default"]) == ("boolean", False, False)
 
     dispatch = infra["jobs"]["dispatch"]
     assert dispatch["if"] == "github.event_name == 'workflow_dispatch'"
@@ -315,6 +319,7 @@ class RecoveryRunner:
             PREPARE_ONLY=str(action == "prepare").lower(),
             REBUILD_RECOVERY=str(action == "prepare").lower(),
             VECTOR_UPDATE="false",
+            ALLOW_RED_MAIN="false",
             RECOVERY_RUN="15",
             RECOVERY_ATTEMPT="1",
             RECOVERY_PREPARATION="20-1" if action == "rollback" else "",
