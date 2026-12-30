@@ -207,18 +207,19 @@ def test_vsb_ds_067_retain_consumes_the_supplied_digest_rather_than_recomputing(
     disambiguation suffix can only carry it if the parameter was actually read —
     a binding that accepted the argument and silently recomputed would produce
     the suffix of the real digest and fail. The default-to-computing path stays
-    covered by VSB-DS-030/031/032, none of which pass a digest.
+    covered by VSB-DS-030/031/032, none of which pass a digest. The format is one
+    the store may rewrite: a verbatim one is held to the supplied digest instead.
     """
     fake = _FakeGraphClient()
-    fake.sources["imports/x.md"] = b"original"
+    fake.sources["imports/x.csv"] = b"original"
     store = _binding(fake)
-    external = tmp_path / "x.md"
+    external = tmp_path / "x.csv"
     external.write_bytes(b"different")
 
     rel = store.retain_source("v", tmp_path, external, delivered_hash=f"sha256:{'0' * 64}")
 
-    assert rel == "imports/x_00000000.md"
-    assert rel != f"imports/x_{hashlib.sha256(b'different').hexdigest()[:8]}.md"
+    assert rel == "imports/x_00000000.csv"
+    assert rel != f"imports/x_{hashlib.sha256(b'different').hexdigest()[:8]}.csv"
     assert fake.sources[rel] == b"different"
 
 

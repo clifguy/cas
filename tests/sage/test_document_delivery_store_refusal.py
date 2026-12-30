@@ -25,6 +25,7 @@ from sage.api.errors import (
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import Document, IngestRequest
 from sage.services.documents import DocumentsService
+from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
 from tests.helpers.store_refusal import STORE_BODY, store_refusal
 
 
@@ -351,13 +352,15 @@ async def test_ingest_projection_read_refusal_is_typed(
     proven to have landed on the read-back rather than on the retention, which
     would exercise the retention's own long-standing translation instead.
     """
-    external = tmp_path / "external.md"
-    external.write_text("# External\n\nBody the ingest retains and then reads back.\n")
+    # A format the store may rewrite: one it keeps verbatim is not read back.
+    ingestion_service._adapters[SourceType.STRUCTURED_DATA] = StructuredDataAdapter()
+    external = tmp_path / "external.csv"
+    external.write_text("name\nretained and then read back\n")
     refusing_source_store.refuse_read = store_refusal(403, retryable=False, operation="read source")
 
     with pytest.raises(VaultSourceStoreRefusedError) as excinfo:
         await ingestion_service.ingest(
-            IngestRequest(source=str(external), source_type=SourceType.MARKDOWN)
+            IngestRequest(source=str(external), source_type=SourceType.STRUCTURED_DATA)
         )
 
     assert excinfo.value.code == "vault_source_store_refused"

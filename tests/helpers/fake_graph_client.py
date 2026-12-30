@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from sage.vault_source_binding import OpenedSource
+from sage.vault_source_document_store import source_digests
 
 # Chunk size for the fake's streamed reads. Small enough that modest test
 # payloads exercise multi-chunk delivery.
@@ -27,6 +28,7 @@ STREAM_CHUNK_BYTES = 8192
 # the same bytes uploaded twice yield two different stored digests. Reproducing
 # that here is what gives the provenance assertions teeth -- a fake that stored
 # every upload verbatim would report the delivered digest by accident.
+_CUSTOM_XML_NS = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
 STAMPED_SUFFIXES = (".docx", ".dotx", ".xlsx", ".pptx")
 
 
@@ -51,6 +53,10 @@ class FakeGraphClient:
         # STAMPED_SUFFIXES), so a test can prove the divergence it asserts
         # against was actually produced rather than assumed.
         self.stamped_uploads = 0
+        # What a faulty transfer or store does to an upload's bytes, and whether
+        # the reply to an upload carries the store's hash of what it now holds.
+        self.alter_upload: Callable[[bytes], bytes] | None = None
+        self.reports_upload_hash = True
         # Refusals a test installs to drive the store-refusal paths: an
         # exception raised in place of the operation, the way the real client
         # raises when the store declines. Left None, every operation behaves.
@@ -131,6 +137,7 @@ class FakeGraphClient:
         *,
         new: bool = False,
         created: Callable[[str], None] | None = None,
+        reported: Callable[[str | None], None] | None = None,
     ) -> bool:
         # Consumed in bounded chunks, as the real client streams a file up:
         # mirroring the path-taking signature is what keeps a binding test from
@@ -143,10 +150,16 @@ class FakeGraphClient:
         self.source_uploads += 1
         with source_file.open("rb") as f:
             chunks = list(iter(lambda: f.read(STREAM_CHUNK_BYTES), b""))
-        self.sources[source_path] = self._store_form(source_path, b"".join(chunks))
+        data = b"".join(chunks)
+        if self.alter_upload is not None:
+            data = self.alter_upload(data)
+        self.sources[source_path] = self._store_form(source_path, data)
         self._versions[source_path] = str(self.source_uploads)
         if created is not None:
             created(self._versions[source_path])
+        if reported is not None:
+            held = source_digests(io.BytesIO(self.sources[source_path])).quick_xor
+            reported(held if self.reports_upload_hash else None)
         return True
 
     def _store_form(self, source_path: str, data: bytes) -> bytes:
@@ -177,7 +190,7 @@ class FakeGraphClient:
                     stamped.writestr(item, incoming.read(item.filename))
                 stamped.writestr(
                     f"customXml/itemProps{index}.xml",
-                    f'<ds:datastoreItem ds:itemID="{{{marker}}}"/>',
+                    f'<ds:datastoreItem ds:itemID="{{{marker}}}" xmlns:ds="{_CUSTOM_XML_NS}"/>',
                 )
         return buffer.getvalue()
 

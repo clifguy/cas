@@ -36,6 +36,7 @@ its own context so embedding waits can be compared with bulk work.
 | `store.stat` | Check whether a candidate file name is taken in the document store |
 | `store.upload` | Upload of the source to the document store, including any retry |
 | `store.collision_hash` | Download and hash of the file already holding a candidate name |
+| `store.confirm` | Download and hash of a new Markdown copy whose upload reply gave no hash |
 | `store.exists` | Check that a retained source is present before reading it for projection |
 | `store.read_back` | Download of a retained source for projection |
 | `projection.queue/execute` | Executor entry wait and projection work |
@@ -62,11 +63,12 @@ failure is recorded as failure. Status counters distinguish failed pipelines eve
 when the service returns its document rather than raising.
 
 The `store.*` stages time requests to the document store. Where the filesystem holds
-the sources, only `store.exists` can appear, when a retained file is missing. For a
-newly uploaded Markdown file the record also counts whether the store's own
-`quickXorHash` agrees with the file that was sent, as `store.upload_hash.match`,
-`store.upload_hash.mismatch` or `store.upload_hash.absent`. The count is an
-observation and does not affect the ingest.
+the sources, only `store.exists` can appear, when a retained file is missing. A newly
+uploaded Markdown file is projected from the bytes that were delivered, so its record
+has neither `store.exists` nor `store.read_back`. The copy is confirmed instead by the
+store's own `quickXorHash`, and the record counts what the upload reply said:
+`store.upload_hash.match`, `store.upload_hash.mismatch` (the ingest is refused) or
+`store.upload_hash.absent` (the copy is confirmed under `store.confirm`).
 
 Token totals come from actual preprocessing attention masks, after the model's
 configured truncation and excluding padding; they are not an estimate from bytes.
