@@ -749,6 +749,13 @@ class _SourceRetention:
     created: tuple[str, str] | None = None
     store: "VaultSourceStore | None" = None
     root: Path | None = None
+    #: This call's own copy of the delivered file, in a directory of its own.
+    snapshot: Path | None = None
+
+    def drop_snapshot(self) -> None:
+        if self.snapshot is not None:
+            shutil.rmtree(self.snapshot.parent, ignore_errors=True)
+            self.snapshot = None
 
     def record(self, path: str, version: str) -> None:
         self.created = (path, version)
@@ -867,8 +874,13 @@ def _is_present(path: Path) -> bool:
     return True
 
 
-def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
+def _hash_delivered_source(
+    source_path: Path, reported_source: str, snapshot: Path | None = None
+) -> str:
     """Hash a caller's file, refusing one that is not a readable file.
+
+    With ``snapshot`` the file is copied there first and the copy is hashed, so
+    that the digest describes bytes the caller can no longer change.
 
     A path that is missing, is a directory or may not be read is the caller's to
     correct, and is refused under the spelling the caller used. Any other file
@@ -877,7 +889,9 @@ def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
     from sage.vault_source_binding import hash_file
 
     try:
-        return hash_file(source_path)
+        if snapshot is not None:
+            shutil.copyfile(source_path, snapshot)
+        return hash_file(snapshot or source_path)
     except OSError as exc:
         if exc.errno in UNREADABLE_SOURCE_ERRNOS:
             raise SourceFileNotFoundError(reported_source) from exc
@@ -2288,6 +2302,8 @@ class IngestionService:
                             self._discard_failed_source(held.retention)
                         )
                         raise
+                    finally:
+                        held.retention.drop_snapshot()
         finally:
             self._ingests_running -= 1
 
@@ -2692,9 +2708,17 @@ class IngestionService:
                 if not _is_present(source_input):
                     raise SourceFileNotFoundError(reported_source)
                 source_path = source_input.resolve()
+                if not vault_source_store.has_local_tree and vault_source_store.keeps_verbatim(
+                    source_path.name
+                ):
+                    # The bytes projected below are then the ones hashed here and
+                    # sent to the store, whatever becomes of the caller's file.
+                    staging = Path(tempfile.mkdtemp(prefix="sage-delivered-"))
+                    retention.snapshot = staging / source_path.name
                 delivered_hash = await run_source_work(
-                    lambda: _hash_delivered_source(source_path, reported_source)
+                    lambda: _hash_delivered_source(source_path, reported_source, retention.snapshot)
                 )
+                source_path = retention.snapshot or source_path
             else:
                 # Relative source: a vault-relative path into the store. When the
                 # bytes are present on the local tree, retain in place / upload as
@@ -2868,9 +2892,23 @@ class IngestionService:
         # for adapter behavior across all ingests; the request override is
         # recorded on the document, so a later re-projection of this source
         # shapes its passages the way this call did.
-        async with self._project_source(
-            vault_source_store, storage_root, vault_relative
-        ) as project_path:
+        #
+        # A copy the store keeps verbatim, and this call made, was confirmed as it
+        # was retained, so the delivered bytes stand in for it. Any other is read
+        # back: it may hold something else, and its digest is what gets recorded.
+        if (
+            retained
+            and retention.snapshot is not None
+            and vault_source_store.keeps_verbatim(vault_relative)
+        ):
+            # Under the retained name, which a title or typed metadata may come from.
+            retention.snapshot = retention.snapshot.rename(
+                retention.snapshot.with_name(Path(vault_relative).name)
+            )
+            to_project = contextlib.nullcontext(retention.snapshot)
+        else:
+            to_project = self._project_source(vault_source_store, storage_root, vault_relative)
+        async with to_project as project_path:
             with (
                 _refuse_unreadable_source(request.source_type, reported_source),
                 _translate_projection_failure(project_path, reported_source),
@@ -2896,6 +2934,8 @@ class IngestionService:
                     evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
                 retained_source_size = project_path.stat().st_size
+        # Not needed again, and what follows may include a long abstraction.
+        retention.drop_snapshot()
         projected_hash = canonicalize_sha256(projection.content_hash)
         if in_place and projected_hash != delivered_hash:
             # No copy was made of it, so only the projection's own read can tell.
@@ -2956,8 +2996,9 @@ class IngestionService:
         # silently (a duplicate document) rather than raise.
         # Idempotent: an already-canonical hash passes through unchanged.
         #
-        # Two hashes, two jobs. The adapter hashed whatever bytes it was handed,
-        # and projection reads through the vault-source port -- so this is the
+        # Two hashes, two jobs. The adapter hashed whatever bytes it was handed:
+        # the retained copy's, read through the vault-source port, or delivered
+        # bytes that copy was confirmed to hold. Either way this is the
         # *retained* copy's digest, which is what the integrity audit must later
         # compare a re-read against. Provenance is the digest of what the caller
         # delivered, captured before retention; the two differ only where a

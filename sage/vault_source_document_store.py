@@ -35,14 +35,13 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import BinaryIO, NamedTuple, NoReturn
 from urllib.parse import quote
 
 import httpx
 
 from sage.adapters.interfaces import source_path_key
 from sage.config import StackDocumentStoreConfig
-from sage.instrumentation.performance import current_trace
 from sage.vault_source_binding import OpenedSource
 
 logger = logging.getLogger(__name__)
@@ -76,33 +75,42 @@ _SESSION_GONE_STATUSES = frozenset({404, 409, 410})
 # the name is taken (409, 412), or the condition itself was not understood (400).
 _CONDITION_STATUSES = frozenset({400, 409, 412})
 
-# Files the library is expected to keep byte for byte, so that the hash it
-# reports for an upload can be compared with the hash of what was sent.
-_HASH_COMPARED_SUFFIXES = frozenset({".md", ".markdown"})
-
 # quickXorHash is a 160-bit circular XOR: each byte lands 11 bits past the one
 # before it, so byte positions repeat every 160 bytes.
 _XOR_PERIOD = 160
 _XOR_SHIFT = 11
 _XOR_BITS = 160
-_XOR_READ_BYTES = _XOR_PERIOD * 4096
+_XOR_READ_BYTES = 65536 // _XOR_PERIOD * _XOR_PERIOD  # Whole periods, in at most 64 KiB.
 
 
-def quick_xor_hash(path: Path) -> str:
-    """Return a file's quickXorHash, base64-encoded as Microsoft Graph reports it."""
+class SourceDigests(NamedTuple):
+    """One file's digests: SAGE's own, and the one the library computes."""
+
+    sha256: str
+    quick_xor: str
+
+
+def source_digests(stream: BinaryIO) -> SourceDigests:
+    """Digest a stream both ways in one pass, without holding it whole.
+
+    The SHA-256 is in canonical ``sha256:<hex>`` form, and the quickXorHash is
+    base64-encoded, as Microsoft Graph reports it.
+    """
+    sha256 = hashlib.sha256()
     folded = length = 0
-    with path.open("rb") as stream:
-        while block := stream.read(_XOR_READ_BYTES):
-            length += len(block)
-            for at in range(0, len(block), _XOR_PERIOD):
-                folded ^= int.from_bytes(block[at : at + _XOR_PERIOD], "little")
+    while block := stream.read(_XOR_READ_BYTES):
+        sha256.update(block)
+        length += len(block)
+        for at in range(0, len(block), _XOR_PERIOD):
+            folded ^= int.from_bytes(block[at : at + _XOR_PERIOD], "little")
     spread = 0
     for index, byte in enumerate(folded.to_bytes(_XOR_PERIOD, "little")):
         spread ^= byte << (index * _XOR_SHIFT % _XOR_BITS)
     digest = (spread & ((1 << _XOR_BITS) - 1)) ^ (spread >> _XOR_BITS)
     # The length is folded into the last 64 bits.
     digest ^= length << (_XOR_BITS - 64)
-    return base64.b64encode(digest.to_bytes(_XOR_BITS // 8, "little")).decode("ascii")
+    quick_xor = base64.b64encode(digest.to_bytes(_XOR_BITS // 8, "little")).decode("ascii")
+    return SourceDigests(f"sha256:{sha256.hexdigest()}", quick_xor)
 
 
 def _reply_item(response: httpx.Response) -> dict:
@@ -119,25 +127,6 @@ def _reported_hash(item: dict) -> str | None:
     for key in ("file", "hashes", "quickXorHash"):
         item = item.get(key) if isinstance(item, dict) else None
     return item if isinstance(item, str) and item else None
-
-
-def _count_upload_hash(item: dict, source_path: str, source_file: Path) -> None:
-    """Count whether the library's hash of an upload agrees with the file sent.
-
-    An observation only: whatever it finds, the upload stands.
-    """
-    trace = current_trace()
-    if trace is None or Path(source_path).suffix.lower() not in _HASH_COMPARED_SUFFIXES:
-        return
-    reported = _reported_hash(item)
-    if reported is None:
-        trace.count("store.upload_hash.absent", 1)
-        return
-    try:
-        sent = quick_xor_hash(source_file)
-    except OSError:
-        return
-    trace.count(f"store.upload_hash.{'match' if reported == sent else 'mismatch'}", 1)
 
 
 # Read size for streamed source hashing, so a large source is never loaded whole
@@ -679,6 +668,7 @@ class SharePointGraphClient:
         *,
         new: bool = False,
         created: Callable[[str], None] | None = None,
+        reported: Callable[[str | None], None] | None = None,
     ) -> bool:
         """Create or replace a retained source's bytes, streamed from ``source_file``.
 
@@ -687,6 +677,11 @@ class SharePointGraphClient:
         item's own metadata settles that, not the status the store refused with.
         A store that does not take the condition is sent the file without it,
         once the name has been seen to be free.
+
+        ``created`` is told the version of an item this call created, and then
+        ``reported`` the quickXorHash the library gives for what it now holds,
+        or None when its reply gives none. Neither is told anything about an
+        upload that did not happen.
 
         The file is never held whole. At or below the session threshold it is
         one ``PUT`` to the content endpoint with the file as a fixed-length
@@ -731,7 +726,8 @@ class SharePointGraphClient:
                     created(version)
                 else:
                     logger.warning("No creation version for %s/%s", vault_id, source_path)
-            _count_upload_hash(item, source_path, source_file)
+            if reported is not None:
+                reported(_reported_hash(item))
         return True
 
     def _upload_in_one_request(
