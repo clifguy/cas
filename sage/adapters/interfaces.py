@@ -1006,17 +1006,28 @@ class BoundedEvidenceText(str):
     Deterministic observations can orient generation, but cannot license an
     acronym expansion. Direct legacy callers default to their complete supplied
     text; the package builder preserves the prior authored/context baseline.
+
+    ``names_value_kinds`` records that a field label names kinds of value the
+    field holds, which a provider answers with one more instruction.
     """
 
-    def __new__(cls, value: str, *, authored_text: str | None = None) -> "BoundedEvidenceText":
+    def __new__(
+        cls, value: str, *, authored_text: str | None = None, names_value_kinds: bool = False
+    ) -> "BoundedEvidenceText":
         result = super().__new__(cls, value)
         result._authored_text = str(value) if authored_text is None else authored_text
+        result._names_value_kinds = names_value_kinds
         return result
 
     @property
     def authored_text(self) -> str:
         """The prior authored/context input, excluding added framing and observations."""
         return self._authored_text
+
+    @property
+    def names_value_kinds(self) -> bool:
+        """Whether a field label names kinds of value that are not supplied."""
+        return self._names_value_kinds
 
 
 class AbstractionProvider(ABC):

@@ -352,6 +352,16 @@ Inspected-value counts for each region and field stay in the retained package; c
 see them only under hybrid publication, in the quality record's `measurements`.
 Supplied to a model, such facts come back as statements about the source.
 Statements an author makes about processing are ordinary source text and are kept.
+
+Numbers, dates, true/false values and identifiers are inventoried but not supplied, so
+a column of them reaches the provider as a heading with nothing under it, and a model
+reports the values as missing. The label of such a field therefore names the kinds it
+holds, as in `Source field: column:2 (numbers)`, or in a `value_type` key of a hybrid
+record. It gives no count and no value, and nulls are not named. An instruction to
+describe the field by what it records is added to the prompt only when such a label is
+present, and both count toward the prompt allowance. The kinds are not authored text:
+they cannot attest an acronym expansion.
+
 A Word template is a deliberate exception to "authored": its content is mostly its
 styles, so the adapter's projection describes them in a sentence that names the file
 and says how many styles it defines. That text is evidence like the rest of the

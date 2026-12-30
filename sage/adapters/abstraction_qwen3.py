@@ -601,7 +601,9 @@ class Qwen3AbstractionProvider(AbstractionProvider):
             {
                 "role": "system",
                 "content": _format_system_prompt(
-                    doc_type, bounded=isinstance(text, BoundedEvidenceText)
+                    doc_type,
+                    bounded=isinstance(text, BoundedEvidenceText),
+                    value_kinds=isinstance(text, BoundedEvidenceText) and text.names_value_kinds,
                 ),
             },
             {"role": "user", "content": wrap_source_document(text)},
@@ -700,10 +702,12 @@ class Qwen3AbstractionProvider(AbstractionProvider):
         # sizes the text the prompt will actually carry.
         from sage.adapters.interfaces import BoundedEvidenceText
 
-        bounded = isinstance(text, BoundedEvidenceText)
-        text = neutralize_source_text(text)
-        if bounded:
-            text = BoundedEvidenceText(text)
+        if isinstance(text, BoundedEvidenceText):
+            text = BoundedEvidenceText(
+                neutralize_source_text(text), names_value_kinds=text.names_value_kinds
+            )
+        else:
+            text = neutralize_source_text(text)
 
         async with _generation_lock:
             # Preflight unified-memory check (guardrail 1).
@@ -823,7 +827,10 @@ class Qwen3AbstractionProvider(AbstractionProvider):
             upper = (
                 len(
                     (
-                        _format_system_prompt(doc_type, bounded=True) + wrap_source_document(text)
+                        _format_system_prompt(
+                            doc_type, bounded=True, value_kinds=text.names_value_kinds
+                        )
+                        + wrap_source_document(text)
                     ).encode()
                 )
                 + 1024

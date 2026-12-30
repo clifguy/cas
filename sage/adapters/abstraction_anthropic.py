@@ -342,7 +342,9 @@ class AnthropicAbstractionProvider(AbstractionProvider):
         from sage.adapters.interfaces import BoundedEvidenceText
 
         system_prompt = _format_system_prompt(
-            doc_type, bounded=isinstance(text, BoundedEvidenceText)
+            doc_type,
+            bounded=isinstance(text, BoundedEvidenceText),
+            value_kinds=isinstance(text, BoundedEvidenceText) and text.names_value_kinds,
         )
 
         with span("abstraction.prepare"):

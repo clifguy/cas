@@ -5142,7 +5142,9 @@ class IngestionService:
         input_tokens = (
             len(
                 (
-                    _format_system_prompt(doc_type, bounded=True)
+                    _format_system_prompt(
+                        doc_type, bounded=True, value_kinds=provider_text.names_value_kinds
+                    )
                     + wrap_source_document(provider_text)
                 ).encode("utf-8")
             )
