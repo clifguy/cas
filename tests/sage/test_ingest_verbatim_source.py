@@ -192,8 +192,10 @@ async def test_an_office_ingest_still_reads_its_copy_back(
 
 @pytest.mark.parametrize("reports", [True, False])
 async def test_a_damaged_upload_is_refused_and_leaves_nothing(
-    ingestion_service, tmp_vault_dir, fake, graph_store, staging, reports
+    ingestion_service, tmp_vault_dir, fake, graph_store, staging, monkeypatch, reports
 ):
+    recycle, removed = fake.recycle_source, []
+    monkeypatch.setattr(fake, "recycle_source", lambda *a: (removed.append(a[1:]), recycle(*a)))
     fake.alter_upload, fake.reports_upload_hash = (lambda d: d[:-3]), reports
     source = _source(tmp_vault_dir, "bad.md")
     with pytest.raises(VaultSourceStoreUnavailableError) as refused:
@@ -201,6 +203,7 @@ async def test_a_damaged_upload_is_refused_and_leaves_nothing(
     assert refused.value.detail["source_path"] == str(source)
     assert fake.source_uploads == 1
     assert fake.sources == {}
+    assert removed == [("imports/bad.md", "1")]  # Not handed on to be removed again.
     assert (
         await graph_store.find_documents_by_hashes(
             [_sha(TEXT.encode())], prefer_lifecycle_statuses=[]
@@ -248,6 +251,30 @@ async def test_a_damaged_replacement_is_not_left_where_its_document_looks(
     assert again.id == doc.id
     assert fake.sources == {again.source_path: TEXT.encode()}
     assert again.stored_content_hash == _sha(TEXT.encode())
+
+
+async def test_a_replacement_that_could_not_be_checked_is_not_removed(
+    ingestion_service_no_abstraction, tmp_vault_dir, fake, monkeypatch
+):
+    """It may be good, and a retry that found it there may already be using it."""
+    service = ingestion_service_no_abstraction
+    source = _source(tmp_vault_dir, "unread.md")
+    doc = (await service.ingest(IngestRequest(source=str(source)))).document
+    request = IngestRequest(source=str(source), force=True)
+    fake.sources.clear()
+    removed = []
+    monkeypatch.setattr(fake, "recycle_source", lambda *a: removed.append(a))
+    fake.reports_upload_hash = False
+    fake.refuse_hash = SourceStoreRefusalError(
+        "busy", operation="hash source", target="v", retryable=True
+    )
+    with pytest.raises(VaultSourceStoreUnavailableError):
+        await service.ingest(request)
+    assert removed == []
+    assert fake.sources == {doc.source_path: TEXT.encode()}
+
+    again = (await service.ingest(request)).document
+    assert (again.id, again.source_path) == (doc.id, doc.source_path)
 
 
 async def test_a_damaged_copy_that_cannot_be_withdrawn_is_left_to_cleanup(

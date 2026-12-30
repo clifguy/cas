@@ -372,8 +372,9 @@ uploaded. The binding first compares the `quickXorHash` in the library's upload 
 with the file's own, or hashes the stored copy when the reply gives none. When the
 copy differs, or cannot be checked, the ingest fails and SAGE tries to remove the copy.
 It can do that only if the library's reply identified the version it created; otherwise,
-or if the removal fails, the copy stays in the library. A copy that differs is reported
-as `vault_source_store_unavailable`. Every other format is still read back.
+or if the removal fails, the copy stays in the library. So does a copy that could not be
+checked at a path a document already names, because it may be good. A copy that differs is
+reported as `vault_source_store_unavailable`. Every other format is still read back.
 
 `provenance` carries the `.docx` probe's contract instead. It confirms the
 record's `source_content_hash` is the digest of the bytes the driver *delivered*,
