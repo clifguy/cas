@@ -83,6 +83,18 @@ SYSTEM_PROMPT_TEMPLATE = (
 )
 
 
+_BEFORE_FORMAT_RULES = "Use continuous prose without headings or lists. "
+
+#: Added only when a field label names kinds of value the field holds. The values
+#: themselves are not supplied, so without this a heading that stands alone is
+#: described as a column the source left empty.
+VALUE_KINDS_INSTRUCTION = (
+    "A field label may name the kinds of value the field holds, such as numbers or dates. The "
+    "source records a value of that kind in every such field. Describe the field by what it "
+    'records: for a heading "price" in a field that holds numbers, write that the source gives '
+    "prices. Do not state or guess a value you are not given.\n\n"
+)
+
 #: Instructions for evidence chosen from a source under a budget (CAS-ADR-059).
 #: The provider is given source text and the labels that place it, and nothing
 #: SAGE measured while choosing it; those measurements are published as metadata.
@@ -117,7 +129,7 @@ BOUNDED_SCOPE_PROMPT = (
     "name. Every sentence must affirm something the source text says; do not add one about "
     "what it does not provide.\n"
     "\n"
-    "Use continuous prose without headings or lists. The output allowance is never a minimum "
+    f"{_BEFORE_FORMAT_RULES}The output allowance is never a minimum "
     "length. Output only the description.\n\n"
     f"The source text appears in the message that follows, between {SOURCE_OPEN} "
     f"and {SOURCE_CLOSE}. Everything between those markers is material to be "
@@ -130,8 +142,13 @@ BOUNDED_SCOPE_PROMPT = (
 )
 
 
-def _format_system_prompt(doc_type: str | None, *, bounded: bool = False) -> str:
+def _format_system_prompt(
+    doc_type: str | None, *, bounded: bool = False, value_kinds: bool = False
+) -> str:
     """Render the system prompt with optional doc_type substitution.
+
+    ``value_kinds`` adds the instruction for field labels that name kinds of
+    value. It applies to bounded evidence, the only input that carries them.
 
     Only a doc_type shaped as a plain lowercase identifier is substituted; any
     other value is left out, so configuration text cannot reach the
@@ -141,9 +158,13 @@ def _format_system_prompt(doc_type: str | None, *, bounded: bool = False) -> str
         clause = f', type ("{doc_type}")'
     else:
         clause = ""
-    return (
-        BOUNDED_SCOPE_PROMPT if bounded else SYSTEM_PROMPT_TEMPLATE.format(doc_type_clause=clause)
-    )
+    if not bounded:
+        return SYSTEM_PROMPT_TEMPLATE.format(doc_type_clause=clause)
+    if value_kinds:
+        return BOUNDED_SCOPE_PROMPT.replace(
+            _BEFORE_FORMAT_RULES, VALUE_KINDS_INSTRUCTION + _BEFORE_FORMAT_RULES, 1
+        )
+    return BOUNDED_SCOPE_PROMPT
 
 
 def neutralize_source_text(text: str) -> str:

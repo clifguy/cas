@@ -65,6 +65,263 @@ def test_whole_inspection_reports_complete_evidence():
     assert not request.evidence.limitations
 
 
+def typed_evidence(*columns):
+    """A header row, then rows, as a table adapter reports them."""
+    facts = [
+        SourceFact("Table", f"column:{c}", f"row:{r}:{c}", r * 10 + c, "string", v, str(v))
+        for c, values in enumerate(columns, 1)
+        for r, v in enumerate(values)
+    ]
+    return select_discovery(
+        facts,
+        source_hash="sha256:" + "a" * 64,
+        adapter_version="fixture:1",
+        tokenizer=lambda s: len(s.encode()),
+        tokenizer_identity="utf8-byte-tokens:1",
+    )
+
+
+def test_a_field_whose_values_are_withheld_names_their_kinds():
+    """A bare heading reads as an empty column, so the model reports it as one."""
+    package = typed_evidence(
+        ("item", "lantern", "rope"),
+        ("quantity", 41, 73),
+        ("shipped", "2026-03-01", True),
+        ("mixed", 5, "2026-03-02", False),
+        ("key", "11111111-1111-4111-8111-111111111111"),
+        ("blank", None, None),
+    )
+    request = abstraction_request(package, VaultAbstractionConfig())
+    assert str(request.text).split("\n\n") == [
+        "Source region: Table\nSource field: column:1\nitem\nlantern\nrope",
+        "Source region: Table\nSource field: column:2 (numbers)\nquantity",
+        "Source region: Table\nSource field: column:3 (dates and true/false values)\nshipped",
+        "Source region: Table\nSource field: column:4 "
+        "(numbers, dates and true/false values)\nmixed",
+        "Source region: Table\nSource field: column:5 (identifiers)\nkey",
+        "Source region: Table\nSource field: column:6\nblank",
+    ]
+    # No value and no count of them comes with the label.
+    assert_only_authored_input(request.text, "41", "73", "2026", "populated")
+    assert "(numbers)" not in request.text.authored_text
+
+
+def test_hybrid_records_name_the_withheld_kinds_beside_the_heading():
+    package = typed_evidence(("item", "lantern"), ("quantity", 41, 73))
+    request = abstraction_request(package, VaultAbstractionConfig(hybrid_description=True))
+    rows = {row["field"]: row for row in map(json.loads, request.provider_text.splitlines())}
+    assert rows["column:2"]["value_type"] == "numbers"
+    assert "value_type" not in rows["column:1"]
+    assert_only_authored_input(request.provider_text, "41", "73")
+    assert "value_type" not in request.provider_text.authored_text
+
+
+def test_the_value_kinds_label_and_instruction_count_against_the_prompt_budget():
+    package = typed_evidence(*[(f"heading {i}", i, i + 1) for i in range(60)])
+    whole = abstraction_request(package, VaultAbstractionConfig())
+    assert whole.evidence.scope == "complete"
+    from sage.adapters.abstraction_prompt import _format_system_prompt, wrap_source_document
+
+    def cost(text):
+        system = _format_system_prompt(None, bounded=True, value_kinds=True)
+        return len((system + wrap_source_document(text)).encode()) + 1024
+
+    # Room for the source text and instructions, but not for the labels as well.
+    limit = cost(whole.text.authored_text)
+    assert limit < cost(whole.text)
+    fitted = abstraction_request(package, VaultAbstractionConfig(max_input_tokens=limit))
+    assert "abstraction_prompt_budget" in fitted.evidence.limitations
+    assert cost(fitted.text) <= limit
+
+
+def test_the_value_kinds_instruction_is_sent_only_with_a_value_kinds_label():
+    from sage.adapters.abstraction_prompt import (
+        BOUNDED_SCOPE_PROMPT,
+        VALUE_KINDS_INSTRUCTION,
+        _format_system_prompt,
+    )
+
+    plain = _format_system_prompt(None, bounded=True)
+    assert plain == BOUNDED_SCOPE_PROMPT
+    assert VALUE_KINDS_INSTRUCTION not in plain
+    labelled = _format_system_prompt(None, bounded=True, value_kinds=True)
+    assert labelled.replace(VALUE_KINDS_INSTRUCTION, "") == plain
+    assert labelled.index(VALUE_KINDS_INSTRUCTION) < labelled.index("The source text appears")
+    for config in (VaultAbstractionConfig(), VaultAbstractionConfig(hybrid_description=True)):
+        for columns, expected in (
+            ((("item", "lantern"), ("quantity", 41)), True),
+            ((("item", "lantern"), ("quantity", None)), False),
+        ):
+            request = abstraction_request(typed_evidence(*columns), config)
+            assert request.text.names_value_kinds is expected
+            assert request.provider_text.names_value_kinds is expected
+
+
+def test_a_label_shed_to_fit_takes_its_instruction_with_it():
+    """The flag follows what is sent, not what the package held."""
+    from sage.adapters.abstraction_prompt import _format_system_prompt, wrap_source_document
+
+    package = typed_evidence(("item " + "x" * 300, "y" * 300), ("quantity", 41))
+    first = typed_evidence(("item " + "x" * 300,))
+    kept = abstraction_request(first, VaultAbstractionConfig()).text
+    system = _format_system_prompt(None, bounded=True)
+    limit = len((system + wrap_source_document(kept)).encode()) + 1024
+    request = abstraction_request(package, VaultAbstractionConfig(max_input_tokens=limit))
+    assert "quantity" not in request.text
+    assert "(numbers)" not in request.text
+    assert request.text.names_value_kinds is False
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_unlabelled_text_is_kept_when_only_the_instruction_does_not_fit(hybrid):
+    config = VaultAbstractionConfig(hybrid_description=hybrid)
+    first = abstraction_request(typed_evidence(("item",)), config)
+    from sage.adapters.abstraction_prompt import _format_system_prompt
+
+    # Exactly enough for the unlabelled heading and the ordinary instructions.
+    sent = max(len(wrap_source_document(t).encode()) for t in (first.text, first.provider_text))
+    limit = len(_format_system_prompt(None, bounded=True).encode()) + sent + 1024
+    request = abstraction_request(
+        typed_evidence(("item",), ("quantity", 41)),
+        VaultAbstractionConfig(hybrid_description=hybrid, max_input_tokens=limit),
+    )
+    assert request.text == first.text
+    assert request.text.names_value_kinds is False
+    assert "abstraction_prompt_budget" in request.evidence.limitations
+
+
+def test_text_that_does_not_all_fit_is_kept_from_the_whole_source():
+    package = evidence(texts=[f"entry {i:02} {'detail ' * 20}" for i in range(40)])
+    assert len(package.selected) == 40
+    request = abstraction_request(package, VaultAbstractionConfig(max_input_tokens=6_000))
+    kept = [i for i in range(40) if f"entry {i:02}" in request.text]
+    assert 1 < len(kept) < 30
+    assert min(kept) < 10 and max(kept) >= 30
+
+
+def test_the_instruction_forbids_only_values_that_are_not_supplied():
+    """A labelled field can also hold authored text whose quantities must survive."""
+    from sage.adapters.abstraction_prompt import VALUE_KINDS_INSTRUCTION
+
+    assert "Do not state or guess a value you are not given." in VALUE_KINDS_INSTRUCTION
+    assert "Describe the field by what it records" in VALUE_KINDS_INSTRUCTION
+    prose = "Revenue rose 14% in 2025."
+    request = abstraction_request(typed_evidence((prose, 12)), VaultAbstractionConfig())
+    assert "(numbers)" in request.text
+    assert prose in request.text
+
+
+@pytest.mark.parametrize("name", ["abstraction_faithfulness", "hybrid_description"])
+async def test_evaluation_scripts_send_and_record_the_production_prompt(name, tmp_path):
+    import importlib
+    from types import SimpleNamespace
+
+    from sage.adapters.abstraction_prompt import _format_system_prompt
+    from scripts.evaluate_abstraction_faithfulness import cases
+
+    sent = []
+
+    async def generate(text, max_tokens, doc_type):
+        sent.append(text)
+        return "An order list."
+
+    async def unload():
+        return None
+
+    provider = SimpleNamespace(generate_abstract=generate, unload=unload, _model_id="test-model")
+    output = tmp_path / "out.json"
+    await importlib.import_module(f"scripts.evaluate_{name}").evaluate(provider, output, 1)
+    recorded = {row["case"]: row for row in _records(output)}
+    labelled = []
+    for case, _, package in cases(include_packages=True):
+        if package is None:
+            continue
+        hybrid = name == "hybrid_description"
+        request = abstraction_request(package, VaultAbstractionConfig(hybrid_description=hybrid))
+        expected = request.provider_text if hybrid else request.text
+        system = _format_system_prompt(None, bounded=True, value_kinds=expected.names_value_kinds)
+        assert recorded[case]["system"] == system
+        assert recorded[case]["user"] == wrap_source_document(expected)
+        assert any(
+            t == expected and t.names_value_kinds == expected.names_value_kinds for t in sent
+        )
+        labelled.append(expected.names_value_kinds)
+    assert True in labelled and False in labelled
+
+
+def _records(path):
+    loaded = json.loads(path.read_text())
+    return loaded["records"] if isinstance(loaded, dict) else loaded
+
+
+@pytest.mark.parametrize("columns", [(("quantity", 41),), (("item", "lantern"),)])
+async def test_every_provider_sends_the_instruction_its_evidence_calls_for(columns, monkeypatch):
+    from types import SimpleNamespace
+
+    from sage.adapters.abstraction_anthropic import AnthropicAbstractionProvider
+    from sage.adapters.abstraction_foundry import FoundryAbstractionProvider
+    from sage.adapters.abstraction_prompt import _format_system_prompt
+    from sage.adapters.abstraction_qwen3 import Qwen3AbstractionProvider
+
+    request = abstraction_request(typed_evidence(*columns), VaultAbstractionConfig())
+    expected = _format_system_prompt(None, bounded=True, value_kinds=request.text.names_value_kinds)
+    seen = []
+
+    async def create(**kwargs):
+        seen.append(kwargs["system"])
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="An order list.")])
+
+    async def token():
+        return "token"
+
+    for provider in (
+        AnthropicAbstractionProvider("test-model"),
+        FoundryAbstractionProvider(
+            "test-model", resource="tenant", max_input_tokens=32768, token_provider=token
+        ),
+    ):
+        provider._client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        provider._input_limit_resolved = True
+        provider._input_limit = 32768
+        await provider.generate_abstract(request.text, 100, None)
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            seen.append(messages[0]["content"])
+            # A template envelope just inside the headroom allowed for one, so a
+            # bound computed without the instruction would refuse this prompt.
+            return messages[0]["content"] + messages[1]["content"] + "." * 1000
+
+        def encode(self, text):
+            return list(text.encode())
+
+    # The whole local path: its own neutralizing step must not lose the flag. The
+    # memory preflight reads the host, which this test is not about.
+    qwen3 = "sage.adapters.abstraction_qwen3"
+    monkeypatch.setattr(f"{qwen3}.free_unified_memory_bytes", lambda: 32 * 1024**3)
+    monkeypatch.setattr(f"{qwen3}.min_free_bytes", lambda: 4 * 1024**3)
+    local = Qwen3AbstractionProvider("test-model", context_window=32768)
+    local._tokenizer = Tokenizer()
+    local._ensure_loaded = lambda **kwargs: None
+    local._generate_fn = lambda *a, **k: iter([SimpleNamespace(text="An order list.")])
+    local._build_opener_constraint = lambda doc_type: None
+    local._emit_latency_record = lambda *a: None
+    await local.generate_abstract(request.text, 100, None)
+    assert seen == [expected] * 3
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+async def test_the_instruction_is_charged_to_the_generation_allowance(ingestion_service, hybrid):
+    from sage.adapters.abstraction_prompt import _format_system_prompt
+
+    ingestion_service._config.abstraction = VaultAbstractionConfig(hybrid_description=hybrid)
+    package = typed_evidence(("item", "lantern"), ("quantity", 41))
+    prepared = ingestion_service._prepare_generation(package, None)
+    system = _format_system_prompt(None, bounded=True, value_kinds=True)
+    sent = system + wrap_source_document(prepared.provider_text)
+    assert prepared.input_tokens == len(sent.encode()) + 1024
+
+
 async def test_an_observation_label_cannot_attest_a_gloss(ingestion_service, monkeypatch):
     package = evidence()
     package = dataclasses.replace(

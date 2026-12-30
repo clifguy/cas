@@ -39,6 +39,7 @@ def test_hybrid_request_preserves_selected_value_context_roles(tmp_path):
             if x.classification == "structural_label"
             else "authored_value": x.rendering,
         }
+        | ({"value_type": "numbers"} if x.rendering == '"amount"' else {})
         for x in evidence.selected
     ]
     assert rows[0]["classification"] == "structural_label"

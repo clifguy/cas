@@ -35,14 +35,20 @@ def assert_only_authored_input(text, *forbidden: object) -> None:
 
     ``forbidden`` are the exact processing values of the evidence under test
     (source digest, inspected boundary, inspected counts). Whole-line structure is
-    compared too, so a processing record cannot pass by using other wording.
+    compared too, so a processing record cannot pass by using other wording. The one
+    addition allowed is the fixed label naming the kinds of value a field holds.
     """
     import json
+    import re
+
+    kinds = "(?:numbers|dates|true/false values|identifiers)"
+    listed = f"{kinds}(?:, {kinds})*(?: and {kinds})?"
 
     lines = str(text).splitlines()
     if lines and lines[0].startswith('{"region": '):
         for line in lines:
             row = json.loads(line)
+            assert re.fullmatch(listed, row.pop("value_type", "numbers"))
             assert set(row) - {"structural_label", "authored_value"} == {
                 "region",
                 "field",
@@ -50,6 +56,7 @@ def assert_only_authored_input(text, *forbidden: object) -> None:
                 "context",
             }
     else:
-        assert str(text) == text.authored_text
+        note = rf"(?m)^(Source field: .*) \({listed}\)$"
+        assert re.sub(note, r"\1", str(text)) == text.authored_text
     for value in forbidden:
         assert str(value) not in str(text)

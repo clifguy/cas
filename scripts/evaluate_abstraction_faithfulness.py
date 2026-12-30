@@ -139,7 +139,10 @@ async def evaluate(provider, output: Path, repeats: int):
                 authored = text.authored_text if isinstance(text, BoundedEvidenceText) else text
                 trimmed = trim_to_sentence_boundary(raw)
                 repaired = collapse_unattested_acronym_glosses(trimmed, authored)
-                system = _format_system_prompt(None, bounded=isinstance(text, BoundedEvidenceText))
+                bounded = isinstance(text, BoundedEvidenceText)
+                system = _format_system_prompt(
+                    None, bounded=bounded, value_kinds=bounded and text.names_value_kinds
+                )
                 user = wrap_source_document(text)
                 records.append(
                     {
