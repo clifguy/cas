@@ -61,7 +61,8 @@ Transaction exit success is recorded only after the real exit returns; commit
 failure is recorded as failure. Status counters distinguish failed pipelines even
 when the service returns its document rather than raising.
 
-The `store.*` stages appear only when the document store holds the sources. For a
+The `store.*` stages time requests to the document store. Where the filesystem holds
+the sources, only `store.exists` can appear, when a retained file is missing. For a
 newly uploaded Markdown file the record also counts whether the store's own
 `quickXorHash` agrees with the file that was sent, as `store.upload_hash.match`,
 `store.upload_hash.mismatch` or `store.upload_hash.absent`. The count is an
