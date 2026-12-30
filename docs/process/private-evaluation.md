@@ -12,7 +12,8 @@ It measures nothing else, and is the right first run. For ranked results use
 `retrieval-baseline` (§9) to compare stored and rebuilt copies,
 `passage-treatments` (§10) to compare alternative passage indexes,
 `passage-comparison` (§11) to tune and judge them on separate queries, or
-`ranking-variants` (§12) to compare ways of ranking one index.
+`ranking-variants` (§12) to compare ways of ranking one index, with or without a
+reranking model (§13).
 
 Every command has the form `python -m scripts.private_evaluation <command>`. A
 command prints one fixed sentence. It never prints a path, a setting or a result,
@@ -157,6 +158,7 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments and passage-comparison |
 | `rankings.json` | Copy counts and every variant's full settings for ranking-variants |
 | `comparisons.json` | Each variant's differences from the control, by query type and measure, for ranking-variants |
+| `reranking.json` | Settings, peak memory and differences from the starting order, for ranking-variants with a reranking model |
 | `frozen.json` | Tuning scores, choices, rule and input digests for passage-comparison |
 | `results.json`, `report.md` | Held-out comparisons, recommendations and diagnostics for passage-comparison |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
@@ -550,3 +552,95 @@ likely, so tune settings on one set of queries and confirm the one you prefer on
 fresh ones. For a query with filters, or a partial population, production searches to
 a different depth. The control does not, so it matches production only for unfiltered
 searches of a whole vault.
+
+## 13. Reorder results with a model
+
+A reranking model reads the query together with each of the first results and scores
+how well they fit. This measures whether reading them that way puts the right answer
+higher, and what it costs in time and memory. It is an optional part of
+`ranking-variants`, so everything in §12 applies. Production search has no reranking
+model, and nothing here adds one.
+
+```json
+{
+  "limit": 50,
+  "cutoffs": [1, 5, 10],
+  "variants": [{"name":"wide","pool":150}],
+  "rerank": {
+    "start": "wide",
+    "depth": 50,
+    "text": "title-and-passage",
+    "model": {
+      "name": "cross-encoder/ettin-reranker-150m-v1",
+      "revision": "025501c4e0f9bbeb4c5b198318e0089ff061cc14"
+    }
+  }
+}
+```
+
+| Setting | Accepted | What it sets |
+|---|---|---|
+| `start` | `control` or a listed variant | The ranking whose results are reordered. `variants` may be empty if it is `control` |
+| `depth` | 2–`limit` | How many of the first results the model reads. The rest keep their places |
+| `text` | `passage`, `title-and-passage` | What the model reads of each result |
+| `model` | The name and revision above | The only model accepted |
+| `measured_peak_mib` | 1 or more | Peak memory of an earlier run. Required when `population` is `"all"` |
+
+The new order is one more ranking, named `reranked`. No variant may use that name.
+Both orders come from the same search. A replaced version stays below every current
+document, as in production, and equal scores keep the order they started in.
+
+### What the model reads
+
+The passage is the one the search returned for that document, as stored. The first
+passage of a section begins with the section's own heading line. The path of headings
+above it is not added. A result found only by its title or tags has no passage, so the model reads its title
+and tags under either setting. The model accepts 7,999 tokens for the query and text
+together. A longer pair loses tokens from the end of its longer side and is still
+scored.
+
+### Prepare the model and the memory
+
+Run on a computer that is not short of memory, and follow these steps in order.
+
+1. Download the model once, about 600 MB. Runs never download anything.
+
+   ```bash
+   .venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('cross-encoder/ettin-reranker-150m-v1', revision='025501c4e0f9bbeb4c5b198318e0089ff061cc14', ignore_patterns=['onnx/*', 'openvino/*'])"
+   ```
+
+2. Check that no other large model is loaded, and that none will be during the run. An
+   evaluation never loads the model that writes abstracts, but a SAGE server on the
+   same computer does when it writes one. The run cannot detect this, so do not add
+   or reprocess documents until it ends.
+3. Run at least `depth` documents by name, including some of the longest, with real
+   queries. The model reads only documents in the run, so fewer would take less time
+   than a whole vault, and shorter ones less memory. Read `whole_run` under
+   `peak_memory_mib` in `reranking.json`.
+4. If that fits comfortably beside everything else on the computer, set
+   `measured_peak_mib` to it and `population` to `"all"`, then approve the new settings.
+
+With invented text on an Apple M4 Pro, reading 50 passages of 256 tokens took 2.5
+seconds on four processor threads, and 50 of 512 tokens took 4.8 seconds. The process
+peaked at about 1.1 GiB, or 2.3 to 2.6 GiB with a text at the token limit, before counting
+the embedding model. Other processors differ.
+
+### Read the reranking results
+
+Each scored query in `queries.jsonl` has `reranked` beside the other rankings. The rank
+of the first right answer before and after is `rank` under `scores`, for the `start`
+ranking and for `reranked`. A result's score is the model's own and cannot be compared
+with search scores. It is null below `depth`. `reranking` holds:
+
+- `search_seconds`, the time of the starting search, and `seconds`, the time the model
+  took. Loading the model is not counted.
+- `read`, one entry for each result the model read, in the starting order: whether it
+  was a `passage` or a `title`, the `tokens` of the query and text before any cut, and
+  whether they were `trimmed`. The text itself is not kept.
+
+`comparisons.json` compares `reranked` with the control. `reranking.json` compares it
+with the `start` ranking, so the model's effect can be told apart from the variant's.
+There, each measure's `control` value is the `start` ranking's.
+It also holds the settings, the model's token limit and the process's peak memory
+before the model loads and over the whole run. The PostgreSQL server's memory is not
+included.

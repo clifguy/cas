@@ -36,7 +36,7 @@ from tests.helpers.workers import worker_budget
 # alongside a running MCP server, which is the trigger profile documented in
 # F-8). setdefault preserves explicit overrides, including per-test
 # monkeypatch.delenv calls (see test_di_005). The tests that deliberately
-# load the real Qwen3 model form a separate opt-in tier behind
+# load a large real model form a separate opt-in tier behind
 # SAGE_TEST_REAL_MODELS=1 (tests/helpers/real_models.py).
 os.environ.setdefault("SAGE_TEST_STUB_PROVIDERS", "1")
 

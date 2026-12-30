@@ -62,6 +62,23 @@ DIGEST="$(jq -r '."containerimage.digest"' image.json)"
 The build stops if the PostgreSQL archive no longer carries the pgvector release in
 `versions.json`. The deployment workflow does not build or scan this image.
 
+### Add the reranking model
+
+The image does not hold the model that
+[reordering results](private-evaluation.md#13-reorder-results-with-a-model) needs. A
+run that asks for it fails before copying anything. To use it, build a second image on
+the first, which adds about 600 MB, and deploy that one's digest instead:
+
+```bash
+docker buildx build --platform linux/amd64 --provenance=false \
+  --tag "$ACR_NAME.azurecr.io/sage-evaluation:$(git rev-parse --short HEAD)-rerank" \
+  --push --metadata-file image.json - <<EOF
+FROM $ACR_NAME.azurecr.io/sage-evaluation@$DIGEST
+RUN HF_HUB_OFFLINE=0 python -c "from huggingface_hub import snapshot_download; snapshot_download('cross-encoder/ettin-reranker-150m-v1', revision='025501c4e0f9bbeb4c5b198318e0089ff061cc14', ignore_patterns=['onnx/*', 'openvino/*'])"
+EOF
+DIGEST="$(jq -r '."containerimage.digest"' image.json)"
+```
+
 ## 4. Deploy the template
 
 Preview it, read the changes, then repeat the command with `create` in place of
@@ -170,6 +187,15 @@ limit is six hours unless you deploy the template with another `timeoutSeconds`.
 ten minutes are counted from the start of the evaluation. If the platform also counts
 the time it takes to pull the image, less remains, so note that time on the first run.
 
+Reordering results with a model uses the job's four processors and shares its 8 GiB of
+memory with the database copy. Its speed there has not been measured. Before a whole
+vault, run at least `depth` documents, including some of the longest, and read
+`peak_memory_mib`, as
+[section 13 of the private evaluation guide](private-evaluation.md#13-reorder-results-with-a-model)
+describes. To estimate the model's time, check that each query has `depth` entries in
+`read`, then multiply its `seconds` by the number of queries. Allow for the copy and the
+searches as well, and check that the run fits the time limit.
+
 ## 8. Read the evidence
 
 Evidence is stored under `<vault>/runs/<execution>/`:
@@ -182,7 +208,8 @@ Evidence is stored under `<vault>/runs/<execution>/`:
 The evidence is private. It holds the approved inputs in full: the queries with any
 answers they quote, the database address and login, and the reviewer's name. It also
 holds document ids and hashes and, for some experiments, the headings of matching
-passages. `ranking-variants` keeps document ids, scores and settings, but no headings.
+passages. `ranking-variants` keeps document ids, scores and settings, but no headings. If it
+reorders results, it also keeps each text's length in tokens, but not the text.
 `diagnostics.log` is left out because a database error in it can quote a copied row.
 `failed.json` gives the types and code locations of the errors instead.
 
