@@ -92,7 +92,7 @@ VALUE_KINDS_INSTRUCTION = (
     "A field label may name the kinds of value the field holds, such as numbers or dates. The "
     "source records a value of that kind in every such field. Describe the field by what it "
     'records: for a heading "price" in a field that holds numbers, write that the source gives '
-    "prices. Do not state or guess a value.\n\n"
+    "prices. Do not state or guess a value you are not given.\n\n"
 )
 
 #: Instructions for evidence chosen from a source under a budget (CAS-ADR-059).

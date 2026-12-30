@@ -172,8 +172,78 @@ def test_a_label_shed_to_fit_takes_its_instruction_with_it():
     assert request.text.names_value_kinds is False
 
 
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_unlabelled_text_is_kept_when_only_the_instruction_does_not_fit(hybrid):
+    config = VaultAbstractionConfig(hybrid_description=hybrid)
+    first = abstraction_request(typed_evidence(("item",)), config)
+    from sage.adapters.abstraction_prompt import _format_system_prompt
+
+    # Exactly enough for the unlabelled heading and the ordinary instructions.
+    sent = max(len(wrap_source_document(t).encode()) for t in (first.text, first.provider_text))
+    limit = len(_format_system_prompt(None, bounded=True).encode()) + sent + 1024
+    request = abstraction_request(
+        typed_evidence(("item",), ("quantity", 41)),
+        VaultAbstractionConfig(hybrid_description=hybrid, max_input_tokens=limit),
+    )
+    assert request.text == first.text
+    assert request.text.names_value_kinds is False
+    assert "abstraction_prompt_budget" in request.evidence.limitations
+
+
+def test_the_instruction_forbids_only_values_that_are_not_supplied():
+    """A labelled field can also hold authored text whose quantities must survive."""
+    from sage.adapters.abstraction_prompt import VALUE_KINDS_INSTRUCTION
+
+    assert "Do not state or guess a value you are not given." in VALUE_KINDS_INSTRUCTION
+    prose = "Revenue rose 14% in 2025."
+    request = abstraction_request(typed_evidence((prose, 12)), VaultAbstractionConfig())
+    assert "(numbers)" in request.text
+    assert prose in request.text
+
+
+@pytest.mark.parametrize("name", ["abstraction_faithfulness", "hybrid_description"])
+async def test_evaluation_scripts_send_and_record_the_production_prompt(name, tmp_path):
+    import importlib
+    from types import SimpleNamespace
+
+    from sage.adapters.abstraction_prompt import _format_system_prompt
+    from scripts.evaluate_abstraction_faithfulness import cases
+
+    sent = []
+
+    async def generate(text, max_tokens, doc_type):
+        sent.append(text)
+        return "An order list."
+
+    async def unload():
+        return None
+
+    provider = SimpleNamespace(generate_abstract=generate, unload=unload, _model_id="test-model")
+    output = tmp_path / "out.json"
+    await importlib.import_module(f"scripts.evaluate_{name}").evaluate(provider, output, 1)
+    recorded = {row["case"]: row for row in _records(output)}
+    labelled = []
+    for case, _, package in cases(include_packages=True):
+        if package is None:
+            continue
+        expected = abstraction_request(package, VaultAbstractionConfig()).text
+        system = _format_system_prompt(None, bounded=True, value_kinds=expected.names_value_kinds)
+        assert recorded[case]["system"] == system
+        assert recorded[case]["user"] == wrap_source_document(expected)
+        assert any(
+            t == expected and t.names_value_kinds == expected.names_value_kinds for t in sent
+        )
+        labelled.append(expected.names_value_kinds)
+    assert True in labelled and False in labelled
+
+
+def _records(path):
+    loaded = json.loads(path.read_text())
+    return loaded["records"] if isinstance(loaded, dict) else loaded
+
+
 @pytest.mark.parametrize("columns", [(("quantity", 41),), (("item", "lantern"),)])
-async def test_every_provider_sends_the_instruction_its_evidence_calls_for(columns):
+async def test_every_provider_sends_the_instruction_its_evidence_calls_for(columns, monkeypatch):
     from types import SimpleNamespace
 
     from sage.adapters.abstraction_anthropic import AnthropicAbstractionProvider
@@ -213,7 +283,11 @@ async def test_every_provider_sends_the_instruction_its_evidence_calls_for(colum
         def encode(self, text):
             return list(text.encode())
 
-    # The whole local path: its own neutralizing step must not lose the flag.
+    # The whole local path: its own neutralizing step must not lose the flag. The
+    # memory preflight reads the host, which this test is not about.
+    qwen3 = "sage.adapters.abstraction_qwen3"
+    monkeypatch.setattr(f"{qwen3}.free_unified_memory_bytes", lambda: 32 * 1024**3)
+    monkeypatch.setattr(f"{qwen3}.min_free_bytes", lambda: 4 * 1024**3)
     local = Qwen3AbstractionProvider("test-model", context_window=32768)
     local._tokenizer = Tokenizer()
     local._ensure_loaded = lambda **kwargs: None

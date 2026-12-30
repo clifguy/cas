@@ -147,22 +147,23 @@ def abstraction_request(
             return plain
         return max(plain, cost(role_text(excerpts), excerpts))
 
-    selected = package.selected
+    def fit(candidates: tuple) -> tuple:
+        # Fit complete excerpts with stable source-spread positions. This operates
+        # only on the already bounded package, never on the full source/projection.
+        chosen, count = candidates, len(candidates)
+        while chosen and (needed := request_cost(chosen)) > config.max_input_tokens:
+            framing = cost("", chosen)
+            available = max(0, config.max_input_tokens - framing)
+            count = min(count - 1, int(count * available / max(1, needed - framing)))
+            chosen = tuple(candidates[i] for i in _spread(len(candidates), count)) if count else ()
+        return chosen
+
+    # The instruction a label brings can cost more than the room left, so when
+    # nothing fits with labelled excerpts, those without a label are tried alone.
+    selected = fit(package.selected) or fit(
+        tuple(x for x in package.selected if not names_kinds((x,)))
+    )
     text = render(selected)
-    # Fit complete excerpts with stable source-spread positions. This operates
-    # only on the already bounded package, never on the full source/projection.
-    count = len(selected)
-    while text and request_cost(selected) > config.max_input_tokens:
-        framing = cost("", selected)
-        available = max(0, config.max_input_tokens - framing)
-        used = max(1, request_cost(selected) - framing)
-        count = min(count - 1, int(count * available / used))
-        selected = (
-            tuple(package.selected[i] for i in _spread(len(package.selected), count))
-            if count
-            else ()
-        )
-        text = render(selected)
     prompt_limited = len(selected) < len(package.selected)
     # The kinds are SAGE's words, so nothing in them can attest a description.
     authored_text = render(selected, kinds=False)
