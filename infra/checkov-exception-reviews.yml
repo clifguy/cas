@@ -20,6 +20,16 @@ accepted:
   reason: The gateway provides the public HTTPS entry point for API clients.
   revisit_when: A private API ingress design can support the intended clients.
 - file: /main.json
+  resource: Microsoft.CognitiveServices/accounts.[variables('accountName')]
+  check_id: CKV_AZURE_134
+  owner: CAS repository owner
+  reviewed_on: '2026-12-29'
+  review_due: '2027-03-29'
+  decision_ref: 8ae6a9a1
+  reason: Key sign-in is disabled, so a request over the public endpoint is authorized only by
+    an Entra identity holding a role that covers the resource.
+  revisit_when: SAGE reaches the resource over a private endpoint, or key sign-in is enabled on it.
+- file: /main.json
   resource: Microsoft.ContainerRegistry/registries.[variables('acrName')]
   check_id: CKV_AZURE_139
   owner: CAS repository owner

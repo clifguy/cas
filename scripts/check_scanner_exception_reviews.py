@@ -35,6 +35,7 @@ ASTEVAL_ADVISORIES = frozenset({"GHSA-89v8-rhwq-hf77", "GHSA-9w56-46f6-3qhx"})
 VAULT = "Microsoft.KeyVault/vaults.[variables('kvName')]"
 CHECKOV_BASELINE_DECISION = "5b7416058d3df0431d14580f80b16fa4879d7be3"
 PURGE_DECISION = "54d8e15d275d0c13f302bc964128de75f2463559"
+FOUNDRY_NETWORK_DECISION = "8ae6a9a150c5c5c4204db6bcbe1f74139fc098f4"
 DECISION_SCOPES = {
     CHECKOV_BASELINE_DECISION: {
         (resource, f"CKV_AZURE_{number}")
@@ -46,6 +47,9 @@ DECISION_SCOPES = {
         for number in numbers
     },
     PURGE_DECISION: {(VAULT, "CKV_AZURE_110")},
+    FOUNDRY_NETWORK_DECISION: {
+        ("Microsoft.CognitiveServices/accounts.[variables('accountName')]", "CKV_AZURE_134")
+    },
     ASTEVAL_DECISION: {
         (ghsa, "pip", "asteval", "requirements/security/checkov/uv.lock")
         for ghsa in ASTEVAL_ADVISORIES

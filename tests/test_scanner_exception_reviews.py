@@ -369,6 +369,11 @@ def test_original_decision_cannot_transfer(
             "5b741605",
         ),
         ("Microsoft.KeyVault/vaults.[variables('kvName')]", "CKV_AZURE_110", "54d8e15d"),
+        (
+            "Microsoft.CognitiveServices/accounts.[variables('accountName')]",
+            "CKV_AZURE_134",
+            "8ae6a9a1",
+        ),
     ],
 )
 @pytest.mark.parametrize("field", ["resource", "check_id"])
