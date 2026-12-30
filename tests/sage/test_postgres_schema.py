@@ -525,6 +525,7 @@ async def test_bootstrap_is_idempotent(pg_dsn):
         ("created_agent", "jsonb"),
         ("last_modified_client", "text"),
         ("last_modified_agent", "jsonb"),
+        ("last_modified_at", "text"),
     ],
 )
 async def test_bootstrap_adds_a_new_column_to_an_already_provisioned_schema(
