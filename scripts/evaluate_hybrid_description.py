@@ -30,11 +30,7 @@ async def evaluate(provider, output: Path, repeats: int) -> None:
     records = []
     try:
         for name, old_text, package in cases(include_packages=True):
-            request = (
-                abstraction_request(package, VaultAbstractionConfig(), generation=1)
-                if package
-                else None
-            )
+            request = abstraction_request(package, VaultAbstractionConfig()) if package else None
             budget = prepare_publication(package, request, 1500) if package else None
             authored = (
                 old_text.authored_text if isinstance(old_text, BoundedEvidenceText) else old_text

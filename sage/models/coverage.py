@@ -405,12 +405,12 @@ class AbstractionQuality(CoverageModel):
         max_length=8,
         description=(
             "Complete deterministic rendered inspected-scope measurements, "
-            "separate from model prose."
+            "reported here and never in the description."
         ),
     )
     measurements_limited: bool = Field(
         default=False,
-        description="True when deterministic observations were omitted from the final composition.",
+        description="True when deterministic observations were omitted from measurements.",
     )
     candidate_sha256: CoverageHash | None = Field(
         default=None,

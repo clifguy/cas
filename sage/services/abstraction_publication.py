@@ -1,4 +1,9 @@
-"""Class-bounded hybrid publication (ADR-020 v11); no classes initially promoted."""
+"""Class-bounded hybrid publication (CAS-ADR-020); no classes initially promoted.
+
+The published description is generated prose or quoted source text. What SAGE
+measured, and which of the two the description is, are recorded beside it in
+``AbstractionQuality`` and are never written into it.
+"""
 
 import hashlib
 import json
@@ -56,13 +61,14 @@ class PublicationBudget:
 
 
 def prepare_publication(package: EvidencePackage, request, maximum: int) -> PublicationBudget:
-    """UTF-8 bytes conservatively upper-bound final token use, including labels."""
+    """Render the measurements kept as metadata, and bound the description.
+
+    Measurements are published beside the description and take nothing from it.
+    UTF-8 bytes conservatively upper-bound the description's final token use.
+    """
     maximum = min(maximum, 1500)
     retained = []
-    used = 0
-    # Preserve room for authored prose or a complete fallback unit. Complete
-    # observations alone are selected; oversized labels are never clipped.
-    fact_limit = max(0, maximum - min(256, maximum // 2))
+    # Complete observations alone are kept; an oversized one is dropped, never clipped.
     for obs in request.observations[:8]:
 
         def quote(value: str) -> str:
@@ -75,46 +81,32 @@ def prepare_publication(package: EvidencePackage, request, maximum: int) -> Publ
             f"the inspected scope through {quote(package.boundary or 'unknown boundary')}; "
             f"inspection {inspection}."
         )
-        extra = len(("\n\n" if retained else "").encode()) + len(text.encode())
-        if used + extra <= fact_limit and len(text) <= 2048:
+        if len(text) <= 2048:
             retained.append(text)
-            used += extra
     return PublicationBudget(
         tuple(retained),
         len(retained) < len(package.observations),
-        max(1, min(request.target_tokens, maximum - used - (2 if retained else 0))),
+        max(1, min(request.target_tokens, maximum)),
         maximum,
     )
 
 
 def extractive_fallback(package: EvidencePackage, limit: int) -> str | None:
-    """Quote complete contextual units in source order; no sentence truncation."""
-    prefix = "Selected source excerpts (quoted; limited):"
-    result = prefix
-    count = 0
+    """Quote complete source units, with their own context, in source order.
+
+    Nothing marks the quotation as a selection: ``AbstractionQuality.mode`` does.
+    """
+    quoted: list[str] = []
     # No scan beyond the already bounded selected package. Byte bounds also
     # bound tokens, and remain stricter than the separate 2,048-byte ceiling.
     limit = min(limit, 256, 2048)
     for excerpt in sorted(package.selected, key=lambda x: (x.order, x.location)):
-        label = json.dumps(
-            {"region": excerpt.region, "field": excerpt.field_path, "location": excerpt.location},
-            ensure_ascii=False,
-        )
-        block = (
-            "\n"
-            + neutralize_source_text(label)
-            + "\n"
-            + json.dumps(
-                neutralize_source_text(excerpt.input_text),
-                ensure_ascii=False,
-            )
-        )
-        if len((result + block).encode()) <= limit:
-            result += block
-            count += 1
-            if count == 3:
+        unit = json.dumps(neutralize_source_text(excerpt.input_text), ensure_ascii=False)
+        if len("\n".join([*quoted, unit]).encode()) <= limit:
+            quoted.append(unit)
+            if len(quoted) == 3:
                 break
-    return result if count else None
+    return "\n".join(quoted) or None
 
 
 @dataclass(frozen=True)
@@ -136,17 +128,14 @@ def compose_publication(
     if set(calibration_refs) - set(RULES):
         raise ValueError("unknown publication rule")
     findings = detect_publication_findings(candidate, request.text.authored_text)
-    facts = "\n\n".join(budget.measurements)
-    remaining = budget.final_bytes - len(facts.encode()) - (2 if facts else 0)
     withheld = bool(set(findings) & calibration_refs.keys())
-    oversized = len(candidate.encode()) > remaining
+    oversized = len(candidate.encode()) > budget.final_bytes
     body = str(candidate) or None
     mode = "screened_generated" if calibration_refs else "recording_generated"
     if withheld or oversized or body is None:
-        body = extractive_fallback(package, remaining)
+        body = extractive_fallback(package, budget.final_bytes)
         mode = "extractive_fallback" if body else "unavailable"
     measurements = list(budget.measurements) if body else []
-    text = body + ("\n\n" + facts if facts else "") if body else None
     raw = getattr(candidate, "raw", str(candidate))
     digest = "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
     quality = AbstractionQuality(
@@ -162,10 +151,10 @@ def compose_publication(
         or (bool(budget.measurements) and not body),
         candidate_sha256=digest,
     )
-    if text is not None and len(text.encode()) > budget.final_bytes:
+    if body is not None and len(body.encode()) > budget.final_bytes:
         raise ValueError("hybrid final description exceeds reserved bound")
     return Publication(
-        text,
+        body,
         quality,
         {
             "raw": raw[:65536],

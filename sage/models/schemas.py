@@ -924,13 +924,15 @@ class Document(BaseModel):
     semantic_abstract: str | None = Field(
         default=None,
         description=(
-            "Nullable discovery description of selected evidence. Hybrid publication "
-            "combines optional generated prose with identified deterministic measurements, "
-            "or uses complete quoted source excerpts as fallback. Null when disabled, "
-            "pending, skipped or unavailable, including completed abstraction without "
-            "an admissible fallback. Quality is reported separately in processing_coverage; "
-            "unknown historical quality does not mean screened. Published at ingestion "
-            "Stage 3 and regenerated on re-ingestion (CAS-ADR-011, CAS-ADR-020)."
+            "Nullable discovery description of what the source says: generated prose, or, "
+            "under hybrid publication, complete quoted source text when no generated prose "
+            "is admissible. How much of the source it rests on, what SAGE measured, and its "
+            "quality are reported in processing_coverage, and SAGE adds none of them to this "
+            "text; an abstract published by an earlier release can still mention them until "
+            "it is regenerated. Null when disabled, pending, skipped or unavailable, including "
+            "completed abstraction without an admissible fallback. Unknown historical "
+            "quality does not mean screened. Published at ingestion Stage 3 and regenerated "
+            "on re-ingestion (CAS-ADR-011, CAS-ADR-020)."
         ),
     )
     pipeline_status: PipelineStatus = Field(
@@ -1077,13 +1079,15 @@ class DocumentSummary(BaseModel):
     semantic_abstract: str | None = Field(
         default=None,
         description=(
-            "Nullable discovery description of selected evidence. Hybrid publication "
-            "combines optional generated prose with identified deterministic measurements, "
-            "or uses complete quoted source excerpts as fallback. Null when disabled, "
-            "pending, skipped or unavailable, including completed abstraction without "
-            "an admissible fallback. Quality is reported separately in processing_coverage; "
-            "unknown historical quality does not mean screened. Published at ingestion "
-            "Stage 3 and regenerated on re-ingestion (CAS-ADR-011, CAS-ADR-020)."
+            "Nullable discovery description of what the source says: generated prose, or, "
+            "under hybrid publication, complete quoted source text when no generated prose "
+            "is admissible. How much of the source it rests on, what SAGE measured, and its "
+            "quality are reported in processing_coverage, and SAGE adds none of them to this "
+            "text; an abstract published by an earlier release can still mention them until "
+            "it is regenerated. Null when disabled, pending, skipped or unavailable, including "
+            "completed abstraction without an admissible fallback. Unknown historical "
+            "quality does not mean screened. Published at ingestion Stage 3 and regenerated "
+            "on re-ingestion (CAS-ADR-011, CAS-ADR-020)."
         ),
     )
     tier3_metadata: dict | None = Field(

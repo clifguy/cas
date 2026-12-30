@@ -1,0 +1,18 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Keeps what SAGE measured while selecting evidence out of abstraction provider input and
+  out of published abstracts. Hybrid publication no longer appends measurements to
+  semantic_abstract or labels its quoted fallback; the measurements stay in
+  processing_coverage.abstraction_quality. The descriptions of semantic_abstract,
+  measurements and measurements_limited in the Core API specification say so. Coverage no
+  longer reports the limitations abstraction_observation_budget and
+  selected_authored_and_scoped_computed_evidence_only.
+for_callers: >-
+  New abstracts are written from the source text alone and no longer report what SAGE
+  measured while selecting it. A vault with hybrid descriptions
+  enabled no longer finds measurement sentences or a "Selected source excerpts" label in
+  semantic_abstract: read processing_coverage.abstraction_quality.measurements and mode
+  instead. Limited abstraction evidence is now always reported as
+  selected_authored_evidence_only. Abstracts already stored keep their text until they are
+  regenerated.
