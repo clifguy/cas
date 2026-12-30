@@ -31,6 +31,7 @@ is meant.
 
 A vault missing from the served list is not always absent, and a vault of the same
 name on another deployment is a different vault. When a deployment lists the vault as
+unavailable, list once more, since a storage error can clear. If it is still
 unavailable, report that and stop work on it; do not switch to a namesake unless the
 user chooses it. When a deployment reports an incomplete inventory, the vault may
 exist there unlisted: check the other deployments, and if one serves that name, say
