@@ -53,7 +53,7 @@ param mcpClientId string
 @description('Application (client) id of the deploy identity CI signs in as (supplied at deploy time). SAGE names it as the CI client in its client map; empty leaves it unnamed.')
 param deployClientId string = ''
 
-@description('Claude model identifier the hosted abstraction provider generates abstracts with. The only declared default; a scheduled check fails when a newer Haiku exists or this one stops resolving.')
+@description('Claude model identifier the hosted abstraction provider generates abstracts with. The only declared default; a scheduled check fails when Azure offers a newer Haiku, no longer offers this one, or is about to retire it.')
 param abstractionModel string = 'claude-haiku-5-5'
 
 @description('Route the hosted abstraction provider takes: the model publisher\'s own API with a Key Vault key, or a Microsoft Foundry deployment in this subscription, authorized by SAGE\'s managed identity and billed through Azure.')

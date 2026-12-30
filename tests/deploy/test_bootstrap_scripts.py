@@ -43,6 +43,7 @@ VAULT_SEED: Final[Path] = BOOTSTRAP_DIR / "seed-vault-source.sh"
 DNS: Final[Path] = BOOTSTRAP_DIR / "emit-dns-records.sh"
 DEPLOY_IDENTITY: Final[Path] = BOOTSTRAP_DIR / "deploy-identity-roles.sh"
 EXPIRY_NOTICE: Final[Path] = BOOTSTRAP_DIR / "set-certificate-expiry-notice.sh"
+MODEL_CATALOG: Final[Path] = BOOTSTRAP_DIR / "model-catalog-identity.sh"
 SCRIPTS: Final[tuple[Path, ...]] = (
     ENTRA,
     KEY_VAULT,
@@ -50,6 +51,7 @@ SCRIPTS: Final[tuple[Path, ...]] = (
     DNS,
     DEPLOY_IDENTITY,
     EXPIRY_NOTICE,
+    MODEL_CATALOG,
 )
 
 PROCESS_DIR: Final[Path] = REPO_ROOT / "docs" / "process"
