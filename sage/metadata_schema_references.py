@@ -25,18 +25,19 @@ def describe_inapplicable(exc: Exception) -> str:
     """Say why a declared schema could not judge a payload."""
     if not isinstance(exc, Unresolvable):
         return (
-            "the declared metadata_schema cannot be applied to this payload "
-            f"({type(exc).__name__}); check what its references lead to"
+            "the declared metadata_schema could not be applied to this payload "
+            f"({type(exc).__name__})"
         )
-    # A failed fragment is reported without its "#", or as the anchor's name.
+    # A failed fragment is reported apart from the resource it was sought in.
     anchor = getattr(exc, "anchor", None)
+    resource = getattr(exc, "resource", None)
     if anchor is not None:
-        reference = f"#{anchor}"
-    elif getattr(exc, "resource", None) is not None:
-        reference = f"#{exc.ref}"
+        reference = f"{exc.ref}#{anchor}"
+    elif resource is not None:
+        reference = f"{resource.id() or ''}#{exc.ref}"
     else:
         reference = exc.ref
     return (
-        f"the declared metadata_schema refers to {reference!r}, which is not part of it; "
+        f"the declared metadata_schema refers to {reference!r}, which it does not hold; "
         "nothing outside the schema is looked up"
     )

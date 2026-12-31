@@ -711,12 +711,11 @@ class MetadataService:
                 requirements=requirements,
             ) from exc
         except Exception as exc:  # noqa: BLE001 -- an unsound schema can raise anything
+            # Leaves the payload out: it may be nested too deeply to send back.
             raise Tier3SchemaViolationError(
                 doc_type=dt_key,
                 path="",
                 message=describe_inapplicable(exc),
-                # A payload too deep to judge is too deep to send back.
-                instance=None if isinstance(exc, RecursionError) else tier3,
                 requirements=requirements,
             ) from exc
 

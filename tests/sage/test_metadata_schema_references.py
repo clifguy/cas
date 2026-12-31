@@ -15,8 +15,10 @@ from collections.abc import AsyncIterator
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from sage.api.errors import InvalidFilterShapeError
 from sage.app import _initialize_services, create_app
 from sage.config import VaultConfig
+from sage.services._tier3_query import normalize_tier3_filter
 from tests.helpers.pipeline_wait import drain_vaults
 
 _OUTSIDE = "https://schemas.example/other.json"
@@ -94,6 +96,20 @@ _UNUSABLE = {
     "outside-dynamic": (_property({"$dynamicRef": _OUTSIDE}), repr(_OUTSIDE)),
     "missing-pointer": (_property({"$ref": "#/$defs/missing"}), repr("#/$defs/missing")),
     "missing-anchor": (_property({"$ref": "#nope"}), repr("#nope")),
+    "missing-in-a-bundled-schema": (
+        _property(
+            {"$ref": "https://schemas.example/b.json#/$defs/a"},
+            **{"$defs": {"a": {}, "b": {"$id": "https://schemas.example/b.json"}}},
+        ),
+        repr("https://schemas.example/b.json#/$defs/a"),
+    ),
+    "missing-anchor-in-a-bundled-schema": (
+        _property(
+            {"$ref": "https://schemas.example/b.json#a"},
+            **{"$defs": {"a": {"$anchor": "a"}, "b": {"$id": "https://schemas.example/b.json"}}},
+        ),
+        repr("https://schemas.example/b.json#a"),
+    ),
     "malformed-pointer": (_property({"$ref": "#/allOf/x"}, allOf=[{}]), "ValueError"),
     "through-a-boolean": (
         _property({"$ref": "#/$defs/a/items"}, **{"$defs": {"a": True}}),
@@ -134,6 +150,7 @@ async def test_a_schema_that_cannot_be_applied_refuses_the_payload(client, retri
         assert response.status_code == 400, response.text
         assert response.json()["code"] == "tier3_schema_violation"
         assert named in response.json()["detail"]["message"]
+        assert "instance" not in response.json()["detail"]
     assert patched.status_code == 200, patched.text
     [item] = patched.json()["results"]
     assert item["status"] == "error"
@@ -160,6 +177,13 @@ _USABLE = {
         {"$ref": "https://schemas.example/b.json"},
         **{"$defs": {"b": {"$id": "https://schemas.example/b.json", "type": "array"}}},
     ),
+    "bundled-under-an-older-dialect": _property(
+        {"$ref": "https://schemas.example/b.json"},
+        **{
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$defs": {"b": {"$id": "https://schemas.example/b.json", "type": "array"}},
+        },
+    ),
     "dialect": _property({"$ref": _STRING_ARRAY}),
 }
 
@@ -177,11 +201,16 @@ async def test_a_reference_within_reach_is_followed(client, retrieved):
     assert retrieved == []
 
 
-@pytest.mark.parametrize("client", [_property({"$ref": "#"})], indirect=True)
+@pytest.mark.parametrize(
+    "client",
+    [_property({"$ref": "#"}), _shared({"type": "text"})],
+    ids=["sound-schema", "unsound-schema"],
+    indirect=True,
+)
 async def test_a_payload_nested_too_deeply_is_refused(client):
-    """The schema is sound; the refusal leaves out the value it could not walk."""
+    """The refusal leaves out the value, which is too deep to send back."""
     deep: dict = {}
-    for _ in range(300):
+    for _ in range(400):
         deep = {"f": deep}
 
     refused = await client.post(_INGEST, json={**_SOURCE, "tier3_metadata": deep})
@@ -221,3 +250,33 @@ async def test_a_declaration_that_cannot_be_read_takes_no_operators(client, retr
     assert response.json()["code"] == "invalid_filter_shape"
     assert (await _filter(client, "x")).status_code == 200
     assert retrieved == []
+
+
+async def test_a_declaration_that_cannot_be_read_leaves_other_doc_types_alone(
+    minimal_vault_config_dict,
+):
+    """Every doc_type is read when none is named, so one must not fail the rest."""
+    unreadable = _property(
+        {"$ref": "#/shared/a"},
+        **{"$id": "https://schemas.example/root.json", "shared": {"a": {"$id": "http://[bad"}}},
+    )
+    minimal_vault_config_dict["document_types"] = {
+        "doc_types": [
+            {"value": "note", "label": "Note", "metadata_schema": unreadable},
+            {
+                "value": "memo",
+                "label": "Memo",
+                "metadata_schema": {
+                    "type": "object",
+                    "properties": {"g": {"type": "array", "items": {"type": "string"}}},
+                },
+            },
+        ]
+    }
+    config = VaultConfig.model_validate(minimal_vault_config_dict)
+
+    [predicate] = normalize_tier3_filter(config, {"g": {"contains": "x"}}, None)["g"]
+
+    assert predicate.doc_types == ("memo",)
+    with pytest.raises(InvalidFilterShapeError):
+        normalize_tier3_filter(config, {"f": {"contains": "x"}}, None)

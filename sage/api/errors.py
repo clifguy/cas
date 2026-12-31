@@ -685,9 +685,10 @@ class Tier3SchemaViolationError(SAGEError):
           and failed. ``path`` is the JSON Pointer to the offending field
           (from ``jsonschema.ValidationError.json_path``); ``message`` is
           the validator's own error message.
-      (3) The declared metadata_schema could not be applied: a reference
-          leads nowhere, or to something that is not a valid schema.
-          ``path`` is empty; ``message`` names the reference or the fault.
+      (3) The declared metadata_schema could not be applied to the payload,
+          most often because a reference leads nowhere or to something that
+          is not a valid schema. ``path`` is empty; ``message`` names the
+          reference or the kind of fault, and ``instance`` is absent.
 
     ``requirements`` carries the doc_type's complete declared requirement
     set, so a caller learns what would satisfy the refusal from the

@@ -275,21 +275,22 @@ def _is_closed(items: dict) -> bool:
     return bool(branches) and all(_is_closed(branch) for branch in branches)
 
 
-def _readable(schema: dict) -> dict:
-    """``schema``, or an untyped one where the readers above cannot read it.
+def _read(schema: object, resolver: Resolver) -> dict:
+    """``schema`` resolved, or an untyped one where the readers above cannot read it.
 
     A reference may lead to a part of the ``metadata_schema`` that no
     metaschema has checked, whose keywords can hold anything.
     """
     try:
-        field_kind(schema)
-        temporal_format(schema)
-        items = schema.get("items") or {}
+        resolved = _resolve(schema, resolver)
+        field_kind(resolved)
+        temporal_format(resolved)
+        items = resolved.get("items") or {}
         sorted(_declared_types(items))
         _item_candidates(items)
     except Exception:  # noqa: BLE001 -- unchecked keywords can hold anything
         return {}
-    return schema
+    return resolved
 
 
 def _render(value: object) -> str:
@@ -315,7 +316,7 @@ def _json_type(value: object) -> str:
 class Tier3Declarations:
     """The ``metadata_schema`` properties declared by the doc_types in scope.
 
-    Each property is held resolved (see ``_resolve``); one that cannot be read
+    Each property is held resolved (see ``_read``); one that cannot be read
     is held untyped, so it takes no operators.
     """
 
@@ -334,7 +335,7 @@ class Tier3Declarations:
             resolver = resolver_for(root)
             resolved: dict[str, dict] = {}
             for field, schema in properties.items():
-                resolved[field] = _readable(_resolve(schema, resolver))
+                resolved[field] = _read(schema, resolver)
             self._properties[name] = resolved
             self._validators[name] = validator
 
