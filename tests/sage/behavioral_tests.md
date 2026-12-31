@@ -4295,3 +4295,19 @@ would pass whatever the default was.
 **Precondition:** A split document with more paragraphs than its embedding allowance covers.
 
 **Expected:** Coverage is `limited`, counts the paragraphs with and without vectors, and carries `selection_budget`. Every paragraph is still stored and searchable by keyword. A paragraph that is only a number or a date is embedded like any other. Control: the same document stored whole is completely embedded.
+
+### TEST-SAGE-BH-211: A configuration's metadata schema refers only to what it may resolve
+
+**Artifact:** `create_vault`, `update_vault_config`
+**Category:** vault configuration, typed metadata
+**Precondition:** A `metadata_schema` carrying one reference: outside the schema, absolute, relative or against its own `$id`; dynamic; inside a definition; behind a keyword that holds no subschema; or naming nothing.
+
+**Expected:** Each is refused with `vault_config_validation_error`, naming the doc_type and the reference. Nothing is retrieved and the served configuration is unchanged. Controls: a pointer, an anchor, a bundled resource, a published dialect, a recursive reference, a property named `$ref` and a `$ref` inside `const` are accepted.
+
+### TEST-SAGE-BH-212: A stored outside reference is not retrieved
+
+**Artifact:** `ingest_document`, `update_metadata`
+**Category:** typed metadata
+**Precondition:** A vault stored with a `metadata_schema` that refers outside itself.
+
+**Expected:** The vault loads and serves. An ingest or a metadata update whose payload needs the reference is refused with `tier3_schema_violation` naming it, and nothing is retrieved. An ingest without typed metadata succeeds.

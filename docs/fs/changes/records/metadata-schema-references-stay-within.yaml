@@ -1,0 +1,16 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  A reference in a doc_type's metadata_schema resolves only within that schema,
+  to a resource it bundles, or to a published JSON Schema dialect. Creating or
+  updating a vault with any other reference is refused with
+  vault_config_validation_error, and a stored one refuses the payload that needs
+  it with tier3_schema_violation. Following a reference cannot be kept beside
+  refusing it, so no deprecation precedes the change. The metadata_schema
+  description in document_types.schema.json says so.
+for_callers: >-
+  A vault configuration is now refused when a metadata_schema refers to a schema
+  outside itself, or to a part of itself that does not exist. Copy the schema
+  you refer to into $defs. A vault already stored with such a reference still
+  loads, but refuses metadata that needs it, and its next configuration update
+  has to remove the reference.

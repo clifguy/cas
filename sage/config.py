@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from sage.instrumentation.timing import TimingConfig
+from sage.metadata_schema_references import REGISTRY
 from sage.models.displacement import Displacement
 from sage.models.edge_registry import AuxiliaryRegistry
 from sage.models.enums import SourceType
@@ -1927,7 +1928,11 @@ class DocTypeEntry(BaseModel):
             "RFC 3339 date-time with a timezone, leap seconds excepted; "
             "values are stored as written. Only a field whose `type` is "
             "string, or string and null, orders and ranges by them. Any other "
-            "`format` is an annotation. The fragment is not recursively "
+            "`format` is an annotation. A reference resolves only within the "
+            "schema, to a resource it bundles, or to a published JSON Schema "
+            "dialect. Nothing is retrieved, and a configuration with any other "
+            "reference is refused with `vault_config_validation_error`. "
+            "The fragment is not recursively "
             "validated by SAGE; SAGE assumes the author supplied valid "
             "JSON Schema. Tier 3 is per-doc_type structured metadata, "
             "distinct from Tier 2 (the doc_type vocabulary itself)."
@@ -2237,7 +2242,10 @@ class VaultConfig(BaseModel):
         declared a metadata_schema. Called via ``model_post_init`` so a
         malformed metadata_schema surfaces at construction time rather
         than at the first ingest call. Each enforces the ``date`` and
-        ``date-time`` formats; any other declared format is an annotation.
+        ``date-time`` formats; any other declared format is an annotation. A
+        reference outside the schema is never retrieved: a request declaring
+        one is refused by ``vault_management._validate_config``, and a stored
+        one fails where a payload needs it.
 
         Raises jsonschema.SchemaError if any declared metadata_schema is not
         itself valid JSON Schema. ``vault_management._validate_config``
@@ -2253,7 +2261,7 @@ class VaultConfig(BaseModel):
             # call at ingest time.
             jsonschema.Draft202012Validator.check_schema(dt.metadata_schema)
             self._tier3_validators[dt.value] = jsonschema.Draft202012Validator(
-                dt.metadata_schema, format_checker=FORMAT_CHECKER
+                dt.metadata_schema, registry=REGISTRY, format_checker=FORMAT_CHECKER
             )
 
     def tier3_validator(self, doc_type: str) -> jsonschema.protocols.Validator | None:
