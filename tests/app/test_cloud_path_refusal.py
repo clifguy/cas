@@ -273,9 +273,18 @@ async def test_an_upload_still_ingests(sage_app, ingested):
     assert len(ingested) == 1
 
 
-async def test_mcp_batch_keeps_its_deliveries(sage_app, inbox, ingested):
+async def test_mcp_batch_keeps_its_deliveries(sage_app, inbox, ingested, monkeypatch):
     """An absolute path is answered with a recipe whose token then ingests, and
-    a relative path is still read as the vault's own file."""
+    a relative path is still read as the vault's own file. Only the redeemed
+    entry reaches the runner as staged by the server."""
+    staged: list[bool] = []
+    real = BatchIngestService.run
+
+    async def spy(self, files, *args, **kwargs):
+        staged.extend(fd.server_staged for fd in files)
+        return await real(self, files, *args, **kwargs)
+
+    monkeypatch.setattr(BatchIngestService, "run", spy)
     (sage_app.sources / "resident.md").write_text("# Resident\n\nBody.")
 
     with _profile("cloud"):
@@ -301,3 +310,4 @@ async def test_mcp_batch_keeps_its_deliveries(sage_app, inbox, ingested):
 
     assert result.get("error_count") == 0, result
     assert result["documents_created"]["new"] == 2
+    assert staged == [True, False]

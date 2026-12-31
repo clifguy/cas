@@ -2624,6 +2624,10 @@ class CallerFilesystemUnavailableError(SAGEError):
     content-hashing a directory only makes sense against the caller's own tree
     -- and an output written into the container has no one to read it, so each
     is refused with this structured error naming the in-request alternative.
+    A path-based ingest streamed over ``/app/ingest`` is refused too: its
+    response is an event stream with no recipe form, so the refusal names the
+    batch upload. The batch runner raises the same refusal for any absolute
+    path the server did not stage.
     Mirrors the "capability unavailable in this deployment" shape of
     :class:`LocalOpenNotAvailableError` and
     :class:`DownloadUrlNotAvailableError` (CAS-ADR-042 constraint 1: the
