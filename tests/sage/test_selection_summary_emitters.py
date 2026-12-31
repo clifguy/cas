@@ -62,7 +62,11 @@ async def test_catalog_and_pending_variants_preserve_selection(
     assert len(rows) == 1
     document = rows[0].get("document", rows[0])
     assert document["id"] == doc_id
-    _assert_inspection(document, expected)
+    if response_mode == "light":
+        assert "inspection" in document["coverage_summary"]["limited"]
+        assert "processing_coverage" not in document
+    else:
+        _assert_inspection(document, expected)
 
 
 async def test_traverse_preserves_reached_document_selection(

@@ -1,46 +1,46 @@
-"""Responses carrying light rows warn that the rows' full coverage is deprecated.
-
-A light document row's full ``processing_coverage`` is deprecated (CAS-ADR-008
-clause 8) and is still carried unchanged until the adaptation ships. Every
-response that carries a light row warns the caller, on REST and MCP alike, and
-no response without one does. The warning follows the rows the response
-actually carries, not what the request asked for: an unset ``response_mode``
-that the inline budget degrades to light warns, and one that stays full does
-not.
-
-Anti-coincidental-pass discipline:
-
-* Each warning arm has a paired control on the same seeded vault that carries
-  no light row and must carry no deprecation warning, so a service that
-  always warns fails.
-* The degraded arm forces the budget between the measured full and light
-  sizes, and asserts the degrade happened, so a warning judged from the
-  request's ``response_mode`` fails it.
-* The pending queue's automatic light mode (more than five rows) is exercised
-  apart from the explicit request, so a warning tied to the explicit value
-  fails it.
-* The expected warning is a literal string compared on both surfaces.
-"""
+"""Light pages retain processing status and passage counts within the inline budget."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+from pathlib import Path
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
 from sage.app import create_app
 from sage.mcp_server import build_partitioned_server
+from sage.models.schemas import DiscoverRequest
+from sage.services import deprecations
+from sage.services.retrieval import _serialized_response_bytes
 from tests.sage.test_processing_coverage import _chunks, _doc, _evidence
 from tests.sage.test_validation_envelope_parity import vault_services as _shared_services
 
 vault_services = _shared_services
 
 VAULT = "test_vault"
-WARNING = (
-    "Deprecated: the DocumentSummaryLight.processing_coverage response field is deprecated; "
-    'use get_document (or response_mode="full" on a smaller page) for the full object '
-    "instead. The change may ship from 2027-01-04."
-)
+
+
+def _sample(field):
+    return deprecations.Deprecation(
+        operation="search",
+        form=deprecations.DeprecatedForm.RESPONSE_FIELD,
+        field=field,
+        replacement="another field",
+        earliest_adaptation=dt.date(2027, 1, 15),
+    )
+
+
+LIGHT = _sample("DocumentSummaryLight.title")
+IDENTITY = _sample("ProcessingIdentity.tokenization")
+WARNING = LIGHT.warning()
+
+
+@pytest.fixture
+def sample_fields(monkeypatch):
+    deprecations.validate_registry((LIGHT, IDENTITY))
+    monkeypatch.setattr(deprecations, "DEPRECATIONS", (LIGHT, IDENTITY))
 
 
 def _decode(result) -> dict:
@@ -59,11 +59,14 @@ def _deprecations(body: dict, *, field: str = "hints") -> list[str]:
     ]
 
 
-def _carries_shared_block(response) -> bool:
-    rows = response.model_dump(mode="json")["results"]
-    return bool(rows) and all(
-        row["document"]["processing_coverage"].get("configurations") for row in rows
-    )
+def _assert_light(rows, warnings):
+    assert rows
+    assert not any(w.startswith("Deprecated:") for w in warnings or [])
+    for row in rows:
+        assert "processing_coverage" not in row
+        summary = row["coverage_summary"]
+        assert summary["complete"] is False
+        assert "projection" in summary["limited"]
 
 
 async def _seed(services, count: int) -> None:
@@ -110,13 +113,13 @@ async def _pending(services, args: dict) -> tuple[dict, dict]:
     )
 
 
-async def test_an_explicit_light_catalog_page_warns_and_still_carries_the_coverage(vault_services):
+async def test_explicit_light_catalog_summary(vault_services):
     await _seed(vault_services, 2)
 
     for body in await _search(vault_services, {"mode": "catalog", "response_mode": "light"}):
-        assert _deprecations(body) == [WARNING]
-        for hit in body["results"]:
-            assert hit["document"]["processing_coverage"]["projection"]["scope"] == "limited"
+        _assert_light(
+            [h["document"] for h in body["results"]], (body.get("hints") or {}).get("warnings")
+        )
 
 
 async def test_a_full_or_undegraded_catalog_page_does_not_warn(vault_services):
@@ -137,9 +140,7 @@ async def test_a_scored_light_page_carries_no_light_rows_and_no_warning(vault_se
         assert _deprecations(body) == []
 
 
-async def test_an_unset_mode_degraded_to_light_warns(vault_services, monkeypatch):
-    from sage.models.schemas import DiscoverRequest
-    from sage.services.retrieval import _serialized_response_bytes
+async def test_unset_mode_degrades_to_summary(vault_services, monkeypatch):
 
     await _seed(vault_services, 6)
     service = vault_services.retrieval_service
@@ -150,12 +151,14 @@ async def test_an_unset_mode_degraded_to_light_warns(vault_services, monkeypatch
 
     for response in await _search(vault_services, {"mode": "catalog"}):
         assert response["hints"]["reason"] == "catalog_response_degraded_to_light"
-        assert _deprecations(response) == [WARNING]
+        _assert_light(
+            [h["document"] for h in response["results"]], response["hints"].get("warnings")
+        )
         assert all("source_path" not in hit["document"] for hit in response["results"])
 
 
 async def test_an_explicit_light_page_is_fitted_to_the_budget_with_its_warning(
-    vault_services, monkeypatch
+    vault_services, monkeypatch, sample_fields
 ):
     """The budget hint judges the explicit light page as delivered, warning included.
 
@@ -163,14 +166,12 @@ async def test_an_explicit_light_page_is_fitted_to_the_budget_with_its_warning(
     must carry the budget hint, which a measurement taken before the warning was
     attached would withhold.
     """
-    from sage.models.schemas import DiscoverRequest
-    from sage.services.retrieval import _serialized_response_bytes
 
     await _seed(vault_services, 6)
     service = vault_services.retrieval_service
     request = DiscoverRequest(mode="catalog", response_mode="light")
     page = await service.discover(request)
-    assert _carries_shared_block(page)
+    assert all("projection" in hit.document.coverage_summary.limited for hit in page.results)
     delivered = _serialized_response_bytes(page)
 
     monkeypatch.setenv("SAGE_MCP_INLINE_BUDGET_BYTES", str(delivered))
@@ -184,24 +185,27 @@ async def test_an_explicit_light_page_is_fitted_to_the_budget_with_its_warning(
     assert WARNING in under.hints["warnings"]
 
 
-def test_the_deprecated_mark_is_on_the_model_and_the_published_contract():
-    """The served schema and the published specification both mark the field."""
+def test_summary_replaces_full_coverage_in_both_schemas():
+    """The served schema and the published specification both describe the summary."""
     from pathlib import Path
 
     import yaml
 
     from sage.models.schemas import DocumentSummaryLight
 
-    served = DocumentSummaryLight.model_json_schema()["properties"]["processing_coverage"]
+    served = DocumentSummaryLight.model_json_schema()["properties"]
     spec = yaml.safe_load(
         (Path(__file__).parents[2] / "docs/fs/sage/sage_core_api.openapi.yaml").read_text()
     )
     published = spec["components"]["schemas"]["DocumentSummaryLight"]["properties"]
-    assert served.get("deprecated") is True
-    assert published["processing_coverage"].get("deprecated") is True
+    for fields in (served, published):
+        assert "processing_coverage" not in fields
+        assert fields["coverage_summary"]["$ref"].endswith("/CoverageSummary")
 
 
-async def test_the_degrade_decision_counts_the_warning_it_will_deliver(vault_services, monkeypatch):
+async def test_the_degrade_decision_counts_the_warning_it_will_deliver(
+    vault_services, monkeypatch, sample_fields
+):
     """A degraded response fits the budget with its warning, not only without it.
 
     The pair: at the delivered size the degrade happens; one byte under it,
@@ -209,8 +213,6 @@ async def test_the_degrade_decision_counts_the_warning_it_will_deliver(vault_ser
     warning it will carry would fit there and then overrun once the warning is
     added.
     """
-    from sage.models.schemas import DiscoverRequest
-    from sage.services.retrieval import _serialized_response_bytes
 
     await _seed(vault_services, 6)
     service = vault_services.retrieval_service
@@ -223,7 +225,7 @@ async def test_the_degrade_decision_counts_the_warning_it_will_deliver(vault_ser
     degraded = await service.discover(DiscoverRequest(mode="catalog"))
     assert degraded.hints["reason"] == "catalog_response_degraded_to_light"
     assert WARNING in degraded.hints["warnings"]
-    assert _carries_shared_block(degraded)
+    assert all("projection" in hit.document.coverage_summary.limited for hit in degraded.results)
     delivered = _serialized_response_bytes(degraded)
 
     monkeypatch.setenv("SAGE_MCP_INLINE_BUDGET_BYTES", str(delivered))
@@ -234,14 +236,14 @@ async def test_the_degrade_decision_counts_the_warning_it_will_deliver(vault_ser
     monkeypatch.setenv("SAGE_MCP_INLINE_BUDGET_BYTES", str(delivered - 1))
     under = await service.discover(DiscoverRequest(mode="catalog"))
     assert under.hints["reason"] != "catalog_response_degraded_to_light"
-    assert _deprecations(under.model_dump(mode="json")) == []
+    assert WARNING not in under.hints.get("warnings", [])
 
 
-async def test_a_light_pending_page_warns_and_a_full_one_does_not(vault_services):
+async def test_pending_page_explicit_shape(vault_services):
     await _seed(vault_services, 2)
 
     for body in await _pending(vault_services, {"response_mode": "light"}):
-        assert _deprecations(body, field="warnings") == [WARNING]
+        _assert_light(body["items"], body.get("warnings"))
         assert "source_path" not in body["items"][0]
     for args in ({"response_mode": "full"}, {}):
         for body in await _pending(vault_services, args):
@@ -253,11 +255,89 @@ async def test_a_light_pending_page_warns_and_a_full_one_does_not(vault_services
             ), args
 
 
-async def test_an_automatically_light_pending_page_warns(vault_services):
+async def test_automatic_light_pending_summary(vault_services):
     """More than five rows and no response_mode: the queue answers light by itself."""
     await _seed(vault_services, 6)
 
     for body in await _pending(vault_services, {}):
         assert body["response_mode"] == "light"
-        assert _deprecations(body, field="warnings") == [WARNING]
+        _assert_light(body["items"], body.get("warnings"))
         assert all("source_path" not in item for item in body["items"])
+
+
+async def test_degraded_warnings_follow_the_delivered_fields(
+    vault_services, monkeypatch, sample_fields
+):
+    await _seed(vault_services, 6)
+    service = vault_services.retrieval_service
+    advisory = "Filter outside configured vocabulary"
+    monkeypatch.setattr(service, "_vocabulary_warnings", lambda request: [advisory])
+    full = await service.discover(DiscoverRequest(mode="catalog", response_mode="full"))
+    assert IDENTITY.warning() in full.hints["warnings"]
+    assert advisory in full.hints["warnings"]
+    monkeypatch.setenv("SAGE_MCP_INLINE_BUDGET_BYTES", str(_serialized_response_bytes(full) - 1))
+    page = await service.discover(DiscoverRequest(mode="catalog"))
+    assert page.hints["reason"] == "catalog_response_degraded_to_light"
+    assert sorted(page.hints["warnings"]) == sorted([advisory, WARNING])
+
+
+async def test_light_passage_counts(vault_services, monkeypatch):
+    doc = _doc(1)
+    await vault_services.graph_store.insert_document(doc)
+    store = vault_services.content_store
+    attempt = await store.begin_processing_attempt(doc.id)
+    evidence = _evidence()
+    from sage.models.coverage import CoverageCount
+
+    for n, key in enumerate(evidence, 1):
+        evidence[key] = evidence[key].model_copy(
+            update={"counts": [CoverageCount(unit="passages", observed=n, represented=n, total=n)]}
+        )
+    assert await store.publish_processing(doc.id, attempt, evidence, chunks=_chunks("old"))
+    service = vault_services.retrieval_service
+    full = await service.discover(DiscoverRequest(mode="catalog", response_mode="full"))
+    light = await service.discover(DiscoverRequest(mode="catalog", response_mode="light"))
+    monkeypatch.setenv(
+        "SAGE_MCP_INLINE_BUDGET_BYTES",
+        str((_serialized_response_bytes(full) + _serialized_response_bytes(light)) // 2),
+    )
+    fallback = await service.discover(DiscoverRequest(mode="catalog"))
+    assert fallback.hints["reason"] == "catalog_response_degraded_to_light"
+    for page in (full, light, fallback):
+        hit = page.results[0]
+        assert (
+            hit.available_passage_count,
+            hit.keyword_indexed_passage_count,
+            hit.embedded_passage_count,
+        ) == (1, 2, 3)
+
+
+@pytest.mark.parametrize(("count", "limit"), [(5, 6500), (40, 45000)])
+async def test_realistic_light_page_size(vault_services, count, limit):
+    """90 title characters and roughly 200 bytes of ticket metadata per row."""
+    from psycopg.types.json import Jsonb
+
+    for i in range(1, count + 1):
+        doc = _doc(
+            i,
+            title="A" * 90,
+            tier3={
+                "ticket_id": str(i),
+                "priority": "medium",
+                "category": "feature",
+                "component": "retrieval",
+                "description": "x" * 100,
+            },
+        )
+        await vault_services.graph_store.insert_document(doc)
+    stored = json.loads(
+        (Path(__file__).parents[1] / "fixtures/coverage/coverage_3_8_markdown.json").read_text()
+    )
+    async with vault_services.graph_store._pool.connection() as conn:
+        await conn.execute("UPDATE documents SET processing_coverage = %s", (Jsonb(stored),))
+    page = await vault_services.retrieval_service.discover(
+        DiscoverRequest(mode="catalog", response_mode="light", limit=count)
+    )
+    assert len(page.results) == count
+    assert _serialized_response_bytes(page) < limit
+    assert not (page.hints or {}).get("reason")

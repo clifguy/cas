@@ -1268,13 +1268,11 @@ class TestPendingMetadata:
             "version_token",
             "doc_type",
             "tier3_metadata",
-            "processing_coverage",
+            "coverage_summary",
         }
         required = {"id", "title", "lifecycle_status", "version_token"}
         assert all(required <= set(i) <= light_keys for i in body["items"]), body["items"][0]
-        assert all(
-            i["processing_coverage"]["projection"]["scope"] == "unknown" for i in body["items"]
-        )
+        assert all(i["coverage_summary"]["unknown"].count("projection") == 1 for i in body["items"])
 
     async def test_pending_metadata_defaults_to_full_at_or_under_threshold(
         self, multi_vault_app, multi_client

@@ -6480,6 +6480,9 @@ def test_from_summary_populates_every_document_summary_light_field():
             )
     # A required field has no default for the loop to compare against.
     assert light.version_token == "4"
+    from sage.models.coverage import DIMENSIONS
+
+    assert light.coverage_summary.unknown == list(DIMENSIONS)
 
 
 def test_from_summary_agrees_with_from_document():
@@ -6490,6 +6493,8 @@ def test_from_summary_agrees_with_from_document():
     would make the shape a caller receives depend on which path produced it.
     """
     doc = _doc_with_every_summary_field()
+    doc.processing_coverage.attempt = 42
+    assert DocumentSummaryLight.from_document(doc).coverage_summary.attempt == 42
     assert DocumentSummaryLight.from_summary(
         DocumentSummary.from_document(doc)
     ) == DocumentSummaryLight.from_document(doc)

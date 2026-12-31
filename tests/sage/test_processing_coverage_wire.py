@@ -32,7 +32,14 @@ async def test_document_search_and_maintenance_wire_keep_coverage(vault_services
     if response_mode is not None:
         args["response_mode"] = response_mode
     searched = _decode(await ordinary.call_tool("search", args))
-    expected = searched["results"][0]["document"]["processing_coverage"]
+    from sage.models.wire import to_wire
+
+    expected = to_wire((await services.graph_store.get_document(_doc(1).id)).processing_coverage)
+    row = searched["results"][0]["document"]
+    if response_mode == "light":
+        assert "projection" in row["coverage_summary"]["limited"]
+    else:
+        assert row["processing_coverage"] == expected
     assert expected["projection"]["scope"] == "limited"
     assert expected["projection"]["generation"] == attempt
     pending = _decode(
@@ -45,7 +52,10 @@ async def test_document_search_and_maintenance_wire_keep_coverage(vault_services
         )
     )
     item = pending["items"][0]
-    assert item.get("document", item)["processing_coverage"] == expected
+    if response_mode == "light":
+        assert item["coverage_summary"] == row["coverage_summary"]
+    else:
+        assert item["document"]["processing_coverage"] == expected
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         read = await client.get(f"/sage_vaults/test_vault/documents/{_doc(1).id}")
         assert read.status_code == 200
@@ -140,7 +150,7 @@ async def test_automatic_reduction_keeps_partial_evidence(vault_services, monkey
     assert response["hints"]["reason"] == "catalog_response_degraded_to_light"
     assert "source_type" not in response["results"][0]["document"]
     assert all(
-        hit["document"]["processing_coverage"]["projection"]["scope"] == "limited"
+        "projection" in hit["document"]["coverage_summary"]["limited"]
         for hit in response["results"]
     )
 
@@ -270,7 +280,13 @@ async def test_hybrid_quality_and_private_candidate_use_actual_wire_boundaries(
                     },
                 )
             )
-            bodies.append(result["results"][0]["document"])
+            row = result["results"][0]["document"]
+            if response_mode == "light":
+                assert row["coverage_summary"]["abstraction_quality"] == quality.mode
+                assert "projection" in row["coverage_summary"]["limited"]
+                assert raw not in json.dumps(row)
+            else:
+                bodies.append(row)
     for body in bodies:
         assert body["processing_coverage"]["abstraction_quality"] == {
             **quality.model_dump(mode="json"),
