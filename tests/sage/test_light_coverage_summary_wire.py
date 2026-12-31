@@ -282,18 +282,21 @@ async def test_degraded_warnings_follow_the_delivered_fields(
 
 
 async def test_light_passage_counts(vault_services, monkeypatch):
-    doc = _doc(1)
+    doc = _doc(1, tags=["a" * 100 for _ in range(25)])
     await vault_services.graph_store.insert_document(doc)
     store = vault_services.content_store
     attempt = await store.begin_processing_attempt(doc.id)
     evidence = _evidence()
     from sage.models.coverage import CoverageCount
 
-    for n, key in enumerate(evidence, 1):
+    for key, n in zip(evidence, (2, 1, 0), strict=True):
         evidence[key] = evidence[key].model_copy(
             update={"counts": [CoverageCount(unit="passages", observed=n, represented=n, total=n)]}
         )
-    assert await store.publish_processing(doc.id, attempt, evidence, chunks=_chunks("old"))
+    chunks = _chunks("old") + _chunks("next")
+    chunks[1].chunk_index = 1
+    chunks[1].keyword_indexed = False
+    assert await store.publish_processing(doc.id, attempt, evidence, chunks=chunks)
     service = vault_services.retrieval_service
     full = await service.discover(DiscoverRequest(mode="catalog", response_mode="full"))
     light = await service.discover(DiscoverRequest(mode="catalog", response_mode="light"))
@@ -309,7 +312,7 @@ async def test_light_passage_counts(vault_services, monkeypatch):
             hit.available_passage_count,
             hit.keyword_indexed_passage_count,
             hit.embedded_passage_count,
-        ) == (1, 2, 3)
+        ) == (2, 1, 0)
 
 
 @pytest.mark.parametrize(("count", "limit"), [(5, 6500), (40, 45000)])
