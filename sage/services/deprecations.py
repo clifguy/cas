@@ -41,7 +41,6 @@ from pydantic import BaseModel
 
 from sage.models.coverage import DIMENSIONS, ProcessingCoverage, ProcessingIdentity
 from sage.models.schemas import (
-    LIGHT_ROW_COVERAGE_ADAPTATION,
     BulkMetadataItem,
     DiscoverRequest,
     DocumentSummaryLight,
@@ -201,18 +200,6 @@ IDENTITY_CONFIGURATION_ADAPTATION: Final[dt.date] = dt.date(2027, 1, 4)
 #: Every deprecated form currently served. An entry names the operation id the
 #: REST operation and the MCP tool share, and stays until the adaptation ships.
 DEPRECATIONS: tuple[Deprecation, ...] = (
-    *(
-        Deprecation(
-            operation=operation,
-            form=DeprecatedForm.RESPONSE_FIELD,
-            field="DocumentSummaryLight.processing_coverage",
-            replacement=(
-                'get_document (or response_mode="full" on a smaller page) for the full object'
-            ),
-            earliest_adaptation=LIGHT_ROW_COVERAGE_ADAPTATION,
-        )
-        for operation in ("search", "list_pending_metadata")
-    ),
     *(
         Deprecation(
             operation=operation,

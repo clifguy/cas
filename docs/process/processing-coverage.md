@@ -50,10 +50,11 @@ that status, retains established coverage, and allocates replacement identity ra
 than converting a stale in-progress marker into completed evidence.
 
 Passage/coverage reads use one repeatable database snapshot. Scored retrieval carries
-the snapshot's coverage with its excerpts, including across hybrid fusion. Full,
-light and automatically reduced document summaries preserve coverage. The full
-coverage object on light summaries is deprecated in favour of a bounded summary,
-and every response carrying light summaries warns so; full summaries and
+the snapshot's coverage with its excerpts, including across hybrid fusion. Light rows, including automatic reductions,
+carry `coverage_summary`. It reports the attempt and whether all dimensions are
+complete or not applicable. It lists limited, pending and unknown dimensions in
+processing order, omitting empty lists, and names the abstraction quality mode
+when known. Full summaries and
 `get_document` keep the full object. Source and
 projection download recipes carry the originating coverage. Raw byte streams keep
 their existing byte-only contract; callers obtain evidence through document reads.

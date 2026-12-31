@@ -36,7 +36,7 @@ from sage.models.coverage import CoverageCount as CoverageCount
 from sage.models.coverage import CoverageDimension as CoverageDimension
 from sage.models.coverage import CoverageManifest as CoverageManifest
 from sage.models.coverage import CoverageRange as CoverageRange
-from sage.models.coverage import ProcessingCoverage
+from sage.models.coverage import CoverageSummary, ProcessingCoverage
 from sage.models.coverage import ProcessingIdentity as ProcessingIdentity
 from sage.models.coverage import SelectionSummary as SelectionSummary
 from sage.models.enums import (
@@ -1229,11 +1229,6 @@ class DocumentSummary(BaseModel):
         )
 
 
-#: The earliest date the full ``processing_coverage`` may stop being carried on
-#: ``DocumentSummaryLight`` (CAS-ADR-008 clause 8).
-LIGHT_ROW_COVERAGE_ADAPTATION: date = date(2027, 1, 4)
-
-
 class DocumentSummaryLight(BaseModel):
     """Stripped DocumentSummary returned by ``search`` on a
     ``target="documents", mode="catalog"`` request, and by
@@ -1246,7 +1241,7 @@ class DocumentSummaryLight(BaseModel):
     are these rows, and a caller that must not receive them says
     ``response_mode="full"``.
 
-    Carries only the identity columns, the ``version_token`` that shows
+    Carries the coverage summary, the identity columns, the ``version_token`` that shows
     whether a document changed between two listings, and the two fields
     most callers need for triage (``doc_type`` and ``tier3_metadata``). Other
     DocumentSummary fields (source_type, source_path, version_label,
@@ -1256,24 +1251,10 @@ class DocumentSummaryLight(BaseModel):
     pass ``response_mode="full"`` (returns ``DocumentSummary``) or fall
     back to ``get_document`` per id.
 
-    The full ``processing_coverage`` carried here is deprecated
-    (CAS-ADR-008): from ``LIGHT_ROW_COVERAGE_ADAPTATION`` this shape may
-    carry a bounded coverage summary in its place, and every response
-    carrying this shape warns the caller so. ``response_mode="full"`` and
-    ``get_document`` keep the full object.
     """
 
-    processing_coverage: ProcessingCoverage = Field(
-        default_factory=ProcessingCoverage,
-        description=(
-            "Deprecated on this shape: from "
-            f"{LIGHT_ROW_COVERAGE_ADAPTATION.isoformat()} it may be replaced here by "
-            "a bounded coverage summary; response_mode='full' and get_document "
-            "keep the full object. "
-            "System-owned achieved processing coverage; "
-            "unknown evidence does not imply completeness."
-        ),
-        json_schema_extra={"deprecated": True},
+    coverage_summary: CoverageSummary = Field(
+        description="Processing status. Read get_document or a full row for processing_coverage."
     )
     id: DocumentIdStr = Field(description="Unique document identifier.")
     title: str = Field(description="Human-readable document title.")
@@ -1301,7 +1282,7 @@ class DocumentSummaryLight(BaseModel):
     def from_document(cls, doc: "Document") -> "DocumentSummaryLight":
         """Build a DocumentSummaryLight from a Document."""
         return cls(
-            processing_coverage=doc.processing_coverage,
+            coverage_summary=CoverageSummary.from_coverage(doc.processing_coverage),
             id=doc.id,
             title=doc.title,
             lifecycle_status=doc.lifecycle_status,
@@ -1317,14 +1298,13 @@ class DocumentSummaryLight(BaseModel):
         The sibling of ``from_document``, for the one caller that no longer
         holds the ``Document``: the inline-budget policy decides on the
         assembled response, after projection, and reaches the light shape from
-        a ``DocumentSummary`` rather than from the row it came from. Every
-        field here is a field of ``DocumentSummary``, so the two factories
-        agree by construction on any document; ``tests/sage/test_retrieval.py``
+        a ``DocumentSummary`` rather than from the row it came from. Both
+        factories summarize the same processing coverage; ``tests/sage/test_retrieval.py``
         pins that agreement, and its exhaustive-fields sibling fails closed
         when a field is added to this model and not wired through here.
         """
         return cls(
-            processing_coverage=summary.processing_coverage,
+            coverage_summary=CoverageSummary.from_coverage(summary.processing_coverage),
             id=summary.id,
             title=summary.title,
             lifecycle_status=summary.lifecycle_status,
@@ -4901,7 +4881,7 @@ class DiscoverHit(BaseModel):
     @classmethod
     def from_summary(
         cls,
-        document: "DocumentSummary | DocumentSummaryLight",
+        document: "DocumentSummary",
         *,
         chunk_content: str | None = None,
         heading_path: str | None = None,
@@ -4918,10 +4898,7 @@ class DiscoverHit(BaseModel):
         ``tests/sage/test_retrieval.py`` fails closed if a field is added to
         DiscoverHit but not wired through this factory.
 
-        ``document`` accepts either the full ``DocumentSummary`` or the
-        stripped ``DocumentSummaryLight``. The light variant is
-        only returned by the catalog+documents+response_mode=light path;
-        every other path supplies a full ``DocumentSummary``.
+        Read the passage counts before the catalog projects a light row.
         """
         counts = {}
         for field, dimension in (

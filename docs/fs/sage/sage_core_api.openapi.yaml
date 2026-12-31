@@ -6322,13 +6322,45 @@ components:
             null otherwise. Surfaced alongside relocated_from so one pass
             reports both directions.
 
+    CoverageSummary:
+      type: object
+      additionalProperties: false
+      description: Processing status for a light document row, in processing dimension order.
+      required: [attempt, complete]
+      properties:
+        attempt:
+          type: integer
+          minimum: 0
+          description: Processing attempt number.
+        complete:
+          type: boolean
+          description: True when every dimension is complete or not applicable.
+        limited:
+          type: array
+          description: Dimensions with limited scope, omitted when empty.
+          items:
+            type: string
+        pending:
+          type: array
+          description: Dimensions with pending scope, omitted when empty.
+          items:
+            type: string
+        unknown:
+          type: array
+          description: Dimensions with unknown scope, omitted when empty.
+          items:
+            type: string
+        abstraction_quality:
+          type: [string, 'null']
+          description: Abstraction quality mode, omitted when unknown.
+          enum: [recording_generated, screened_generated, extractive_fallback, unavailable, null]
     DocumentSummaryLight:
       type: object
       description: >-
         Stripped DocumentSummary returned by `search` with
         `target="documents", mode="catalog", response_mode="light"`,
         and by `list_pending_metadata` under `response_mode="light"`.
-        Carries only the identity columns, the version_token that shows
+        Carries the coverage summary, the identity columns, the version_token that shows
         whether a document changed between two listings, and the two
         fields most callers need for triage (doc_type and tier3_metadata).
         Other DocumentSummary fields (source_type, source_path,
@@ -6337,23 +6369,14 @@ components:
         enumerations inside the MCP inline-output budget. Callers who
         need the omitted fields pass `response_mode="full"` (returns
         DocumentSummary) or fall back to `get_document` per id.
-        The full `processing_coverage` carried here is deprecated: from
-        2027-01-04 this shape may carry a bounded coverage summary in its
-        place, and every response carrying this shape warns the caller so.
-        `response_mode="full"` and `get_document` keep the full object.
       required:
         - id
         - title
         - lifecycle_status
       properties:
-        processing_coverage:
-          $ref: '#/components/schemas/ProcessingCoverage'
-          deprecated: true
-          description: >-
-            Deprecated on this shape: from 2027-01-04 it may be replaced here
-            by a bounded coverage summary; response_mode='full' and
-            get_document keep the full object. System-owned achieved
-            processing coverage; unknown evidence does not imply completeness.
+        coverage_summary:
+          $ref: '#/components/schemas/CoverageSummary'
+          description: Processing status. Read get_document or a full row for processing_coverage.
         id:
           type: string
           pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"

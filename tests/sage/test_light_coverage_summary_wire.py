@@ -218,10 +218,10 @@ async def test_the_degrade_decision_counts_the_warning_it_will_deliver(
     service = vault_services.retrieval_service
     full = await service.discover(DiscoverRequest(mode="catalog", response_mode="full"))
     light = await service.discover(DiscoverRequest(mode="catalog", response_mode="light"))
-    monkeypatch.setenv(
-        "SAGE_MCP_INLINE_BUDGET_BYTES",
-        str((_serialized_response_bytes(full) + _serialized_response_bytes(light)) // 2),
-    )
+    # The hint includes the budget itself. Keep its digit count stable
+    # between the initial measurement and the one-byte boundary probes.
+    assert _serialized_response_bytes(light) < 9999 < _serialized_response_bytes(full)
+    monkeypatch.setenv("SAGE_MCP_INLINE_BUDGET_BYTES", "9999")
     degraded = await service.discover(DiscoverRequest(mode="catalog"))
     assert degraded.hints["reason"] == "catalog_response_degraded_to_light"
     assert WARNING in degraded.hints["warnings"]

@@ -556,3 +556,48 @@ def has_empty_readable_projection(coverage: ProcessingCoverage) -> bool:
     """Whether recorded coverage says the projection holds no readable text."""
     evidence = coverage.abstraction_evidence
     return evidence.scope == "not_applicable" and EMPTY_READABLE_PROJECTION in evidence.limitations
+
+
+class CoverageSummary(CoverageModel):
+    """Processing status on a light document row."""
+
+    attempt: int = Field(ge=0, description="Processing attempt number.")
+    complete: bool = Field(description="True when every dimension is complete or not applicable.")
+    limited: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Dimensions with limited scope, omitted when empty.",
+    )
+    pending: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Dimensions with pending scope, omitted when empty.",
+    )
+    unknown: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Dimensions with unknown scope, omitted when empty.",
+    )
+    abstraction_quality: (
+        Literal["recording_generated", "screened_generated", "extractive_fallback", "unavailable"]
+        | None
+    ) = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Abstraction quality mode, omitted when unknown.",
+    )
+
+    @classmethod
+    def from_coverage(cls, coverage: ProcessingCoverage) -> "CoverageSummary":
+        groups: dict[str, list[str]] = {"limited": [], "pending": [], "unknown": []}
+        for name in DIMENSIONS:
+            scope = getattr(coverage, name).scope
+            if scope in groups:
+                groups[scope].append(name)
+        mode = coverage.abstraction_quality.mode
+        return cls(
+            attempt=coverage.attempt,
+            complete=not any(groups.values()),
+            abstraction_quality=None if mode == "unknown" else mode,
+            **groups,
+        )
