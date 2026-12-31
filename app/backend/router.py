@@ -67,6 +67,14 @@ router = APIRouter(
             ),
         },
         422: invalid_parameter_422(),
+        501: {
+            "model": ErrorResponse,
+            "description": (
+                "`caller_filesystem_unavailable`: the caller and the server share no "
+                "filesystem, as in a hosted deployment, so nothing was read. "
+                "`detail.remedy` names the upload to use instead."
+            ),
+        },
         503: vault_unavailable_503(),
     },
 )
@@ -112,6 +120,15 @@ async def scan_endpoint(
                 "entry is refused as `undeclared_key` (400) instead."
             ),
         ),
+        501: {
+            "model": ErrorResponse,
+            "description": (
+                "`caller_filesystem_unavailable`: the caller and the server share no "
+                "filesystem, as in a hosted deployment. The refusal comes before the "
+                "stream opens, and nothing was read or ingested. "
+                "`detail.remedy` names the upload to use instead."
+            ),
+        },
         503: vault_unavailable_503(),
     },
 )

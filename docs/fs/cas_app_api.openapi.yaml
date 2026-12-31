@@ -41,12 +41,13 @@ info:
     (directory scan, batch ingest with two-phase edge inference) that
     wrap SAGE Core operations behind UI-oriented entry points, mounted at
     the /app prefix. The server that hosts the SAGE Core API serves them,
-    walking its own filesystem, under every profile, authenticated as the
-    Core API is. A hosted deployment also serves them from the separate
-    backend-for-frontend its single-page app is reached through; that
-    process shares no filesystem with SAGE, so there the directory scan and
-    path-based ingest answer 501 and file content is uploaded to the SAGE
-    Core API's batch-ingest endpoint instead.
+    authenticated as the Core API is. Both take a path on the caller's
+    machine, so they work only where the caller and the server share a
+    filesystem. In a hosted deployment they do not: there the directory scan
+    and path-based ingest answer 501, and file content is uploaded to the
+    SAGE Core API's batch-ingest endpoint instead. The same holds for the
+    separate backend-for-frontend a hosted deployment's single-page app is
+    reached through.
   contact:
     name: CAS Project
   license:
@@ -191,6 +192,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           description: >-
+            `caller_filesystem_unavailable`: the caller and the server share no
+            filesystem, as in a hosted deployment, so nothing was read. The
+            answer is the same whether or not the directory exists;
+            `detail.remedy` names the upload to use instead.
+
+
             `local_profile_only`: a hosted deployment's backend-for-frontend
             received the request.
             Its backend shares no filesystem with SAGE, so it cannot walk a
@@ -388,6 +395,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           description: >-
+            `caller_filesystem_unavailable`: the caller and the server share no
+            filesystem, as in a hosted deployment. The refusal comes before the
+            stream opens, for a dry run too, and nothing was read or ingested;
+            `detail.remedy` names the upload to use instead.
+
+
             `local_profile_only`: a hosted deployment's backend-for-frontend
             received the request.
             Its backend shares no filesystem with SAGE, so it cannot read files

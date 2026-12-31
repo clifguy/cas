@@ -47,7 +47,7 @@ from sage.services.batch_inference import (
     plan_batch_edges,
     resolve_and_execute,
 )
-from sage.services.caller_paths import caller_basename
+from sage.services.caller_paths import caller_basename, caller_path_is_absolute
 from sage.services.filename_parser import ParsedMetadata
 
 if TYPE_CHECKING:
@@ -55,6 +55,9 @@ if TYPE_CHECKING:
     from sage.models.schemas import Document, UploadRecipe
 
 logger = logging.getLogger(__name__)
+
+#: What a REST caller refused for naming a server path does instead.
+UPLOAD_REMEDY = "upload the file content to POST /sage_vaults/{vault_id}/documents:batch"
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +122,11 @@ class FileDescriptor:
     #: name this spelling and never a resolved one. Left unset, ``file_path``
     #: stands, which is what every caller that names its own file wants.
     declared_source: str | None = None
+    #: Whether this server put the bytes at ``file_path`` itself, from an upload.
+    #: ``run`` refuses an absolute path without it wherever the caller's
+    #: filesystem is not this one, so a caller of the pipeline that leaves it
+    #: unset is refused rather than read from the server's own tree.
+    server_staged: bool = False
     #: The digest the caller declared for the file, canonicalized, or ``None``.
     #: Carried onto the per-file request, where a mismatch is that file's error.
     sha256: str | None = None
@@ -199,6 +207,23 @@ ShouldStop = Callable[[], bool]
 # ---------------------------------------------------------------------------
 # Service
 # ---------------------------------------------------------------------------
+
+
+def require_local_batch_paths() -> None:
+    """Refuse a batch named by path where the server cannot see the caller's files.
+
+    The one refusal every path-named batch gets. A delivery that takes only
+    paths calls it before its response opens; ``BatchIngestService.run`` calls
+    it for any absolute path the server did not stage, so a delivery that
+    forgets cannot read the server's own tree. A no-op under the local profile.
+
+    Raises:
+        CallerFilesystemUnavailableError: the caller and the server share no
+            filesystem under the active profile.
+    """
+    from sage.mcp_init import require_caller_local_filesystem
+
+    require_caller_local_filesystem("bulk_ingest_document", UPLOAD_REMEDY)
 
 
 class BatchIngestService:
@@ -400,9 +425,17 @@ class BatchIngestService:
                 place of the one the request's User-Agent names.
             should_stop: Read before each file. Once true, no further file
                 is started; the files already stored are linked as usual.
+
+        Raises:
+            CallerFilesystemUnavailableError: an entry names an absolute path
+                the server did not stage, and the caller and the server share
+                no filesystem. No file of the batch is started. A relative
+                path names a file of the vault's own and is not refused.
         """
         if not files:
             raise ValueError("No files selected for ingestion")
+        if any(not fd.server_staged and caller_path_is_absolute(fd.file_path) for fd in files):
+            require_local_batch_paths()
         with asserted_agent(agent), vault_services.ingestion_service.hold_services():
             return await self._run(
                 files,

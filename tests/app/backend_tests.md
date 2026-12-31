@@ -935,3 +935,51 @@ Metadata not yet confirmed.
 **Rationale:** document_date is a reviewable metadata field like title,
 doc_type, and project. Users should see how the date was derived (filename
 vs. filesystem fallback) and be able to correct it before confirmation.
+
+### TEST-APP-BE-037: Directory scan is refused where the server cannot see the caller's files
+
+**Artifact:** `sage/services/scan.py` (`scan_caller_directory`)
+**Category:** app_backend
+
+**Decision:** Under the cloud profile `POST /app/scan` answers 501
+`caller_filesystem_unavailable` from the composed SAGE application, before the
+directory is looked at. The check lives in the scan service both request
+surfaces call (CAS-ADR-052); each surface supplies its own remedy.
+
+**Precondition:** The composed application with a registered vault; the cloud
+profile pinned around the calls.
+
+**Input:** `POST /app/scan` naming an existing directory, then a missing one.
+
+**Expected:**
+- Both answer 501 `caller_filesystem_unavailable` with identical bodies
+- `detail.remedy` names `POST /sage_vaults/{vault_id}/documents:batch`
+- The directory walk is never entered
+- The MCP tool keeps its own remedy, and answers ahead of the vault lookup
+- Under the local profile the scan, and `invalid_directory`, are unchanged
+
+**Rationale:** An answer that differed by whether the directory exists would
+itself describe the server's filesystem.
+
+### TEST-APP-BE-038: Path-based ingest is refused before its stream opens
+
+**Artifact:** `app/backend/ingest_streaming_service.py`
+**Category:** app_backend
+
+**Decision:** Under the cloud profile `POST /app/ingest` answers 501
+`caller_filesystem_unavailable` as a JSON response, never as a started event
+stream, for a real batch and a dry run alike.
+
+**Precondition:** As TEST-APP-BE-037.
+
+**Input:** `POST /app/ingest` naming a present file, a missing file, and a file
+of the vault's own by relative path.
+
+**Expected:**
+- All three answer 501 with identical bodies and a JSON content type
+- No per-file ingest starts, no document is created, and the vault's source
+  tree is unchanged
+- Under the local profile the same request ingests the file
+
+**Rationale:** The refusal has to be raised before the streaming response is
+returned; after that the status is already 200.

@@ -269,6 +269,7 @@ async def stream_uploaded_batch_ingest(
                         # The staged path is where the bytes are; the upload's
                         # own name is what a refusal names back at the caller.
                         declared_source=declared,
+                        server_staged=True,
                         tier3_metadata=upload.tier3_metadata,
                         sha256=upload.sha256,
                     )
