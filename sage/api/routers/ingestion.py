@@ -581,7 +581,9 @@ async def ingest(
             "description": (
                 "`batch_upload_too_large`: the request body is over the batch "
                 "upload ceiling, `detail.max_bytes`. A declared length over it is "
-                "refused unread. No file is staged or ingested."
+                "refused unread. No file is staged or ingested. A gateway in "
+                "front of SAGE may deliver this refusal only after the whole "
+                "body is sent, or answer with a timeout of its own instead."
             ),
         },
         422: invalid_parameter_422(
@@ -631,6 +633,10 @@ async def bulk_ingest_document_upload(
     client that goes away first does not cut the run off: the file in progress
     finishes, no other is started, and the stored files are linked if the
     request asked for links.
+
+    A body over the upload ceiling is refused before any of that, but a gateway
+    in front of SAGE may hold the refusal until the whole body is sent, or time
+    out first, so the published text tells callers to check the size themselves.
 
     A dry run changes none of that: the envelope is validated and the vault
     resolved on the same terms, the bytes are staged and evaluated, and the
