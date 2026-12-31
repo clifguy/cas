@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,7 +13,8 @@ from httpx import ASGITransport, AsyncClient
 from sage.app import create_app
 from sage.mcp_server import build_partitioned_server
 from sage.models.coverage import CoverageDimension, ProcessingCoverage
-from sage.services.deprecations import coverage_warnings
+from sage.services import deprecations
+from sage.services.deprecations import COVERAGE_OPERATIONS, coverage_warnings
 from tests.sage.test_processing_coverage import _chunks, _doc, _evidence
 from tests.sage.test_validation_envelope_parity import vault_services as _shared_services
 
@@ -22,6 +24,30 @@ VAULT = "test_vault"
 COVERED = _doc(1).id
 LEGACY = _doc(2).id
 UNCONFIGURED = _doc(3).id
+
+SAMPLES = tuple(
+    deprecations.Deprecation(
+        operation=operation,
+        form=deprecations.DeprecatedForm.RESPONSE_FIELD,
+        field="ProcessingIdentity.tokenization",
+        replacement="another field",
+        earliest_adaptation=dt.date(2027, 1, 15),
+    )
+    for operation in COVERAGE_OPERATIONS
+)
+SAMPLE_WARNING = SAMPLES[0].warning()
+
+
+@pytest.fixture(autouse=True, params=[(), SAMPLES], ids=["no_deprecation", "sample_deprecation"])
+def registered(request, monkeypatch) -> tuple[deprecations.Deprecation, ...]:
+    """Run each case with an empty registry and with an identity field deprecated.
+
+    The registered sample shows that every surface still delivers a response-field
+    warning exactly when its response carries an identity.
+    """
+    deprecations.validate_registry(request.param)
+    monkeypatch.setattr(deprecations, "DEPRECATIONS", request.param)
+    return request.param
 
 
 def _decode(result) -> dict:
@@ -44,10 +70,8 @@ def _warnings(body: object) -> Iterator[str]:
 def _check_shared(body: dict, expected: bool) -> None:
     from sage.models.coverage import DIMENSIONS, canonical_configuration_hash
 
-    assert not any(
-        "ProcessingIdentity." in w or "DocumentSummaryLight.processing_coverage" in w
-        for w in _warnings(body)
-    )
+    owed = [SAMPLE_WARNING] if expected and deprecations.DEPRECATIONS else []
+    assert [w for w in _warnings(body) if w.startswith("Deprecated:")] == owed
 
     def configurations(value):
         if isinstance(value, dict):
@@ -320,29 +344,16 @@ async def test_ingest_shares_source_retention_configuration(vault_services, tmp_
     _check_shared(body, True)
 
 
-@pytest.mark.parametrize(
-    "operation",
-    [
-        "search",
-        "list_pending_metadata",
-        "ingest_document",
-        "update_metadata",
-        "update_lifecycles",
-        "get_document",
-        "get_document_download_url",
-        "traverse",
-        "export_projection",
-        "read_projection",
-        "read_section",
-        "list_headings",
-    ],
-)
-async def test_every_coverage_operation_retires_identity_warning(vault_services, operation):
+@pytest.mark.parametrize("operation", COVERAGE_OPERATIONS)
+async def test_every_coverage_operation_warns_only_for_a_registered_identity_field(
+    vault_services, operation, registered
+):
     await _seed(vault_services)
     covered = (await vault_services.graph_store.get_document(COVERED)).processing_coverage
-    assert coverage_warnings(operation, covered) == []
+    owed = [SAMPLE_WARNING] if registered else []
+    assert coverage_warnings(operation, covered) == owed
     assert coverage_warnings(operation, ProcessingCoverage()) == []
-    assert coverage_warnings(operation, [{"x": covered}]) == []
+    assert coverage_warnings(operation, [{"x": covered}]) == owed
 
 
 async def test_download_url_uses_shared_configurations(vault_services, monkeypatch):

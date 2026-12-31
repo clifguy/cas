@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from sage.app import create_app
 from sage.mcp_server import build_partitioned_server
+from sage.models.coverage import DIMENSIONS
 from sage.models.schemas import DiscoverRequest
 from sage.services import deprecations
 from sage.services.retrieval import _serialized_response_bytes
@@ -22,9 +23,9 @@ vault_services = _shared_services
 VAULT = "test_vault"
 
 
-def _sample(field):
+def _sample(field, operation="search"):
     return deprecations.Deprecation(
-        operation="search",
+        operation=operation,
         form=deprecations.DeprecatedForm.RESPONSE_FIELD,
         field=field,
         replacement="another field",
@@ -202,6 +203,13 @@ def test_summary_replaces_full_coverage_in_both_schemas():
         assert "processing_coverage" not in fields
         assert fields["coverage_summary"]["$ref"].endswith("/CoverageSummary")
 
+    for summary in (
+        DocumentSummaryLight.model_json_schema()["$defs"]["CoverageSummary"],
+        spec["components"]["schemas"]["CoverageSummary"],
+    ):
+        for name in ("limited", "pending", "unknown"):
+            assert summary["properties"][name]["items"]["enum"] == list(DIMENSIONS), name
+
 
 async def test_the_degrade_decision_counts_the_warning_it_will_deliver(
     vault_services, monkeypatch, sample_fields
@@ -249,6 +257,19 @@ async def test_pending_page_explicit_shape(vault_services):
         for body in await _pending(vault_services, args):
             assert _deprecations(body, field="warnings") == [], args
             assert not body.get("warnings"), args
+
+
+async def test_a_pending_page_warns_for_a_deprecated_light_field(vault_services, monkeypatch):
+    """Only the light page carries the component, so only the light page warns."""
+    sample = _sample("DocumentSummaryLight.title", "list_pending_metadata")
+    deprecations.validate_registry((sample,))
+    monkeypatch.setattr(deprecations, "DEPRECATIONS", (sample,))
+    await _seed(vault_services, 2)
+
+    for mode, owed in (("light", [sample.warning()]), ("full", [])):
+        for body in await _pending(vault_services, {"response_mode": mode}):
+            assert body["items"], mode
+            assert (body.get("warnings") or []) == owed, mode
 
 
 async def test_automatic_light_pending_summary(vault_services):

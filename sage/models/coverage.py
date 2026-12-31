@@ -3,7 +3,7 @@
 import hashlib
 import json
 from copy import deepcopy
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -331,14 +331,15 @@ class CoverageDimension(CoverageModel):
         return self
 
 
-DIMENSIONS = (
+DimensionName = Literal[
     "source_retention",
     "inspection",
     "projection",
     "keyword_indexing",
     "passage_embeddings",
     "abstraction_evidence",
-)
+]
+DIMENSIONS: tuple[DimensionName, ...] = get_args(DimensionName)
 
 
 class AbstractionQuality(CoverageModel):
@@ -559,18 +560,23 @@ class CoverageSummary(CoverageModel):
     """Processing status on a light document row."""
 
     attempt: int = Field(ge=0, description="Processing attempt number.")
-    complete: bool = Field(description="True when every dimension is complete or not applicable.")
-    limited: list[str] = Field(
+    complete: bool = Field(
+        description=(
+            "True when every dimension is complete or not applicable. "
+            "Describes coverage, not whether processing succeeded."
+        )
+    )
+    limited: list[DimensionName] = Field(
         default_factory=list,
         exclude_if=lambda value: not value,
         description="Dimensions with limited scope, omitted when empty.",
     )
-    pending: list[str] = Field(
+    pending: list[DimensionName] = Field(
         default_factory=list,
         exclude_if=lambda value: not value,
         description="Dimensions with pending scope, omitted when empty.",
     )
-    unknown: list[str] = Field(
+    unknown: list[DimensionName] = Field(
         default_factory=list,
         exclude_if=lambda value: not value,
         description="Dimensions with unknown scope, omitted when empty.",
@@ -586,7 +592,7 @@ class CoverageSummary(CoverageModel):
 
     @classmethod
     def from_coverage(cls, coverage: ProcessingCoverage) -> "CoverageSummary":
-        groups: dict[str, list[str]] = {"limited": [], "pending": [], "unknown": []}
+        groups: dict[str, list[DimensionName]] = {"limited": [], "pending": [], "unknown": []}
         for name in DIMENSIONS:
             scope = getattr(coverage, name).scope
             if scope in groups:

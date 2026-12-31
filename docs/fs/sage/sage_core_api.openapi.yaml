@@ -6334,22 +6334,27 @@ components:
           description: Processing attempt number.
         complete:
           type: boolean
-          description: True when every dimension is complete or not applicable.
+          description: >-
+            True when every dimension is complete or not applicable.
+            Describes coverage, not whether processing succeeded.
         limited:
           type: array
           description: Dimensions with limited scope, omitted when empty.
           items:
             type: string
+            enum: [source_retention, inspection, projection, keyword_indexing, passage_embeddings, abstraction_evidence]
         pending:
           type: array
           description: Dimensions with pending scope, omitted when empty.
           items:
             type: string
+            enum: [source_retention, inspection, projection, keyword_indexing, passage_embeddings, abstraction_evidence]
         unknown:
           type: array
           description: Dimensions with unknown scope, omitted when empty.
           items:
             type: string
+            enum: [source_retention, inspection, projection, keyword_indexing, passage_embeddings, abstraction_evidence]
         abstraction_quality:
           type: [string, 'null']
           description: Abstraction quality mode, omitted when unknown.
