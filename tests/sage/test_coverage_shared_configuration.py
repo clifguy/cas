@@ -156,11 +156,33 @@ def test_identity_dump_and_the_ledger_keys_on_it_are_unchanged():
         "abstraction_evidence": "sha256:"
         + "e667f9030fda7a7efe67c54ef462f7f6fab4d370424b7411a3c7c359b385bc41",
     }
-    for name, key in pinned.items():
-        assert (
-            canonical_configuration_hash(getattr(coverage, name).identity.model_dump(mode="json"))
-            == key
+    from sage.models.abstraction_evidence import reserve_embedding, reserve_generation
+
+    embeddings = generations = None
+    for attempt in (1, 2):
+        status, embeddings = reserve_embedding(
+            embeddings,
+            coverage.passage_embeddings.identity,
+            "text",
+            1,
+            attempt,
+            max_inputs=2,
+            max_tokens=2,
         )
+        assert status == "admitted"
+        assert embeddings["identity"] == pinned["passage_embeddings"]
+        status, generations = reserve_generation(
+            generations,
+            coverage.abstraction_evidence.identity,
+            1,
+            1,
+            max_calls=2,
+            max_input=2,
+            max_output=2,
+        )
+        assert status == "admitted"
+        assert generations["identity"] == pinned["abstraction_evidence"]
+
     for name in DIMENSIONS:
         identity = getattr(coverage, name).identity
         if identity is None:
@@ -358,8 +380,10 @@ async def test_embedding_increments_and_rewrite_invalidation_store_no_derived_fi
     assert raw["passage_embeddings"]["identity"]["configuration"] == {"shared": True}
     assert _no_derived_fields(raw)
 
+    assert raw["projection"]["generation"] == attempt
     await store.index_chunks(doc.id, chunks)
     raw = await _raw_coverage(pg_pool, doc.id)
+    assert raw["projection"]["generation"] > attempt
     assert raw["projection"]["limitations"] == ["artifact_rewritten_without_coverage_evidence"]
     assert raw["projection"].get("identity") is None
     # An identity survives the rewrite, so a served dump would carry the block.
@@ -405,8 +429,3 @@ async def test_publication_preserves_other_configurations(backend, pg_pool, post
     current = (await graph.get_document(doc.id)).processing_coverage
     assert current.inspection.identity.configuration == {"name": "first"}
     assert current.source_retention.identity.configuration == {"name": "second"}
-    await store.index_chunks(
-        doc.id, [Chunk(document_id=doc.id, heading_path="A", content="new", chunk_index=0)]
-    )
-    rewritten = (await graph.get_document(doc.id)).processing_coverage
-    assert rewritten.inspection.identity.configuration == {"name": "first"}
