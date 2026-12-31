@@ -1,0 +1,7 @@
+classification: patch
+summary: >-
+  The Core API specification of bulk_ingest_document_upload (POST documents:batch)
+  tells callers to check the total size before sending, and names the default limit of
+  500 MiB. It says that a gateway in front of SAGE may deliver the 413
+  batch_upload_too_large only after the whole body is sent, or answer with a timeout of
+  its own instead. Behaviour, codes and shapes are unchanged.

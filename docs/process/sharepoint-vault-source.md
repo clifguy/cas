@@ -610,6 +610,25 @@ sends: with a lower setting the page still shows the server's refusal, and with 
 higher one it still stops at the default. The measurements above were taken
 before this ceiling existed.
 
+SAGE refuses a declared length over the ceiling at once, but APIM holds the
+answer back until the request body has arrived. Measured in the validation vault
+on 2026-12-26 (build `3.14.21+1e6cf76`) and 2026-12-30 (build `3.18.3+d0a0fa4`):
+
+| Date | Request to `documents:batch` | What the caller received |
+|---|---|---|
+| 2026-12-26 | 600 MiB declared, no body sent | `408` from APIM after 10 seconds. SAGE had logged its `413` at once. |
+| 2026-12-26 | 600 MiB declared, 75 MiB sent in 55 seconds | Nothing in a further 20 seconds, when the probe stopped. SAGE had logged its `413` at once. |
+| 2026-12-30 | 524,288,001 bytes declared, sent whole | `413 batch_upload_too_large`, `detail.max_bytes` 524288000, after the full body was sent (227 seconds). |
+| 2026-12-30 | 524,288,001 bytes with no declared length, sent whole | The same `413`, after the full body was sent (249 seconds). |
+| 2026-12-30 | No token, 600 MiB declared, no body sent | `408` after 10.7 seconds. |
+| 2026-12-30 | No token, empty body | `401` from the APIM policy in 0.1 seconds. |
+
+The last two rows show that APIM holds back a refusal of its own in the same
+way, so a size check in the APIM policy would not reach the caller sooner. The
+published description of the operation therefore tells a direct caller to check
+the total size before sending. The browser backend is not behind APIM and
+refuses a declared length over the ceiling at once.
+
 `list_directory` remains server-local: directory discovery only means
 something on the machine that can see the files, so a cloud deployment
 refuses it and the caller enumerates its own filesystem locally. The inline

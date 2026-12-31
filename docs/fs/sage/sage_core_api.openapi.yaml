@@ -1152,6 +1152,15 @@ paths:
         lands in the metadata-review queue.
 
 
+        Check the total size before sending. The whole request body, multipart
+        framing included, may be up to 500 MiB (524288000 bytes) by default, and
+        a deployment may set another limit. A larger body is refused with
+        `batch_upload_too_large`. A gateway in front of SAGE may deliver that
+        refusal only after the whole body is sent, or answer with a timeout of
+        its own (408) if the body does not arrive. Do not send the same upload
+        again: send fewer files at a time.
+
+
         The `infer_edges` switch controls only the order-sensitive
         `version_chain` and `filename_code_match` batch comparisons. Configured
         identifier-mention rules always run during indexing on batch and single
@@ -1298,7 +1307,9 @@ paths:
           description: >-
             `batch_upload_too_large`: the request body is over the batch
             upload ceiling, `detail.max_bytes`. A declared length over it is
-            refused unread. No file is staged or ingested.
+            refused unread. No file is staged or ingested. A gateway in front of
+            SAGE may deliver this refusal only after the whole body is sent, or
+            answer with a timeout of its own instead.
           content:
             application/json:
               schema:
