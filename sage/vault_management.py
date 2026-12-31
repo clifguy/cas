@@ -20,7 +20,7 @@ from sage.api.errors import (
     VaultConfigValidationError,
 )
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
-from sage.metadata_schema_references import unresolved_references
+from sage.metadata_schema_references import reference_problems
 from sage.models.edge_registry import AuxiliaryDefinitionChange, EdgeTypeRegistry
 from sage.models.schemas import EdgeDefinition
 
@@ -142,22 +142,20 @@ def _validate_config(config_dict: dict) -> VaultConfig:
     surfaces here at vault-create / update_config time rather than at the
     first ingest call. A retired section is refused here rather than
     warned about: this path validates a request, not a stored configuration.
-    So is a ``metadata_schema`` reference that resolves to nothing the schema
-    may refer to.
+    So is a ``metadata_schema`` reference the validator could not follow.
     """
     try:
         config = VaultConfig.model_validate(config_dict, extra="forbid")
     except (ValidationError, jsonschema.SchemaError) as exc:
         raise config_refusal(exc) from exc
-    unresolved = [
-        f"document_types.metadata_schema of {entry.value!r}: reference {reference!r} "
-        "is not part of the schema; only references within it are resolved"
+    problems = [
+        f"document_types.metadata_schema of {entry.value!r}: {problem}"
         for entry in config.document_types.doc_types
         if entry.metadata_schema is not None
-        for reference in unresolved_references(entry.metadata_schema)
+        for problem in reference_problems(entry.metadata_schema)
     ]
-    if unresolved:
-        raise VaultConfigValidationError(unresolved)
+    if problems:
+        raise VaultConfigValidationError(problems)
     return config
 
 

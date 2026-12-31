@@ -52,7 +52,7 @@
         "docs/fs/sage/lifecycle.schema.json",
         "docs/fs/sage/vault_config.schema.json"
       ],
-      "test_count": 217,
+      "test_count": 218,
       "decision_date": "2026-04-06"
     },
     {
@@ -421,7 +421,7 @@
     {
       "version": "0.9.30",
       "date": "2026-12-31",
-      "summary": "Three app specifications for a caller and server that share no filesystem: BE-037 (directory scan refused before the directory is looked at), BE-038 (path-based ingest refused before its stream opens) and BIS-026 (the batch runner refuses an absolute path the server did not stage). Two for references in a metadata_schema: BH-211 (a configuration refers only to what it may resolve) and BH-212 (a stored outside reference is not retrieved), implemented in tests/sage/test_metadata_schema_references.py. Behavioral test count: 215 -> 217."
+      "summary": "Three app specifications for a caller and server that share no filesystem: BE-037 (directory scan refused before the directory is looked at), BE-038 (path-based ingest refused before its stream opens) and BIS-026 (the batch runner refuses an absolute path the server did not stage). Three for references in a metadata_schema: BH-211 (a configuration refers only to what it may resolve), BH-212 (a stored reference that cannot be followed refuses what needs it) and BH-213 (filters and configuration reads follow the references a schema may use), implemented in tests/sage/test_metadata_schema_references.py. Behavioral test count: 215 -> 218."
     }
   ]
 }

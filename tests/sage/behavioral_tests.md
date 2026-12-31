@@ -4300,14 +4300,22 @@ would pass whatever the default was.
 
 **Artifact:** `create_vault`, `update_vault_config`
 **Category:** vault configuration, typed metadata
-**Precondition:** A `metadata_schema` carrying one reference: outside the schema, absolute, relative or against its own `$id`; dynamic; inside a definition; behind a keyword that holds no subschema; or naming nothing.
+**Precondition:** A `metadata_schema` carrying one reference: outside the schema, absolute, relative or against its own `$id`; dynamic; inside a definition; behind a keyword that holds no subschema; naming nothing; to something that is not a valid schema; or back to itself. Some schemas declare an older dialect, at the root or inside.
 
-**Expected:** Each is refused with `vault_config_validation_error`, naming the doc_type and the reference. Nothing is retrieved and the served configuration is unchanged. Controls: a pointer, an anchor, a bundled resource, a published dialect, a recursive reference, a property named `$ref` and a `$ref` inside `const` are accepted.
+**Expected:** Each is refused with `vault_config_validation_error`, naming the doc_type and the reference. Nothing is retrieved and the served configuration is unchanged. Controls: a pointer, an anchor, a bundled resource, a published dialect, a recursive reference, an anchor beside an older `$schema`, a property named `$ref` and a `$ref` inside `const` are accepted.
 
-### TEST-SAGE-BH-212: A stored outside reference is not retrieved
+### TEST-SAGE-BH-212: A stored reference that cannot be followed refuses what needs it
 
-**Artifact:** `ingest_document`, `update_metadata`
+**Artifact:** `ingest_document`, `update_metadata`, `search`
 **Category:** typed metadata
-**Precondition:** A vault stored with a `metadata_schema` that refers outside itself.
+**Precondition:** A vault stored with a `metadata_schema` whose reference leads outside it, to nothing, to something that is not a schema, or back to itself.
 
-**Expected:** The vault loads and serves. An ingest or a metadata update whose payload needs the reference is refused with `tier3_schema_violation` naming it, and nothing is retrieved. An ingest without typed metadata succeeds.
+**Expected:** The vault loads and serves. An ingest or a metadata update whose payload needs the reference is refused with `tier3_schema_violation` naming it, and nothing is retrieved. A list operator on the field is refused with `invalid_filter_shape`. An ingest without typed metadata succeeds.
+
+### TEST-SAGE-BH-213: Filters and configuration reads follow the references a schema may use
+
+**Artifact:** `search`, `update_vault_config`
+**Category:** typed metadata
+**Precondition:** A field declared as a list through a published dialect; a schema with thousands of anchors and references.
+
+**Expected:** `contains` works on the field. The large configuration is accepted within seconds.

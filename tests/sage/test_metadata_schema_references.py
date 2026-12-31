@@ -1,6 +1,6 @@
 """References in a doc_type's ``metadata_schema`` resolve within that schema.
 
-Covers TEST-SAGE-BH-211 and TEST-SAGE-BH-212. A schema may refer to itself, to
+Covers TEST-SAGE-BH-211 to TEST-SAGE-BH-213. A schema may refer to itself, to
 the resources it bundles and to the published JSON Schema dialects. Nothing
 else is looked up: a configuration carrying such a reference is refused, and a
 stored one that still carries it refuses the payload instead of retrieving.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from collections.abc import AsyncIterator
 
 import pytest
@@ -39,6 +40,10 @@ def retrieved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr("urllib.request.urlopen", answer)
     return seen
+
+
+_DRAFT_07 = "http://json-schema.org/draft-07/schema#"
+_DRAFT_04 = "http://json-schema.org/draft-04/schema#"
 
 
 def _doc_types(schema: dict) -> dict:
@@ -90,6 +95,45 @@ _REFUSED = {
     ),
     "names-nothing": (_property({"$ref": "#/$defs/missing"}), "#/$defs/missing"),
     "malformed-pointer": (_property({"$ref": "#/allOf/x"}, allOf=[{}]), "#/allOf/x"),
+    "through-a-boolean": (
+        _property({"$ref": "#/$defs/a/items"}, **{"$defs": {"a": True}}),
+        "#/$defs/a/items",
+    ),
+    "beside-an-older-dialect": (
+        _property({"prefixItems": [{"$ref": _OUTSIDE}]}, **{"$schema": _DRAFT_07}),
+        _OUTSIDE,
+    ),
+    "bundled-under-an-older-id": (
+        _property(
+            {"$ref": "https://schemas.example/b.json"},
+            **{
+                "$schema": _DRAFT_04,
+                "definitions": {"b": {"id": "https://schemas.example/b.json"}},
+            },
+        ),
+        "https://schemas.example/b.json",
+    ),
+    "nested-older-dependencies": (
+        _property(
+            {"$schema": _DRAFT_07, "dependencies": {"a": ["b"], "c": {"$ref": _OUTSIDE}}},
+        ),
+        _OUTSIDE,
+    ),
+    "malformed-properties": (
+        _property({"$ref": "#/shared/a"}, shared={"a": {"properties": None}}),
+        "#/shared/a",
+    ),
+    "malformed-composition": (
+        _property({"$ref": "#/shared/a"}, shared={"a": {"allOf": {"b": 1}}}),
+        "#/shared/a",
+    ),
+    "malformed-dialect": (
+        _property({"$ref": "#/shared/a"}, shared={"a": {"$schema": 5}}),
+        "#/shared/a",
+    ),
+    "not-a-schema": (_property({"$ref": "#/type"}), "#/type"),
+    "to-itself": (_property({"$ref": "#/properties/f"}), "#/properties/f"),
+    "to-itself-through-a-composition": (_property({}, allOf=[{"$ref": "#"}]), "#"),
 }
 
 _ACCEPTED = {
@@ -111,6 +155,11 @@ _ACCEPTED = {
             }
         },
     ),
+    "older-dialect-anchor": _property(
+        {"$ref": "#a"},
+        **{"$schema": _DRAFT_07, "$defs": {"x": {"$anchor": "a", "type": "string"}}},
+    ),
+    "older-dialect-id": _property({"type": "string"}, **{"$schema": _DRAFT_04, "id": 5}),
     "dialect": _property({"$ref": "https://json-schema.org/draft/2020-12/schema"}),
     "recursive": _property({"$ref": "#"}),
     "property-of-that-name": {"type": "object", "properties": {"$ref": {"type": "string"}}},
@@ -161,9 +210,42 @@ async def test_create_refuses_a_reference_it_does_not_resolve(client, retrieved)
     assert not root.exists()
 
 
-@pytest.mark.parametrize("client", [_property({"$ref": _OUTSIDE})], indirect=True)
-async def test_a_stored_reference_is_not_retrieved(client, retrieved):
-    """The vault still serves; the payload that needs the reference is refused."""
+async def test_update_reads_many_references_promptly(client):
+    """The time to read a schema grows with its size, not with its square."""
+    count = 3000
+    schema = {
+        "type": "object",
+        "properties": {f"p{n}": {"$ref": f"#a{n}"} for n in range(count)},
+        "$defs": {f"d{n}": {"$anchor": f"a{n}"} for n in range(count)},
+    }
+    started = time.perf_counter()
+    response = await client.put(
+        "/sage_vaults/test_vault/config", json={"document_types": _doc_types(schema)}
+    )
+
+    assert response.status_code == 200, response.text
+    assert time.perf_counter() - started < 15
+
+
+_UNUSABLE = {
+    "outside": (_property({"$ref": _OUTSIDE}), _OUTSIDE),
+    "missing-pointer": (_property({"$ref": "#/$defs/missing"}), "#/$defs/missing"),
+    "missing-anchor": (_property({"$ref": "#nope"}), "#nope"),
+    "malformed-pointer": (_property({"$ref": "#/allOf/x"}, allOf=[{}]), "#/allOf/x"),
+    "through-a-boolean": (
+        _property({"$ref": "#/$defs/a/items"}, **{"$defs": {"a": True}}),
+        "#/$defs/a/items",
+    ),
+    "not-a-schema": (_property({"$ref": "#/type"}), "#/type"),
+    "to-itself": (_property({"$ref": "#/properties/f"}), "#/properties/f"),
+}
+
+
+@pytest.mark.parametrize(
+    ("client", "named"), _UNUSABLE.values(), ids=_UNUSABLE, indirect=["client"]
+)
+async def test_a_stored_reference_refuses_what_needs_it(client, retrieved, named):
+    """The vault still serves; each payload and filter that needs it is refused."""
     ingest = "/sage_vaults/test_vault/documents"
     source = {"source": "n.md", "source_type": "markdown", "metadata": {"doc_type": "note"}}
 
@@ -175,13 +257,67 @@ async def test_a_stored_reference_is_not_retrieved(client, retrieved):
         "/sage_vaults/test_vault/metadata",
         json={"items": [{"document_id": document, "tier3_metadata": {"set": {"f": "x"}}}]},
     )
+    filtered = await client.post(
+        "/sage_vaults/test_vault/discover",
+        json={"mode": "catalog", "filters": {"tier3_metadata": {"f": {"contains": "x"}}}},
+    )
 
     assert refused.status_code == 400, refused.text
-    body = refused.json()
-    assert body["code"] == "tier3_schema_violation"
-    assert _OUTSIDE in body["detail"]["message"]
+    assert refused.json()["code"] == "tier3_schema_violation"
+    assert repr(named) in refused.json()["detail"]["message"]
     [item] = patched.json()["results"]
     assert item["status"] == "error"
     assert "tier3_schema_violation" in json.dumps(item)
-    assert _OUTSIDE in json.dumps(item)
+    assert named in json.dumps(item)
+    assert filtered.status_code == 400, filtered.text
+    assert filtered.json()["code"] == "invalid_filter_shape"
     assert retrieved == []
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        _property(
+            {"$ref": "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray"}
+        )
+    ],
+    indirect=True,
+)
+async def test_a_filter_reads_a_field_declared_through_a_dialect(client):
+    response = await client.post(
+        "/sage_vaults/test_vault/discover",
+        json={"mode": "catalog", "filters": {"tier3_metadata": {"f": {"contains": "x"}}}},
+    )
+
+    assert response.status_code == 200, response.text
+
+
+async def test_update_refuses_a_subschema_unfit_for_its_dialect(client):
+    """No reference is involved: the subschema's own id is not one its dialect allows."""
+    schema = _property({"$schema": _DRAFT_04, "id": 5})
+
+    response = await client.put(
+        "/sage_vaults/test_vault/config", json={"document_types": _doc_types(schema)}
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "vault_config_validation_error"
+    [error] = response.json()["detail"]["errors"]
+    assert "'note'" in error
+    assert "does not fit the dialect it declares" in error
+
+
+@pytest.mark.parametrize(
+    "client",
+    [_property({"type": "array", "items": {"$ref": "#/allOf/x"}}, allOf=[{}])],
+    indirect=True,
+)
+async def test_a_list_operand_that_needs_the_reference_is_refused(client):
+    """The field reads as a list; only its elements need the stored reference."""
+    response = await client.post(
+        "/sage_vaults/test_vault/discover",
+        json={"mode": "catalog", "filters": {"tier3_metadata": {"f": {"contains": "x"}}}},
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "invalid_filter_shape"

@@ -35,7 +35,6 @@ from typing import TYPE_CHECKING, TypeVar
 from zoneinfo import ZoneInfo
 
 import jsonschema
-from referencing.exceptions import Unresolvable
 
 from sage.adapters.abstraction_utils import (
     collapse_unattested_acronym_glosses,
@@ -120,7 +119,7 @@ from sage.instrumentation.performance import (
     offload,
     span,
 )
-from sage.metadata_schema_references import describe_unresolved
+from sage.metadata_schema_references import REFERENCE_FAILURES, unusable_reason
 from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
@@ -6431,11 +6430,14 @@ class IngestionService:
                 instance=tier3,
                 requirements=requirements,
             ) from exc
-        except Unresolvable as exc:
+        except REFERENCE_FAILURES as exc:
+            reason = unusable_reason(validator.schema, exc)
+            if reason is None:
+                raise
             raise Tier3SchemaViolationError(
                 doc_type=resolved_doc_type,
                 path="",
-                message=describe_unresolved(exc),
+                message=reason,
                 instance=tier3,
                 requirements=requirements,
             ) from exc

@@ -7,7 +7,6 @@ from typing import Annotated, Callable, NamedTuple
 
 import jsonschema
 from pydantic import BaseModel, ConfigDict, Field
-from referencing.exceptions import Unresolvable
 
 from sage.adapters.interfaces import ContentStore, GraphStore
 from sage.api.errors import (
@@ -24,7 +23,7 @@ from sage.api.errors import (
     Tier3UnsetConflictError,
 )
 from sage.config import VaultConfig
-from sage.metadata_schema_references import describe_unresolved
+from sage.metadata_schema_references import REFERENCE_FAILURES, unusable_reason
 from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import LIGHT_DEFAULT_THRESHOLD, ResponseMode
 from sage.models.schemas import (
@@ -711,11 +710,14 @@ class MetadataService:
                 instance=tier3,
                 requirements=requirements,
             ) from exc
-        except Unresolvable as exc:
+        except REFERENCE_FAILURES as exc:
+            reason = unusable_reason(validator.schema, exc)
+            if reason is None:
+                raise
             raise Tier3SchemaViolationError(
                 doc_type=dt_key,
                 path="",
-                message=describe_unresolved(exc),
+                message=reason,
                 instance=tier3,
                 requirements=requirements,
             ) from exc

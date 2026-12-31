@@ -25,8 +25,6 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Literal
 
-from referencing import Registry, Resource
-from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
 from sage.adapters.interfaces import (
@@ -44,6 +42,7 @@ from sage.api.errors import (
     InvalidParameterError,
 )
 from sage.config import VaultConfig
+from sage.metadata_schema_references import REFERENCE_FAILURES, REGISTRY, unusable_reason
 from sage.temporal import EXPECTATIONS, TemporalFormat, conforms
 
 if TYPE_CHECKING:
@@ -144,8 +143,7 @@ def _as_schema(schema: object) -> dict:
 
 def resolver_for(root: dict) -> Resolver:
     """A reference resolver rooted at a doc_type's ``metadata_schema``."""
-    resource = Resource.from_contents(root, default_specification=DRAFT202012)
-    return Registry().resolver_with_root(resource)
+    return REGISTRY.resolver_with_root(DRAFT202012.create_resource(root))
 
 
 def _resolve(schema: object, resolver: Resolver, hops: int = 0) -> dict:
@@ -176,7 +174,7 @@ def _resolve(schema: object, resolver: Resolver, hops: int = 0) -> dict:
     if isinstance(schema.get("$ref"), str):
         try:
             resolved = resolver.lookup(schema["$ref"])
-        except Unresolvable:
+        except REFERENCE_FAILURES:
             return schema
         siblings = {key: value for key, value in schema.items() if key != "$ref"}
         return _resolve(
@@ -367,7 +365,9 @@ class Tier3Declarations:
 
         try:
             errors = list(validator.iter_errors({field: [value]}))  # type: ignore[attr-defined]
-        except Unresolvable:
+        except REFERENCE_FAILURES as exc:
+            if unusable_reason(validator.schema, exc) is None:  # type: ignore[attr-defined]
+                raise
             return False
         return not any(rules_out(error) for error in errors)
 
