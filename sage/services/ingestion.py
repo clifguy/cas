@@ -119,7 +119,7 @@ from sage.instrumentation.performance import (
     offload,
     span,
 )
-from sage.metadata_schema_references import REFERENCE_FAILURES, unusable_reason
+from sage.metadata_schema_references import describe_inapplicable
 from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
@@ -6430,15 +6430,13 @@ class IngestionService:
                 instance=tier3,
                 requirements=requirements,
             ) from exc
-        except REFERENCE_FAILURES as exc:
-            reason = unusable_reason(validator.schema, exc)
-            if reason is None:
-                raise
+        except Exception as exc:  # noqa: BLE001 -- an unsound schema can raise anything
             raise Tier3SchemaViolationError(
                 doc_type=resolved_doc_type,
                 path="",
-                message=reason,
-                instance=tier3,
+                message=describe_inapplicable(exc),
+                # A payload too deep to judge is too deep to send back.
+                instance=None if isinstance(exc, RecursionError) else tier3,
                 requirements=requirements,
             ) from exc
 

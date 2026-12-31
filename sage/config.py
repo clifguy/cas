@@ -1930,9 +1930,8 @@ class DocTypeEntry(BaseModel):
             "string, or string and null, orders and ranges by them. Any other "
             "`format` is an annotation. A reference resolves only within the "
             "schema, to a resource it bundles, or to a published JSON Schema "
-            "dialect. Nothing is retrieved, and a configuration with any other "
-            "reference, or one that leads back to itself or to no valid schema, "
-            "is refused with `vault_config_validation_error`. "
+            "dialect. Nothing is retrieved: a payload that needs any other "
+            "reference is refused with `tier3_schema_violation`. "
             "The fragment is not recursively "
             "validated by SAGE; SAGE assumes the author supplied valid "
             "JSON Schema. Tier 3 is per-doc_type structured metadata, "
@@ -2244,9 +2243,8 @@ class VaultConfig(BaseModel):
         malformed metadata_schema surfaces at construction time rather
         than at the first ingest call. Each enforces the ``date`` and
         ``date-time`` formats; any other declared format is an annotation. A
-        reference outside the schema is never retrieved: a request declaring
-        one is refused by ``vault_management._validate_config``, and a stored
-        one fails where a payload needs it.
+        reference outside the schema is never retrieved; it fails where a
+        payload needs it.
 
         Raises jsonschema.SchemaError if any declared metadata_schema is not
         itself valid JSON Schema. ``vault_management._validate_config``

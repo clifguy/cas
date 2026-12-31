@@ -23,7 +23,7 @@ from sage.api.errors import (
     Tier3UnsetConflictError,
 )
 from sage.config import VaultConfig
-from sage.metadata_schema_references import REFERENCE_FAILURES, unusable_reason
+from sage.metadata_schema_references import describe_inapplicable
 from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import LIGHT_DEFAULT_THRESHOLD, ResponseMode
 from sage.models.schemas import (
@@ -710,15 +710,13 @@ class MetadataService:
                 instance=tier3,
                 requirements=requirements,
             ) from exc
-        except REFERENCE_FAILURES as exc:
-            reason = unusable_reason(validator.schema, exc)
-            if reason is None:
-                raise
+        except Exception as exc:  # noqa: BLE001 -- an unsound schema can raise anything
             raise Tier3SchemaViolationError(
                 doc_type=dt_key,
                 path="",
-                message=reason,
-                instance=tier3,
+                message=describe_inapplicable(exc),
+                # A payload too deep to judge is too deep to send back.
+                instance=None if isinstance(exc, RecursionError) else tier3,
                 requirements=requirements,
             ) from exc
 

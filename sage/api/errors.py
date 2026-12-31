@@ -676,7 +676,7 @@ class LifecycleStateNotApplicableError(SAGEError):
 class Tier3SchemaViolationError(SAGEError):
     """400: tier3_metadata payload failed validation.
 
-    Two failure modes share this error code:
+    Three failure modes share this error code:
 
       (1) The resolved doc_type has no metadata_schema declared in vault
           config (strict no-loose-mode). ``path`` is empty; ``message``
@@ -685,6 +685,9 @@ class Tier3SchemaViolationError(SAGEError):
           and failed. ``path`` is the JSON Pointer to the offending field
           (from ``jsonschema.ValidationError.json_path``); ``message`` is
           the validator's own error message.
+      (3) The declared metadata_schema could not be applied: a reference
+          leads nowhere, or to something that is not a valid schema.
+          ``path`` is empty; ``message`` names the reference or the fault.
 
     ``requirements`` carries the doc_type's complete declared requirement
     set, so a caller learns what would satisfy the refusal from the
