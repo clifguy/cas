@@ -149,6 +149,19 @@ follows_deprecation:
     pointer: paths//things/get/parameters/query:limit
 ```
 
+The project owner may set aside a later announced date by writing a
+`notice_waiver` with a reason on the affected entry. The later release and
+30-day minimum still apply, and every other entry keeps its own date.
+
+```yaml
+follows_deprecation:
+  - release: "3.1"
+    surface: sage_core_api
+    pointer: paths//things/get/parameters/query:limit
+    notice_waiver:
+      reason: All known callers have moved to page_size.
+```
+
 A withdrawn value format or default yields no comparison finding, since its
 deprecation lives in prose, so the gate reads the withdrawal from that prose
 instead. Take the nearest description at or above the element the pointer
