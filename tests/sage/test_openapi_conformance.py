@@ -1804,6 +1804,24 @@ def test_every_pydantic_class_has_yaml_schema(sage_core_spec: dict | None):
 # ---------------------------------------------------------------------------
 
 
+def _undeclared_fields(
+    model: type[BaseModel], published: set[str], stored_only: set[str]
+) -> set[str]:
+    if stored_only:
+        served = model.model_json_schema(mode="serialization")["properties"]
+        assert stored_only.isdisjoint(served), "a served field cannot be exempted"
+    return _wire_model_field_names(model) - published - stored_only
+
+
+def test_parity_rejects_exempting_a_served_field():
+    from sage.models.coverage import ProcessingIdentity
+
+    fields = set(ProcessingIdentity.model_fields) - {"adapter"}
+    assert _undeclared_fields(ProcessingIdentity, fields, set()) == {"adapter"}
+    with pytest.raises(AssertionError, match="a served field"):
+        _undeclared_fields(ProcessingIdentity, fields, {"adapter"})
+
+
 def test_every_pydantic_field_has_a_yaml_property(
     sage_core_spec: dict | None, cas_app_spec: dict | None
 ):
@@ -1846,8 +1864,15 @@ def test_every_pydantic_field_has_a_yaml_property(
             if model is None:
                 continue
             compared += 1
-            undeclared = _wire_model_field_names(model) - set(
-                _flatten_yaml_properties(schema_def, spec)
+            # Identities keep their configuration for storage and accounting.
+            # Served coverage places it in the shared block instead.
+            stored_only = (
+                {"configuration"}
+                if (label, schema_name) == ("sage_core", "ProcessingIdentity")
+                else set()
+            )
+            undeclared = _undeclared_fields(
+                model, set(_flatten_yaml_properties(schema_def, spec)), stored_only
             )
             if undeclared:
                 violations.append(f"  {label}: {schema_name} -> {sorted(undeclared)}")

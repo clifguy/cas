@@ -10725,7 +10725,7 @@ async def test_excerpted_scored_response_fits_the_budget_with_its_coverage_warni
     """Rows whose coverage owes a deprecation warning still fit, warning included.
 
     The rows carry stored 3.8-era coverage with configured identities, so the
-    response owes the identity-configuration warning. The fit is judged on the
+    response owes the sample identity warning. The fit is judged on the
     response as delivered: a warning attached after the cap was chosen would
     push the delivered response over the budget by the warning's length.
     """
@@ -10744,11 +10744,12 @@ async def test_excerpted_scored_response_fits_the_budget_with_its_coverage_warni
         await conn.execute(
             "UPDATE documents SET processing_coverage = %s", (Jsonb(json.loads(stored)),)
         )
+    from sage.services import deprecations
+    from tests.sage.test_light_coverage_summary_wire import IDENTITY
+
+    monkeypatch.setattr(deprecations, "DEPRECATIONS", (IDENTITY,))
     baseline = await _scored_at_budget(retrieval_service, monkeypatch, mode, 10**9)
-    assert any(
-        w.startswith("Deprecated: the ProcessingIdentity.configuration")
-        for w in (baseline.hints or {}).get("warnings") or []
-    )
+    assert any(w == IDENTITY.warning() for w in (baseline.hints or {}).get("warnings") or [])
     full_size = _serialized_response_bytes(baseline)
     floor_size = _serialized_response_bytes(_cut_every_passage_at(baseline, _EXCERPT_FLOOR))
     budget = (floor_size + full_size) // 2

@@ -35,7 +35,7 @@ function inspectionCoverage(summary: SelectionSummary, tokenization = 'utf8-byte
     inspection: {
       scope: 'complete', generation: 5, unknown_remainder: false,
       counts: [{ unit: 'occurrences', observed: 10, represented: 10, total: 10 }],
-      identity: { source_hash: `sha256:${'0'.repeat(64)}`, adapter: 'csv:1', policy: 'bounded-discovery:1', configuration: {}, tokenization },
+      identity: { source_hash: `sha256:${'0'.repeat(64)}`, adapter: 'csv:1', policy: 'bounded-discovery:1', tokenization },
       selection_summary: summary,
     },
     projection: unknown, keyword_indexing: unknown,

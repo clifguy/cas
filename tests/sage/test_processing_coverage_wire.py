@@ -289,7 +289,7 @@ async def test_hybrid_quality_and_private_candidate_use_actual_wire_boundaries(
                 bodies.append(row)
     for body in bodies:
         assert body["processing_coverage"]["abstraction_quality"] == {
-            **quality.model_dump(mode="json"),
+            **quality.model_dump(mode="json", exclude={"identity": {"configuration"}}),
             "configuration_ref": canonical_configuration_hash(quality.identity.configuration),
         }
         assert raw not in json.dumps(body)

@@ -78,22 +78,9 @@ CORE_SPEC = Path(__file__).parents[2] / "docs/fs/sage/sage_core_api.openapi.yaml
 # ---------------------------------------------------------------------------
 
 
-def test_the_shipped_registry_is_valid_and_holds_its_declared_forms() -> None:
+def test_the_shipped_registry_is_valid_and_empty() -> None:
     validate_registry(deprecations.DEPRECATIONS)
-    assert {
-        (d.operation, d.form, d.parameter, d.value, d.field) for d in deprecations.DEPRECATIONS
-    } == {
-        *(
-            (
-                operation,
-                DeprecatedForm.RESPONSE_FIELD,
-                None,
-                None,
-                "ProcessingIdentity.configuration",
-            )
-            for operation in deprecations.COVERAGE_OPERATIONS
-        ),
-    }
+    assert deprecations.DEPRECATIONS == ()
 
 
 def test_every_warning_carrier_is_a_published_operation() -> None:
