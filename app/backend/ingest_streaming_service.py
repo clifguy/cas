@@ -6,7 +6,8 @@ backs the SAGE Core upload+stream endpoint, so both deployment profiles
 emit byte-identical SSE; this module only adapts the BFF request shape
 and validates it before the stream opens.
 
-Pre-stream validation is load-bearing: ``EmptyFileListError`` must
+Pre-stream validation is load-bearing: ``EmptyFileListError``, and the
+refusal where the server cannot see the caller's files, must
 raise inside ``stream()`` BEFORE the ``StreamingResponse`` is
 returned, otherwise the client would see a started 200 stream that
 then errors mid-body. The Depends factory raises
@@ -27,7 +28,11 @@ from starlette.background import BackgroundTask
 from app.backend.exceptions import EmptyFileListError
 from app.backend.models import IngestFileItem, IngestRequest
 from sage.api.errors import codes_and_tags_conflict_error
-from sage.services.batch_ingest import FileDescriptor, ParsedMetadataInput
+from sage.services.batch_ingest import (
+    FileDescriptor,
+    ParsedMetadataInput,
+    require_local_batch_paths,
+)
 from sage.services.batch_ingest_stream import (
     _summary_event_from,  # noqa: F401 -- re-exported for the BFF import surface
     batch_ingest_sse_stream,
@@ -70,6 +75,8 @@ class IngestStreamingService:
         self.vault_services = vault_services
 
     def stream(self, body: IngestRequest) -> StreamingResponse:
+        # Every entry here is a path on the caller's machine.
+        require_local_batch_paths()
         if not body.files:
             raise EmptyFileListError()
         # ``codes`` and ``tags`` set the same field, so an entry supplying

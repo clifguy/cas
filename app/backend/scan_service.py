@@ -1,14 +1,12 @@
 """Service-layer load-bearer for the /app/scan endpoint.
 
-Owns directory validation, extension-map construction, scan
-orchestration, and ScanResponse construction. The /app/scan route
+Owns extension-map construction, the scan call, and ScanResponse
+construction. The /app/scan route
 handler in app.backend.router reduces to a three-line F1 dispatch
 (service lookup, service construction, service call).
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 from app.backend.exceptions import InvalidDirectoryError
 from app.backend.models import (
@@ -19,8 +17,14 @@ from app.backend.models import (
 )
 from sage.adapters.interfaces import GraphStore
 from sage.config import VaultConfig
+from sage.services.batch_ingest import UPLOAD_REMEDY
 from sage.services.ingestion import IngestionService
-from sage.services.scan import ScanResult, build_extension_map, scan_directory
+from sage.services.scan import (
+    ScanDirectoryNotFoundError,
+    ScanResult,
+    build_extension_map,
+    scan_caller_directory,
+)
 
 
 def _scan_result_to_response(sr: ScanResult) -> ScanResultResponse:
@@ -57,17 +61,18 @@ class ScanService:
         self.ingestion_service = ingestion_service
 
     async def scan(self, body: ScanRequest) -> ScanResponse:
-        directory = Path(body.directory.strip("'\""))
-        if not directory.is_dir():
-            raise InvalidDirectoryError(str(directory))
         ext_map = build_extension_map(self.ingestion_service.registered_adapters)
-        results, warnings, truncated = await scan_directory(
-            directory=directory,
-            vault_config=self.vault_config,
-            graph_store=self.graph_store,
-            extension_map=ext_map,
-            max_depth=body.max_depth,
-        )
+        try:
+            results, warnings, truncated = await scan_caller_directory(
+                body.directory,
+                vault_config=self.vault_config,
+                graph_store=self.graph_store,
+                extension_map=ext_map,
+                remedy=UPLOAD_REMEDY,
+                max_depth=body.max_depth,
+            )
+        except ScanDirectoryNotFoundError as exc:
+            raise InvalidDirectoryError(str(exc.directory)) from exc
         return ScanResponse(
             files=[_scan_result_to_response(r) for r in results],
             warnings=warnings,

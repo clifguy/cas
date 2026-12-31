@@ -119,6 +119,7 @@ from sage.instrumentation.performance import (
     offload,
     span,
 )
+from sage.metadata_schema_references import describe_inapplicable
 from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
@@ -6427,6 +6428,14 @@ class IngestionService:
                 path=exc.json_path,
                 message=describe_violation(exc),
                 instance=tier3,
+                requirements=requirements,
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 -- an unsound schema can raise anything
+            # Leaves the payload out: it may be nested too deeply to send back.
+            raise Tier3SchemaViolationError(
+                doc_type=resolved_doc_type,
+                path="",
+                message=describe_inapplicable(exc),
                 requirements=requirements,
             ) from exc
 

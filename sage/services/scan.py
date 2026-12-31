@@ -250,6 +250,52 @@ def _scan_files_sync(
     return file_infos, warnings, truncated
 
 
+class ScanDirectoryNotFoundError(Exception):
+    """The directory a caller named does not exist or is not a directory."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(f"Directory '{directory}' not found or not readable")
+        self.directory = directory
+
+
+async def scan_caller_directory(
+    directory: str,
+    *,
+    vault_config: VaultConfig,
+    graph_store: GraphStore,
+    extension_map: dict[str, str],
+    remedy: str,
+    max_depth: int | None = None,
+) -> DirectoryScan:
+    """Scan a directory a caller named, where that caller shares this filesystem.
+
+    The entry point for every request surface (CAS-ADR-052). Whether the server
+    can see the caller's filesystem is settled first, before the path is looked
+    at, so a refusal says nothing about what exists on the server. ``remedy``
+    names what the refused caller does instead, in its own surface's terms.
+    Quotes around the directory, as a shell or file manager copies it, are
+    stripped.
+
+    Raises:
+        CallerFilesystemUnavailableError: the caller and the server share no
+            filesystem under the active profile.
+        ScanDirectoryNotFoundError: no such directory.
+    """
+    from sage.mcp_init import require_caller_local_filesystem
+
+    require_caller_local_filesystem("list_directory", remedy)
+    path = Path(directory.strip("'\""))
+    if not path.is_dir():
+        raise ScanDirectoryNotFoundError(path)
+    return await scan_directory(
+        directory=path,
+        vault_config=vault_config,
+        graph_store=graph_store,
+        extension_map=extension_map,
+        max_depth=max_depth,
+    )
+
+
 async def scan_directory(
     directory: Path,
     vault_config: VaultConfig,

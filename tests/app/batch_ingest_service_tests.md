@@ -618,3 +618,27 @@ the collection through untouched. The cross-leg equality is what pins that
 they now agree, and equality against the literal dicts is what pins the
 shape they agree on -- a serialization emitting the optional fields as null
 would be self-consistent across both legs and still wrong.
+
+### TEST-BIS-026: The runner refuses an absolute path the server did not stage
+
+**Artifact:** `sage/services/batch_ingest.py` (`BatchIngestService.run`)
+**Category:** batch_ingest_service
+
+**Decision:** Where the caller and the server share no filesystem, `run`
+raises `CallerFilesystemUnavailableError` if any descriptor names an absolute
+path, under POSIX or Windows spelling, without `server_staged`. The default is
+the refused one.
+
+**Precondition:** The cloud profile; a batch pairing a staged file with an
+unstaged absolute path, as a real run and as a dry run.
+
+**Input:** `BatchIngestService.run` called directly.
+
+**Expected:**
+- The batch is refused whole: the staged file does not start either
+- An uploaded batch and a redeemed transfer token still ingest
+- A relative path still reads the vault's own file
+
+**Rationale:** Per-file failures are collected into the summary, so a refusal
+raised inside the loop would arrive as one entry's error after other files had
+been stored.

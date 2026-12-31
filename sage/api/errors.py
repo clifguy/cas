@@ -676,7 +676,7 @@ class LifecycleStateNotApplicableError(SAGEError):
 class Tier3SchemaViolationError(SAGEError):
     """400: tier3_metadata payload failed validation.
 
-    Two failure modes share this error code:
+    Three failure modes share this error code:
 
       (1) The resolved doc_type has no metadata_schema declared in vault
           config (strict no-loose-mode). ``path`` is empty; ``message``
@@ -685,6 +685,10 @@ class Tier3SchemaViolationError(SAGEError):
           and failed. ``path`` is the JSON Pointer to the offending field
           (from ``jsonschema.ValidationError.json_path``); ``message`` is
           the validator's own error message.
+      (3) The declared metadata_schema could not be applied to the payload,
+          most often because a reference leads nowhere or to something that
+          is not a valid schema. ``path`` is empty; ``message`` names the
+          reference or the kind of fault, and ``instance`` is absent.
 
     ``requirements`` carries the doc_type's complete declared requirement
     set, so a caller learns what would satisfy the refusal from the
@@ -2624,6 +2628,10 @@ class CallerFilesystemUnavailableError(SAGEError):
     content-hashing a directory only makes sense against the caller's own tree
     -- and an output written into the container has no one to read it, so each
     is refused with this structured error naming the in-request alternative.
+    A path-based ingest streamed over ``/app/ingest`` is refused too: its
+    response is an event stream with no recipe form, so the refusal names the
+    batch upload. The batch runner raises the same refusal for any absolute
+    path the server did not stage.
     Mirrors the "capability unavailable in this deployment" shape of
     :class:`LocalOpenNotAvailableError` and
     :class:`DownloadUrlNotAvailableError` (CAS-ADR-042 constraint 1: the

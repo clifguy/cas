@@ -1,0 +1,22 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  A reference in a doc_type's metadata_schema resolves only within that schema,
+  to a resource it bundles, or to a published JSON Schema dialect. A payload
+  that needs any other reference is refused with tier3_schema_violation. So is
+  one judged by a schema that cannot be applied, which used to end in an
+  internal error. Filters, facets and sort now read a field declared through a
+  published dialect, or through a bundled schema where the root declares an older
+  dialect, as if it were declared in place: a list takes list operators but no
+  sort and no other object as a filter, and an object is no facet. A field whose
+  declaration cannot be read takes no list or range operators. Following
+  a reference cannot be kept beside refusing it, so no deprecation precedes the
+  change. The metadata_schema description in document_types.schema.json says so.
+for_callers: >-
+  Typed metadata is now refused with tier3_schema_violation when the doc_type's
+  metadata_schema refers to a schema outside itself for the field. Copy that
+  schema into $defs with update_vault_config. A sort, facet or filter on a field
+  declared through a published dialect is refused where the same declaration
+  written in place would be. Creating, updating and loading a
+  vault are unchanged, so check your metadata_schema declarations for such
+  references before upgrading.

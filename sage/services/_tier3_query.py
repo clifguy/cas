@@ -25,8 +25,6 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Literal
 
-from referencing import Registry, Resource
-from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
 from sage.adapters.interfaces import (
@@ -44,6 +42,7 @@ from sage.api.errors import (
     InvalidParameterError,
 )
 from sage.config import VaultConfig
+from sage.metadata_schema_references import REGISTRY
 from sage.temporal import EXPECTATIONS, TemporalFormat, conforms
 
 if TYPE_CHECKING:
@@ -144,8 +143,7 @@ def _as_schema(schema: object) -> dict:
 
 def resolver_for(root: dict) -> Resolver:
     """A reference resolver rooted at a doc_type's ``metadata_schema``."""
-    resource = Resource.from_contents(root, default_specification=DRAFT202012)
-    return Registry().resolver_with_root(resource)
+    return REGISTRY.resolver_with_root(DRAFT202012.create_resource(root))
 
 
 def _resolve(schema: object, resolver: Resolver, hops: int = 0) -> dict:
@@ -176,7 +174,7 @@ def _resolve(schema: object, resolver: Resolver, hops: int = 0) -> dict:
     if isinstance(schema.get("$ref"), str):
         try:
             resolved = resolver.lookup(schema["$ref"])
-        except Unresolvable:
+        except Exception:  # noqa: BLE001 -- a malformed pointer raises what it meets
             return schema
         siblings = {key: value for key, value in schema.items() if key != "$ref"}
         return _resolve(
@@ -277,6 +275,24 @@ def _is_closed(items: dict) -> bool:
     return bool(branches) and all(_is_closed(branch) for branch in branches)
 
 
+def _read(schema: object, resolver: Resolver) -> dict:
+    """``schema`` resolved, or an untyped one where the readers above cannot read it.
+
+    A reference may lead to a part of the ``metadata_schema`` that no
+    metaschema has checked, whose keywords can hold anything.
+    """
+    try:
+        resolved = _resolve(schema, resolver)
+        field_kind(resolved)
+        temporal_format(resolved)
+        items = resolved.get("items") or {}
+        sorted(_declared_types(items))
+        _item_candidates(items)
+    except Exception:  # noqa: BLE001 -- unchecked keywords can hold anything
+        return {}
+    return resolved
+
+
 def _render(value: object) -> str:
     return value if isinstance(value, str) else json.dumps(value)
 
@@ -300,7 +316,8 @@ def _json_type(value: object) -> str:
 class Tier3Declarations:
     """The ``metadata_schema`` properties declared by the doc_types in scope.
 
-    Each property is held resolved (see ``_resolve``).
+    Each property is held resolved (see ``_read``); one that cannot be read
+    is held untyped, so it takes no operators.
     """
 
     def __init__(self, config: VaultConfig, doc_type: str | None) -> None:
@@ -318,7 +335,7 @@ class Tier3Declarations:
             resolver = resolver_for(root)
             resolved: dict[str, dict] = {}
             for field, schema in properties.items():
-                resolved[field] = _resolve(schema, resolver)
+                resolved[field] = _read(schema, resolver)
             self._properties[name] = resolved
             self._validators[name] = validator
 
@@ -341,9 +358,9 @@ class Tier3Declarations:
         document that can hold the value, so such constraints are not
         enforced on operands. A union branch that cannot hold a list, or
         whose element fails, is ruled out, and so is a ``false`` branch; the
-        element is refused only when every branch is ruled out. A reference
-        the schema cannot resolve admits nothing, so the operand is refused
-        rather than raising.
+        element is refused only when every branch is ruled out. A schema
+        that cannot be applied admits nothing, so the operand is refused rather
+        than raising.
         """
         validator = self._validators[doc_type]
         target = (field, 0)
@@ -367,7 +384,7 @@ class Tier3Declarations:
 
         try:
             errors = list(validator.iter_errors({field: [value]}))  # type: ignore[attr-defined]
-        except Unresolvable:
+        except Exception:  # noqa: BLE001 -- an unsound schema can raise anything
             return False
         return not any(rules_out(error) for error in errors)
 

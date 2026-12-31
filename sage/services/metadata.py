@@ -23,6 +23,7 @@ from sage.api.errors import (
     Tier3UnsetConflictError,
 )
 from sage.config import VaultConfig
+from sage.metadata_schema_references import describe_inapplicable
 from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import LIGHT_DEFAULT_THRESHOLD, ResponseMode
 from sage.models.schemas import (
@@ -707,6 +708,14 @@ class MetadataService:
                 path=exc.json_path,
                 message=describe_violation(exc),
                 instance=tier3,
+                requirements=requirements,
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 -- an unsound schema can raise anything
+            # Leaves the payload out: it may be nested too deeply to send back.
+            raise Tier3SchemaViolationError(
+                doc_type=dt_key,
+                path="",
+                message=describe_inapplicable(exc),
                 requirements=requirements,
             ) from exc
 

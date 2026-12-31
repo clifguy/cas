@@ -205,6 +205,7 @@ def _file_descriptor(
             Path(caller_basename(path, "upload")).stem,
         ),
         declared_source=declared_source,
+        server_staged=entry.get("transfer_token") is not None,
         sha256=digest,
         tier3_metadata=tier3,
     )
@@ -424,7 +425,16 @@ def register_app_tools(
           absolute path -- the upload recipe the ingest tools return carries
           the rest of the exchange.
         """
-        from sage.services.scan import build_extension_map, scan_directory
+        from sage.services.scan import (
+            ScanDirectoryNotFoundError,
+            build_extension_map,
+            scan_caller_directory,
+        )
+
+        remedy = (
+            "enumerate the directory in the caller's environment and "
+            "ingest each file by its absolute path via ingest_document"
+        )
 
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
@@ -432,27 +442,25 @@ def register_app_tools(
             # the cloud profile the server cannot see it, so refuse rather than
             # walking and content-hashing the container's own tree; the caller
             # enumerates locally and ingests each file's bytes inline instead.
-            require_caller_local_filesystem(
-                "list_directory",
-                "enumerate the directory in the caller's environment and "
-                "ingest each file by its absolute path via ingest_document",
-            )
+            # The scan service applies the same check; asking here as well
+            # answers ahead of the vault lookup.
+            require_caller_local_filesystem("list_directory", remedy)
             v = await get_vault(vault_id)
-            d = Path(directory.strip("'\""))
-            if not d.is_dir():
+            ext_map = build_extension_map(v.ingestion_service.registered_adapters)
+            try:
+                results, warnings, truncated = await scan_caller_directory(
+                    directory,
+                    vault_config=v.config,
+                    graph_store=v.graph_store,
+                    extension_map=ext_map,
+                    remedy=remedy,
+                    max_depth=max_depth,
+                )
+            except ScanDirectoryNotFoundError:
                 return {
                     "error": "invalid_directory",
                     "message": "Directory not found or not readable",
                 }
-
-            ext_map = build_extension_map(v.ingestion_service.registered_adapters)
-            results, warnings, truncated = await scan_directory(
-                directory=d,
-                vault_config=v.config,
-                graph_store=v.graph_store,
-                extension_map=ext_map,
-                max_depth=max_depth,
-            )
             files = []
             for r in results:
                 files.append(r.to_dict())

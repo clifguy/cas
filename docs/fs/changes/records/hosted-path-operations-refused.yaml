@@ -1,0 +1,15 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  POST /app/scan and POST /app/ingest answer 501 caller_filesystem_unavailable
+  from the server that hosts the SAGE Core API when it runs under the cloud
+  profile. The MCP list_directory tool already did; MCP bulk_ingest_document is
+  unchanged and still answers a caller's path with an upload recipe. The CAS
+  Application API's 501 responses and its introduction say so. The path-reading behaviour cannot be
+  kept beside a refusal of the same request, so no deprecation precedes it.
+for_callers: >-
+  In a hosted deployment, the directory scan and path-based ingest under /app
+  now answer 501 caller_filesystem_unavailable, because the server cannot see
+  your files. List the directory on your own machine and upload the file
+  content to POST /sage_vaults/{vault_id}/documents:batch. A local deployment
+  is unchanged.

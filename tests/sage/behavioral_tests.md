@@ -4295,3 +4295,27 @@ would pass whatever the default was.
 **Precondition:** A split document with more paragraphs than its embedding allowance covers.
 
 **Expected:** Coverage is `limited`, counts the paragraphs with and without vectors, and carries `selection_budget`. Every paragraph is still stored and searchable by keyword. A paragraph that is only a number or a date is embedded like any other. Control: the same document stored whole is completely embedded.
+
+### TEST-SAGE-BH-211: A metadata schema that cannot be applied refuses the payload
+
+**Artifact:** `ingest_document`, `update_metadata`
+**Category:** typed metadata
+**Precondition:** A vault stored with a `metadata_schema` whose reference leads outside it, to nothing, to something that is not a valid schema, or back to itself.
+
+**Expected:** The vault loads and serves. An ingest, a dry run and a metadata update that need the reference are each refused with `tier3_schema_violation`, whose message names the reference or the kind of fault. Nothing is retrieved. An ingest without typed metadata succeeds. Saving a configuration with an outside reference succeeds and retrieves nothing. The refusal does not send the payload back, so one nested too deeply to return is refused the same way.
+
+### TEST-SAGE-BH-212: References within reach are followed
+
+**Artifact:** `ingest_document`, `search`
+**Category:** typed metadata
+**Precondition:** A field declared as a list through a pointer, an anchor, a bundled resource, also under a root declaring an older dialect, or a published dialect.
+
+**Expected:** A list is accepted and a string refused, and `contains` works on the field. Nothing is retrieved.
+
+### TEST-SAGE-BH-213: A declaration that cannot be read takes no operators
+
+**Artifact:** `search`
+**Category:** typed metadata
+**Precondition:** A field whose declaration, or its elements' declaration, is reached by a reference and cannot be read or applied.
+
+**Expected:** List and range operators are refused with `invalid_filter_shape`. A literal filter on the field still answers, and another doc_type's fields are unaffected.
