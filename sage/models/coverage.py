@@ -14,6 +14,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 BoundedText = Annotated[str, Field(min_length=1, max_length=512)]
 CoverageHash = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
@@ -103,13 +104,9 @@ class ProcessingIdentity(CoverageModel):
     source_hash: CoverageHash = Field(description="Source hash.")
     adapter: BoundedText = Field(description="Adapter.")
     policy: BoundedText = Field(description="Policy.")
-    configuration: dict = Field(
+    configuration: SkipJsonSchema[dict] = Field(
         max_length=PROCESSING_CONFIGURATION_MAX_KEYS,
-        description=(
-            "Deprecated: read the configuration from the coverage object's configurations "
-            "block through the holder's configuration_ref. Removal may ship from 2027-01-04."
-        ),
-        json_schema_extra={"deprecated": True},
+        description="Stored configuration, served through the holder's configuration_ref.",
     )
     tokenization: BoundedText = Field(description="Tokenization.")
 
@@ -523,7 +520,7 @@ class ProcessingCoverage(CoverageModel):
                 continue
             ref = canonical_configuration_hash(identity.configuration)
             rendered[_DERIVED_REF] = ref
-            served = rendered.get("identity", {}).get("configuration", identity.configuration)
+            served = rendered.get("identity", {}).pop("configuration", identity.configuration)
             block.setdefault(ref, served)
         if block:
             data[_DERIVED_BLOCK] = block

@@ -74,8 +74,10 @@ and `abstraction_quality` with a configured identity names its entry in a siblin
 `configuration_ref`. Both are derived from the identities on every read, recomputed
 rather than trusted when supplied, and never stored, so stored coverage keeps its
 shape and the hashes keyed on a whole identity (embedding accounting and the
-abstraction allowance ledger) do not move. The per-identity `configuration` copy is
-deprecated (CAS-ADR-008 clause 8) and still served; responses carrying it warn.
+abstraction allowance ledger) do not move. Only the stored identity keeps
+its own `configuration`. For example, look up a projection's configuration
+as `coverage.configurations[coverage.projection.configuration_ref]` when
+the projection has an identity.
 
 Normal startup provisioning adds a nullable coverage column to every attached vault
 idempotently; null is legacy unknown evidence. No manual operator migration is added. No data backfill or live reprocessing is required. Reopening a

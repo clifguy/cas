@@ -193,27 +193,8 @@ RESPONSE_FIELD_COMPONENTS: Final[Mapping[str, tuple[type[BaseModel], ...]]] = {
     for operation in COVERAGE_OPERATIONS
 }
 
-#: The date from which a served processing identity may stop carrying its own
-#: configuration (CAS-ADR-008 clause 8, CAS-ADR-059).
-IDENTITY_CONFIGURATION_ADAPTATION: Final[dt.date] = dt.date(2027, 1, 4)
-
-#: Every deprecated form currently served. An entry names the operation id the
-#: REST operation and the MCP tool share, and stays until the adaptation ships.
-DEPRECATIONS: tuple[Deprecation, ...] = (
-    *(
-        Deprecation(
-            operation=operation,
-            form=DeprecatedForm.RESPONSE_FIELD,
-            field="ProcessingIdentity.configuration",
-            replacement=(
-                "the processing_coverage configurations block, through each "
-                "identity holder's configuration_ref"
-            ),
-            earliest_adaptation=IDENTITY_CONFIGURATION_ADAPTATION,
-        )
-        for operation in COVERAGE_OPERATIONS
-    ),
-)
+#: Every deprecated form currently served, keyed by the shared REST and MCP operation id.
+DEPRECATIONS: tuple[Deprecation, ...] = ()
 
 
 def validate_registry(entries: Iterable[Deprecation]) -> None:

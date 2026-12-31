@@ -18376,11 +18376,6 @@ components:
           type: string
           maxLength: 512
           description: Policy.
-        configuration:
-          type: object
-          maxProperties: 32
-          deprecated: true
-          description: 'Deprecated: read the configuration from the coverage object''s configurations block through the holder''s configuration_ref. Removal may ship from 2027-01-04.'
         tokenization:
           type: string
           maxLength: 512
@@ -18389,9 +18384,11 @@ components:
       - source_hash
       - adapter
       - policy
-      - configuration
       - tokenization
-      description: Applied source, adapter, policy, effective configuration (<=4096 serialized bytes) and tokenization identity. Unknown tokenization is explicit.
+      description: >-
+        Applied source, adapter, policy and tokenization identity. Unknown tokenization is explicit.
+        Read the effective configuration from the coverage object's configurations block
+        using the enclosing holder's configuration_ref.
     CoverageCount:
       type: object
       additionalProperties: false

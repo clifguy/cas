@@ -2,8 +2,6 @@ export interface ProcessingIdentity {
   source_hash: string;
   adapter: string;
   policy: string;
-  /** @deprecated Read it from ProcessingCoverage.configurations through configuration_ref. */
-  configuration: Record<string, unknown>;
   tokenization: string;
 }
 

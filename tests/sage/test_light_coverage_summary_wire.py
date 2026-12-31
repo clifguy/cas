@@ -248,11 +248,7 @@ async def test_pending_page_explicit_shape(vault_services):
     for args in ({"response_mode": "full"}, {}):
         for body in await _pending(vault_services, args):
             assert _deprecations(body, field="warnings") == [], args
-            # Full rows still carry the configured identity's own deprecation.
-            assert all(
-                w.startswith("Deprecated: the ProcessingIdentity.configuration")
-                for w in body.get("warnings") or []
-            ), args
+            assert not body.get("warnings"), args
 
 
 async def test_automatic_light_pending_summary(vault_services):
