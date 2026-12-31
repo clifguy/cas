@@ -83,7 +83,18 @@ async def test_ingest_201(client):
     # renders the body itself and owes it the per-field null rule: a fresh
     # document was never relocated, and that optional null is omitted.
     assert "relocated_from" not in body["document"]
-    assert body == to_wire(IngestResponse.model_validate(body))
+    from copy import deepcopy
+
+    # Reconstitute the model input before comparing the served projection.
+    restored = deepcopy(body)
+    coverage = restored["document"]["processing_coverage"]
+    for holder in coverage.values():
+        if isinstance(holder, dict) and holder.get("identity"):
+            assert "configuration" not in holder["identity"]
+            holder["identity"]["configuration"] = coverage["configurations"][
+                holder["configuration_ref"]
+            ]
+    assert body == to_wire(IngestResponse.model_validate(restored))
 
 
 async def test_ingest_duplicate_409(client):

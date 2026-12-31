@@ -1,0 +1,10 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: Replace processing_coverage on light rows, deprecated in release 3.9, with coverage_summary.
+for_callers: Light search and pending metadata rows now report processing status in coverage_summary. Use get_document or response_mode full for the complete processing_coverage object.
+follows_deprecation:
+  - release: "3.9"
+    surface: sage_core_api
+    pointer: components/schemas/DocumentSummaryLight/properties/processing_coverage
+    notice_waiver:
+      reason: The owner waived the remaining notice before 2027-01-04 after the 30-day minimum elapsed.

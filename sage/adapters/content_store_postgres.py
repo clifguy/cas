@@ -655,7 +655,7 @@ class PostgresContentStore(ContentStore):
             for name in dimensions
         }
         coverage = ProcessingCoverage.model_validate(
-            {**current.model_dump(), **changes, "attempt": attempt}
+            {**current.storage_dump(), **changes, "attempt": attempt}
         )
         await conn.execute(
             "UPDATE documents SET processing_coverage = %s, "
@@ -1299,7 +1299,7 @@ class PostgresContentStore(ContentStore):
                 ).model_dump(mode="json")
             if abstraction_quality is not None and semantic_abstract is None:
                 changes["served_abstraction_generation"] = None
-            merged = ProcessingCoverage.model_validate({**current.model_dump(), **changes})
+            merged = ProcessingCoverage.model_validate({**current.storage_dump(), **changes})
             if chunks is not None:
                 with span("database.write_chunks"):
                     await conn.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))

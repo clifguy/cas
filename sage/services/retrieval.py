@@ -414,8 +414,14 @@ def _degraded_catalog_candidate(
         "carried_shape": DocumentSummaryLight.__name__,
     }
     merged = degrade_hint if response.hints is None else {**response.hints, **degrade_hint}
-    # The light rows' deprecation warning is part of what the degrade delivers,
-    # so it is measured with the candidate rather than added after the decision.
+    # Recompute field warnings for the delivered rows, preserving request advisories.
+    if merged.get("warnings"):
+        previous = response_field_warnings("search", carried_components(response.results))
+        remaining = [w for w in merged["warnings"] if w not in previous]
+        if remaining:
+            merged["warnings"] = remaining
+        else:
+            merged.pop("warnings")
     merged = _with_light_row_warnings({**merged}, rows)
     return response.model_copy(update={"results": rows, "hints": merged})
 
@@ -443,7 +449,7 @@ def _apply_catalog_budget_policy(response: DiscoverResponse, request: DiscoverRe
 
     - Under budget: delivered as it was built, with no hint.
     - Over budget, and the light shape fits: delivered in the light shape,
-      saying so. Identity columns plus ``doc_type`` and ``tier3_metadata``
+      saying so. Identity columns, coverage summary, ``doc_type`` and ``tier3_metadata``
       survive; the rest is dropped. The alternative is not a full response --
       it is a response the client stops delivering inline and writes to disk,
       which costs the caller every field rather than the eight this drops.
@@ -1510,15 +1516,7 @@ class RetrievalService:
                 default_exclude_failed=False,
             )
 
-        hits = [
-            DiscoverHit.from_summary(
-                self._project_doc_summary(doc, request.response_mode),
-                chunk_content=None,
-                heading_path=None,
-                relevance_score=None,
-            )
-            for doc in docs
-        ]
+        hits = [self._project_doc_summary(doc, request.response_mode) for doc in docs]
 
         return DiscoverResponse(
             mode=RetrievalMode.CATALOG,
@@ -1633,23 +1631,12 @@ class RetrievalService:
         )
 
     @staticmethod
-    def _project_doc_summary(
-        doc: Document, response_mode: ResponseMode | None
-    ) -> DocumentSummary | DocumentSummaryLight:
-        """Project a Document to DocumentSummary or DocumentSummaryLight.
-
-        ``response_mode="light"`` returns the stripped variant carrying
-        only id, title, lifecycle_status, version_token, doc_type,
-        tier3_metadata and processing_coverage; every other value
-        (including unset) returns the full DocumentSummary. The
-        default-threshold rule that applies to edges (>5 results ->
-        light) is intentionally NOT applied here:
-        document-target callers retain full-equivalent defaults unless
-        they explicitly pass ``response_mode="light"``.
-        """
+    def _project_doc_summary(doc: Document, response_mode: ResponseMode | None) -> DiscoverHit:
+        """Read passage counts from full coverage before projecting an explicit light row."""
+        hit = DiscoverHit.from_summary(DocumentSummary.from_document(doc))
         if response_mode == ResponseMode.LIGHT:
-            return DocumentSummaryLight.from_document(doc)
-        return DocumentSummary.from_document(doc)
+            hit.document = DocumentSummaryLight.from_document(doc)
+        return hit
 
     # ------------------------------------------------------------------
     # Edge enumeration

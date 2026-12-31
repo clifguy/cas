@@ -9,6 +9,8 @@ the stored hashes that key on a whole identity do not move.
 import json
 from pathlib import Path
 
+import pytest
+
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import Chunk
 from sage.models.coverage import (
@@ -57,7 +59,8 @@ def test_identical_configurations_are_served_once():
     assert set(wire["configurations"]) == distinct
     for name, holder in _holders(wire).items():
         ref = holder["configuration_ref"]
-        assert wire["configurations"][ref] == holder["identity"]["configuration"], name
+        assert "configuration" not in holder["identity"], name
+        assert wire["configurations"][ref] == configured[name], name
         assert ref == canonical_configuration_hash(configured[name])
 
 
@@ -73,13 +76,14 @@ def test_every_holder_recovers_its_exact_configuration_from_block_and_ref():
     wire = coverage.model_dump(mode="json")
 
     holders = _holders(wire)
-    assert "abstraction_quality" in holders
+    assert set(holders) == {*DIMENSIONS, "abstraction_quality"}
     assert wire["configurations"][holders["inspection"]["configuration_ref"]] == distinct
     for name, holder in holders.items():
         assert (
             wire["configurations"][holder["configuration_ref"]]
-            == (holder["identity"]["configuration"])
+            == getattr(coverage, name).identity.configuration
         ), name
+        assert "configuration" not in holder["identity"]
     referenced = {holder["configuration_ref"] for holder in holders.values()}
     assert referenced == set(wire["configurations"]), "block holds only referenced entries"
 
@@ -92,6 +96,8 @@ def test_legacy_stored_coverage_reads_and_derives_the_shared_form():
     wire = ProcessingCoverage.model_validate(stored).model_dump(mode="json")
 
     assert wire["configurations"]
+    assert set(_holders(wire)) == set(DIMENSIONS)
+    assert all("configuration" not in h["identity"] for h in _holders(wire).values())
     assert all("configuration_ref" in holder for holder in _holders(wire).values())
 
 
@@ -144,6 +150,39 @@ def test_storage_form_omits_the_derived_fields():
 def test_identity_dump_and_the_ledger_keys_on_it_are_unchanged():
     stored = _stored()
     coverage = ProcessingCoverage.model_validate(stored)
+    pinned = {
+        "passage_embeddings": "sha256:"
+        + "7c9427822bafdf17dd8adc7891f685487657592bce508157bc1333291eed5f4f",
+        "abstraction_evidence": "sha256:"
+        + "e667f9030fda7a7efe67c54ef462f7f6fab4d370424b7411a3c7c359b385bc41",
+    }
+    from sage.models.abstraction_evidence import reserve_embedding, reserve_generation
+
+    embeddings = generations = None
+    for attempt in (1, 2):
+        status, embeddings = reserve_embedding(
+            embeddings,
+            coverage.passage_embeddings.identity,
+            "text",
+            1,
+            attempt,
+            max_inputs=2,
+            max_tokens=2,
+        )
+        assert status == "admitted"
+        assert embeddings["identity"] == pinned["passage_embeddings"]
+        status, generations = reserve_generation(
+            generations,
+            coverage.abstraction_evidence.identity,
+            1,
+            1,
+            max_calls=2,
+            max_input=2,
+            max_output=2,
+        )
+        assert status == "admitted"
+        assert generations["identity"] == pinned["abstraction_evidence"]
+
     for name in DIMENSIONS:
         identity = getattr(coverage, name).identity
         if identity is None:
@@ -165,9 +204,9 @@ def test_the_whole_object_bound_is_measured_on_the_stored_form():
                 **{f"k{i}": "x" * 100 for i in range(30)},
                 "which": name,
             }
-            stored[name]["limitations"] = [f"{name}-{i}-" + "y" * 400 for i in range(16)]
+            stored[name]["limitations"] = [f"{name}-{i}-" + "y" * 420 for i in range(16)]
     coverage = ProcessingCoverage.model_validate(stored)
-    stored_size = len(json.dumps(coverage.storage_dump()).encode())
+    stored_size = len(json.dumps(coverage.storage_dump(), separators=(",", ":")).encode())
     served_size = len(coverage.model_dump_json().encode())
     assert stored_size < 65536 < served_size
 
@@ -231,7 +270,7 @@ def test_assignment_keeps_the_derived_fields_and_their_values():
 
 
 def test_the_served_and_published_schemas_describe_the_shared_form():
-    """The served OpenAPI keeps the full coverage schema and both mark the deprecation.
+    """The served OpenAPI keeps the full coverage schema and both omit the stored copy.
 
     A return annotation on the coverage serializer would replace the served
     schema with that annotation's type, orphaning the dimension schemas.
@@ -249,15 +288,14 @@ def test_the_served_and_published_schemas_describe_the_shared_form():
         assert {*DIMENSIONS, "abstraction_quality", "configurations"} <= set(coverage)
         assert "configuration_ref" in schemas["CoverageDimension"]["properties"]
         assert "configuration_ref" in schemas["AbstractionQuality"]["properties"]
-        configuration = schemas["ProcessingIdentity"]["properties"]["configuration"]
-        assert configuration.get("deprecated") is True
+        assert "configuration" not in schemas["ProcessingIdentity"]["properties"]
+        assert "configuration" not in schemas["ProcessingIdentity"].get("required", [])
 
 
 def test_supplied_derived_values_never_reach_the_stored_form():
     """Every holder's supplied reference and a supplied block are discarded on input.
 
-    A merge that re-validates a served dump (as the store's publication paths
-    do) would otherwise write the derived fields into storage.
+    A caller supplying derived fields cannot change the stored evidence.
     """
     stored = _stored()
     forged_ref = "sha256:" + "1" * 64
@@ -342,10 +380,52 @@ async def test_embedding_increments_and_rewrite_invalidation_store_no_derived_fi
     assert raw["passage_embeddings"]["identity"]["configuration"] == {"shared": True}
     assert _no_derived_fields(raw)
 
+    assert raw["projection"]["generation"] == attempt
     await store.index_chunks(doc.id, chunks)
     raw = await _raw_coverage(pg_pool, doc.id)
+    assert raw["projection"]["generation"] > attempt
     assert raw["projection"]["limitations"] == ["artifact_rewritten_without_coverage_evidence"]
     assert raw["projection"].get("identity") is None
     # An identity survives the rewrite, so a served dump would carry the block.
     assert raw["inspection"]["identity"]["configuration"] == {"shared": True}
     assert _no_derived_fields(raw)
+
+
+def test_served_markdown_size():
+    assert len(ProcessingCoverage.model_validate(_stored()).model_dump_json().encode()) <= 4500
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+async def test_publication_preserves_other_configurations(backend, pg_pool, postgres_graph_store):
+    from sage.adapters.stubs import StubContentStore, StubGraphStore
+
+    if backend == "memory":
+        graph = StubGraphStore()
+        store = StubContentStore()
+        store.bind_processing_store(graph)
+    else:
+        graph = postgres_graph_store
+        store = PostgresContentStore(pg_pool)
+    doc = _doc(1)
+    await graph.insert_document(doc)
+    attempt = await store.begin_processing_attempt(doc.id)
+
+    def dimension(label):
+        return CoverageDimension(
+            scope="limited",
+            identity=ProcessingIdentity(
+                source_hash=doc.source_content_hash,
+                adapter="markdown:1",
+                policy="coverage-v1",
+                configuration={"name": label},
+                tokenization="unknown",
+            ),
+        )
+
+    assert await store.publish_processing(doc.id, attempt, {"inspection": dimension("first")})
+    assert await store.publish_processing(
+        doc.id, attempt, {"source_retention": dimension("second")}
+    )
+    current = (await graph.get_document(doc.id)).processing_coverage
+    assert current.inspection.identity.configuration == {"name": "first"}
+    assert current.source_retention.identity.configuration == {"name": "second"}

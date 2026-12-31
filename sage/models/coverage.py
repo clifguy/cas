@@ -3,7 +3,7 @@
 import hashlib
 import json
 from copy import deepcopy
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -14,6 +14,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 BoundedText = Annotated[str, Field(min_length=1, max_length=512)]
 CoverageHash = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
@@ -103,13 +104,9 @@ class ProcessingIdentity(CoverageModel):
     source_hash: CoverageHash = Field(description="Source hash.")
     adapter: BoundedText = Field(description="Adapter.")
     policy: BoundedText = Field(description="Policy.")
-    configuration: dict = Field(
+    configuration: SkipJsonSchema[dict] = Field(
         max_length=PROCESSING_CONFIGURATION_MAX_KEYS,
-        description=(
-            "Deprecated: read the configuration from the coverage object's configurations "
-            "block through the holder's configuration_ref. Removal may ship from 2027-01-04."
-        ),
-        json_schema_extra={"deprecated": True},
+        description="Stored configuration, served through the holder's configuration_ref.",
     )
     tokenization: BoundedText = Field(description="Tokenization.")
 
@@ -334,14 +331,15 @@ class CoverageDimension(CoverageModel):
         return self
 
 
-DIMENSIONS = (
+DimensionName = Literal[
     "source_retention",
     "inspection",
     "projection",
     "keyword_indexing",
     "passage_embeddings",
     "abstraction_evidence",
-)
+]
+DIMENSIONS: tuple[DimensionName, ...] = get_args(DimensionName)
 
 
 class AbstractionQuality(CoverageModel):
@@ -523,7 +521,7 @@ class ProcessingCoverage(CoverageModel):
                 continue
             ref = canonical_configuration_hash(identity.configuration)
             rendered[_DERIVED_REF] = ref
-            served = rendered.get("identity", {}).get("configuration", identity.configuration)
+            served = rendered.get("identity", {}).pop("configuration", identity.configuration)
             block.setdefault(ref, served)
         if block:
             data[_DERIVED_BLOCK] = block
@@ -556,3 +554,53 @@ def has_empty_readable_projection(coverage: ProcessingCoverage) -> bool:
     """Whether recorded coverage says the projection holds no readable text."""
     evidence = coverage.abstraction_evidence
     return evidence.scope == "not_applicable" and EMPTY_READABLE_PROJECTION in evidence.limitations
+
+
+class CoverageSummary(CoverageModel):
+    """Processing status on a light document row."""
+
+    attempt: int = Field(ge=0, description="Processing attempt number.")
+    complete: bool = Field(
+        description=(
+            "True when every dimension is complete or not applicable. "
+            "Describes coverage, not whether processing succeeded."
+        )
+    )
+    limited: list[DimensionName] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Dimensions with limited scope, omitted when empty.",
+    )
+    pending: list[DimensionName] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Dimensions with pending scope, omitted when empty.",
+    )
+    unknown: list[DimensionName] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Dimensions with unknown scope, omitted when empty.",
+    )
+    abstraction_quality: (
+        Literal["recording_generated", "screened_generated", "extractive_fallback", "unavailable"]
+        | None
+    ) = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Abstraction quality mode, omitted when unknown.",
+    )
+
+    @classmethod
+    def from_coverage(cls, coverage: ProcessingCoverage) -> "CoverageSummary":
+        groups: dict[str, list[DimensionName]] = {"limited": [], "pending": [], "unknown": []}
+        for name in DIMENSIONS:
+            scope = getattr(coverage, name).scope
+            if scope in groups:
+                groups[scope].append(name)
+        mode = coverage.abstraction_quality.mode
+        return cls(
+            attempt=coverage.attempt,
+            complete=not any(groups.values()),
+            abstraction_quality=None if mode == "unknown" else mode,
+            **groups,
+        )

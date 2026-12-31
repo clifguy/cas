@@ -130,7 +130,7 @@ async def test_a_document_keeps_the_split_it_was_stored_with(copies, monkeypatch
     await execute(
         rebuilt,
         "UPDATE documents SET processing_coverage=%s WHERE id=%s",
-        Jsonb(coverage.model_dump(mode="json")),
+        Jsonb(coverage.storage_dump()),
         ALPHA,
     )
     await execute(rebuilt, "UPDATE chunks SET content=%s", "marsh\n\nwren")

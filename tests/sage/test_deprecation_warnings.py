@@ -78,36 +78,9 @@ CORE_SPEC = Path(__file__).parents[2] / "docs/fs/sage/sage_core_api.openapi.yaml
 # ---------------------------------------------------------------------------
 
 
-def test_the_shipped_registry_is_valid_and_holds_its_declared_forms() -> None:
+def test_the_shipped_registry_is_valid_and_empty() -> None:
     validate_registry(deprecations.DEPRECATIONS)
-    assert {
-        (d.operation, d.form, d.parameter, d.value, d.field) for d in deprecations.DEPRECATIONS
-    } == {
-        (
-            "search",
-            DeprecatedForm.RESPONSE_FIELD,
-            None,
-            None,
-            "DocumentSummaryLight.processing_coverage",
-        ),
-        (
-            "list_pending_metadata",
-            DeprecatedForm.RESPONSE_FIELD,
-            None,
-            None,
-            "DocumentSummaryLight.processing_coverage",
-        ),
-        *(
-            (
-                operation,
-                DeprecatedForm.RESPONSE_FIELD,
-                None,
-                None,
-                "ProcessingIdentity.configuration",
-            )
-            for operation in deprecations.COVERAGE_OPERATIONS
-        ),
-    }
+    assert deprecations.DEPRECATIONS == ()
 
 
 def test_every_warning_carrier_is_a_published_operation() -> None:
@@ -124,24 +97,24 @@ def test_every_warning_carrier_is_a_published_operation() -> None:
     )
 
 
-LIGHT_COVERAGE = Deprecation(
+LIGHT_TITLE = Deprecation(
     operation="search",
     form=DeprecatedForm.RESPONSE_FIELD,
-    field="DocumentSummaryLight.processing_coverage",
-    replacement="coverage_summary",
+    field="DocumentSummaryLight.title",
+    replacement="document title",
     earliest_adaptation=EARLIEST,
 )
-LIGHT_COVERAGE_WARNING = (
-    "Deprecated: the DocumentSummaryLight.processing_coverage response field is deprecated; "
-    "use coverage_summary instead. The change may ship from 2027-01-15."
+LIGHT_TITLE_WARNING = (
+    "Deprecated: the DocumentSummaryLight.title response field is deprecated; "
+    "use document title instead. The change may ship from 2027-01-15."
 )
 
 
 def test_a_response_field_deprecation_warns_only_when_the_response_carries_it(registry) -> None:
     """Judged on the components the response carries, never on the request."""
-    registry(LIGHT_COVERAGE)
+    registry(LIGHT_TITLE)
 
-    assert response_field_warnings("search", {"DocumentSummaryLight"}) == [LIGHT_COVERAGE_WARNING]
+    assert response_field_warnings("search", {"DocumentSummaryLight"}) == [LIGHT_TITLE_WARNING]
     assert response_field_warnings("search", {"DocumentSummary"}) == []
     assert response_field_warnings("search", set()) == []
     assert response_field_warnings("list_pending_metadata", {"DocumentSummaryLight"}) == []
@@ -267,7 +240,7 @@ def test_a_format_deprecation_warns_only_on_a_value_of_that_format(registry) -> 
                 DeprecatedForm.RESPONSE_FIELD,
                 "x",
                 EARLIEST,
-                field="DocumentSummaryLight.processing_coverage",
+                field="DocumentSummaryLight.title",
             ),
             "'ingest_document' reports no DocumentSummaryLight component",
         ),

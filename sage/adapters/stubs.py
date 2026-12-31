@@ -325,7 +325,7 @@ class StubContentStore(ContentStore):
                 )
         coverage = ProcessingCoverage.model_validate(
             {
-                **doc.processing_coverage.model_dump(),
+                **doc.processing_coverage.storage_dump(),
                 **{
                     name: {**value.model_dump(), "generation": attempt}
                     for name, value in dimensions.items()

@@ -40,7 +40,11 @@ def _assert_inspection(document, expected):
     ref = served.pop("configuration_ref", None)
     assert served == {k: v for k, v in expected.items() if k != "configuration_ref"}
     if served.get("identity"):
-        assert ref == canonical_configuration_hash(served["identity"]["configuration"])
+        assert "configuration" not in served["identity"]
+        assert ref == expected["configuration_ref"]
+        assert ref == canonical_configuration_hash(
+            document["processing_coverage"]["configurations"][ref]
+        )
     assert expected["selection_summary"]["boundary"]
     assert expected["selection_summary"]["selected_inputs"] > 0
     assert expected["selection_summary"]["selected_tokens"] > 0
@@ -62,7 +66,11 @@ async def test_catalog_and_pending_variants_preserve_selection(
     assert len(rows) == 1
     document = rows[0].get("document", rows[0])
     assert document["id"] == doc_id
-    _assert_inspection(document, expected)
+    if response_mode == "light":
+        assert "inspection" in document["coverage_summary"]["limited"]
+        assert "processing_coverage" not in document
+    else:
+        _assert_inspection(document, expected)
 
 
 async def test_traverse_preserves_reached_document_selection(
@@ -124,9 +132,15 @@ async def test_mutation_response_variants_preserve_or_deliberately_omit_selectio
     assert row["document_id"] == doc_id
     persisted = await app.state.vault_registry[vault_id].graph_store.get_document(doc_id)
     # A bare dimension dump has no coverage object to name a shared entry in.
-    assert persisted.processing_coverage.inspection.model_dump(mode="json") == {
-        k: v for k, v in expected.items() if k != "configuration_ref"
-    }
+    assert (
+        canonical_configuration_hash(
+            persisted.processing_coverage.inspection.identity.configuration
+        )
+        == expected["configuration_ref"]
+    )
+    assert persisted.processing_coverage.inspection.model_dump(
+        mode="json", exclude={"identity": {"configuration"}}
+    ) == {k: v for k, v in expected.items() if k != "configuration_ref"}
     if response_mode == "light":
         assert row.get("document") is None
         assert "processing_coverage" not in row
@@ -179,15 +193,16 @@ async def test_actual_mcp_ingest_reports_its_established_selection(
     assert inspection["scope"] == "limited"
     assert inspection["generation"] > 0
     assert inspection["identity"]["tokenization"] == "utf8-byte-tokens:1"
-    assert inspection["identity"]["configuration"]["selection"]["max_values"] == 2
+    assert "configuration" not in inspection["identity"]
+    configuration = settled["processing_coverage"]["configurations"][
+        inspection["configuration_ref"]
+    ]
+    assert configuration["selection"]["max_values"] == 2
     assert summary["outcome"] == "limited"
     assert 0 < summary["selected_inputs"] <= 2
     assert 0 < summary["selected_tokens"] <= 64
     assert summary["boundary"]
     persisted = await app.state.vault_registry[vault_id].graph_store.get_document(body["id"])
-    ref = inspection.pop("configuration_ref")
-    assert (
-        settled["processing_coverage"]["configurations"][ref]
-        == (inspection["identity"]["configuration"])
-    )
+    assert inspection.pop("configuration_ref") == canonical_configuration_hash(configuration)
+    inspection["identity"]["configuration"] = configuration
     assert persisted.processing_coverage.inspection.model_dump(mode="json") == inspection

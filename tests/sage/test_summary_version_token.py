@@ -348,6 +348,8 @@ def test_a_summary_built_without_a_token_is_refused(model):
         "lifecycle_status": "active",
         "source_type": "markdown",
     }
+    if model is DocumentSummaryLight:
+        fields["coverage_summary"] = {"attempt": 1, "complete": True}
     assert model(**fields, version_token="7").version_token == "7"
     with pytest.raises(ValidationError) as refused:
         model(**fields)

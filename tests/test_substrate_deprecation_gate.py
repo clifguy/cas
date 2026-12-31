@@ -67,6 +67,52 @@ def _follows(release: str = "3.1", pointer: str = LIMIT) -> list[dict[str, str]]
     return [{"release": release, "surface": "sage_core_api", "pointer": pointer}]
 
 
+def _waived() -> dict[str, Any]:
+    return {**_follows()[0], "notice_waiver": {"reason": "Owner approved earlier withdrawal."}}
+
+
+@pytest.mark.parametrize("waiver", [{}, {"reason": "  "}, {"reason": "ok", "other": True}])
+def test_schema_rejects_invalid_notice_waivers(
+    validator: jsonschema.Draft202012Validator, waiver: dict[str, Any]
+) -> None:
+    record = _adaptation(follows_deprecation=[{**_follows()[0], "notice_waiver": waiver}])
+    assert any(
+        list(error.path)[:3] == ["follows_deprecation", 0, "notice_waiver"]
+        for error in validator.iter_errors(record)
+    )
+
+
+def _announced_repo(tmp_path: Path, age: int, *, paired: bool = False) -> SubstrateRepo:
+    target = {**DEPRECATION["deprecates"][0], "earliest_adaptation": "2026-12-15"}
+    targets = [target]
+    if paired:
+        targets.append({**target, "pointer": f"{LIMIT}/schema/default", "value": 10})
+    repo = _deprecated_repo(tmp_path, age=age, deprecation={**DEPRECATION, "deprecates": targets})
+    repo.edit_yaml(CORE_SPEC, _remove_limit)
+    refs = [_waived()]
+    if paired:
+        refs.extend(_follows(pointer=targets[1]["pointer"]))
+    repo.add_record("remove-limit", **_adaptation(follows_deprecation=refs))
+    return repo
+
+
+def test_a_waiver_sets_aside_the_announced_date(tmp_path: Path) -> None:
+    assert not _check(_announced_repo(tmp_path, 30)).errors
+
+
+def test_a_waiver_never_shortens_the_thirty_days(tmp_path: Path) -> None:
+    result = _check(_announced_repo(tmp_path, 29))
+    assert len(result.errors) == 1
+    assert "may ship no sooner than 2026-12-02" in result.errors[0]
+
+
+def test_a_waiver_covers_only_its_own_entry(tmp_path: Path) -> None:
+    result = _check(_announced_repo(tmp_path, 30, paired=True))
+    assert len(result.errors) == 1
+    assert f"{LIMIT}/schema/default," in result.errors[0]
+    assert "may ship no sooner than 2026-12-15" in result.errors[0]
+
+
 def _mark_limit(spec: dict[str, Any]) -> None:
     spec["paths"]["/things"]["get"]["parameters"][0]["deprecated"] = True
 
@@ -141,6 +187,7 @@ def validator() -> jsonschema.Draft202012Validator:
     "record",
     [
         DEPRECATION,
+        _adaptation(follows_deprecation=[_waived()]),
         _adaptation(follows_deprecation=_follows()),
         _adaptation(exemption={"kind": "never-served", "reason": "Never implemented."}),
         {
@@ -150,7 +197,7 @@ def validator() -> jsonschema.Draft202012Validator:
             ],
         },
     ],
-    ids=["deprecates", "follows", "exemption", "deprecated-default"],
+    ids=["deprecates", "waiver", "follows", "exemption", "deprecated-default"],
 )
 def test_schema_accepts_the_deprecation_fields(
     validator: jsonschema.Draft202012Validator, record: dict[str, Any]

@@ -558,6 +558,27 @@ def _renderings(instance: BaseModel) -> tuple[tuple[str, dict], ...]:
     route performs.
     """
     from sage.api.wire_route import render_response
+    from sage.models.coverage import (
+        AbstractionQuality,
+        CoverageDimension,
+        ProcessingCoverage,
+        ProcessingIdentity,
+    )
+
+    if isinstance(instance, ProcessingIdentity):
+        # A standalone identity dump feeds storage and accounting. Both
+        # published identity paths go through the coverage serializer.
+        coverage = ProcessingCoverage(
+            projection=CoverageDimension(scope="limited", identity=instance),
+            abstraction_quality=AbstractionQuality(
+                mode="recording_generated", policy="test", generation=1, identity=instance
+            ),
+        )
+        return tuple(
+            (f"{arm}/{holder}", body[holder]["identity"])
+            for arm, body in _renderings(coverage)
+            for holder in ("projection", "abstraction_quality")
+        )
 
     return (
         ("mcp", _serialize(instance)),

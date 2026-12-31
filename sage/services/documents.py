@@ -347,7 +347,10 @@ class DocumentsService:
         if include_content and is_binary:
             raise BinaryContentRefusedError(document_id, doc.source_type)
 
-        response = DocumentWithContent(**doc.model_dump())
+        # Keep the typed coverage. Its served form omits stored identity fields.
+        response = DocumentWithContent(
+            **{name: getattr(doc, name) for name in Document.model_fields}
+        )
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
 
         if include_content or write_to_path:

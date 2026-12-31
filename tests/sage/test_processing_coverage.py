@@ -15,7 +15,9 @@ async def test_legacy_and_terminal_records_have_unknown_coverage(postgres_graph_
     assert "processing_coverage" in type(read).model_fields
     assert read.processing_coverage.source_retention.scope == "unknown"
     assert read.processing_coverage.projection.scope == "unknown"
-    assert DocumentSummaryLight.from_document(read).processing_coverage == read.processing_coverage
+    from sage.models.coverage import DIMENSIONS
+
+    assert DocumentSummaryLight.from_document(read).coverage_summary.unknown == list(DIMENSIONS)
     assert DocumentSummary.from_document(read).processing_coverage == read.processing_coverage
 
 
@@ -677,3 +679,70 @@ async def test_failed_recompute_preserves_prior_projection_and_abstract(
     assert [
         c.content for c in await ingestion_service._content_store.get_all_chunks(original.id)
     ] == [c.content for c in old_chunks]
+
+
+@pytest.mark.parametrize(
+    ("scopes", "expected"),
+    [
+        (["complete"] * 6, {"complete": True}),
+        (["complete"] * 5 + ["not_applicable"], {"complete": True}),
+        (["complete"] * 5 + ["pending"], {"complete": False, "pending": ["abstraction_evidence"]}),
+        (
+            ["limited", "pending", "unknown", "limited", "complete", "not_applicable"],
+            {
+                "complete": False,
+                "limited": ["source_retention", "keyword_indexing"],
+                "pending": ["inspection"],
+                "unknown": ["projection"],
+            },
+        ),
+        (
+            ["unknown"] * 6,
+            {
+                "complete": False,
+                "unknown": [
+                    "source_retention",
+                    "inspection",
+                    "projection",
+                    "keyword_indexing",
+                    "passage_embeddings",
+                    "abstraction_evidence",
+                ],
+            },
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "mode",
+    ["unknown", "recording_generated", "screened_generated", "extractive_fallback", "unavailable"],
+)
+def test_compact_summary(scopes, expected, mode):
+    from sage.models.coverage import DIMENSIONS, CoverageSummary, ProcessingCoverage
+
+    quality = (
+        {}
+        if mode == "unknown"
+        else dict(
+            mode=mode,
+            identity=_identity(),
+            generation=1,
+            policy="policy",
+            checks=["check"],
+            calibration_refs={"check": "a" * 64},
+        )
+    )
+    dimensions = {
+        name: dict(
+            scope=scope, identity=_identity(), unknown_remainder=False, limitations=["bounded"]
+        )
+        if scope in ("limited", "complete")
+        else dict(scope=scope)
+        for name, scope in zip(DIMENSIONS, scopes, strict=True)
+    }
+    coverage = ProcessingCoverage(attempt=7, abstraction_quality=quality, **dimensions)
+    actual = CoverageSummary.from_coverage(coverage).model_dump(mode="json")
+    assert actual == {
+        "attempt": 7,
+        **expected,
+        **({"abstraction_quality": mode} if mode != "unknown" else {}),
+    }

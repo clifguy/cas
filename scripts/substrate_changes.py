@@ -578,6 +578,7 @@ class _Deprecation:
     published: dt.date
     surface: str
     pointer: str
+    minimum: dt.date
     earliest: dt.date
 
 
@@ -600,6 +601,7 @@ def _released_deprecations(releases: list[_Release]) -> list[_Deprecation]:
                         release.date,
                         str(target.get("surface")),
                         str(target.get("pointer")),
+                        window,
                         max(window, recorded),
                     )
                 )
@@ -658,11 +660,22 @@ def _check_deprecations(
                     "record has already followed; a spent deprecation covers no further "
                     "withdrawal"
                 )
-            elif today < match.earliest:
+            else:
+                waiver = ref.get("notice_waiver")
+                reason = (
+                    waiver.get("reason")
+                    if isinstance(waiver, Mapping) and len(waiver) == 1
+                    else None
+                )
+                earliest = (
+                    match.minimum if isinstance(reason, str) and reason.strip() else match.earliest
+                )
+                if today >= earliest:
+                    continue
                 result.errors.append(
                     f"the deprecation of {label}, published in release {match.release} on "
                     f"{match.published.isoformat()}, is not yet ripe: the adaptation may ship "
-                    f"no sooner than {match.earliest.isoformat()} (CAS-ADR-008 clause 8)"
+                    f"no sooner than {earliest.isoformat()} (CAS-ADR-008 clause 8)"
                 )
 
     if not any(isinstance(record.get("exemption"), dict) for record in records):

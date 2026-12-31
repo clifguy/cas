@@ -2241,10 +2241,10 @@ class TestSageDiscoverCatalog:
             "version_token",
             "doc_type",
             "tier3_metadata",
-            "processing_coverage",
+            "coverage_summary",
         }
         for row in degraded["results"]:
-            assert row["document"]["processing_coverage"]["projection"]["scope"] == "unknown"
+            assert row["document"]["coverage_summary"]["unknown"].count("projection") == 1
             assert set(row["document"]) <= light_keys, (
                 f"degraded row carries fields outside the light shape: "
                 f"{set(row['document']) - light_keys}"

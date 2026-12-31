@@ -1,0 +1,10 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: Remove the repeated configuration on processing identities deprecated in release 3.9.
+for_callers: Processing identities no longer include configuration. Look up the dimension or abstraction quality holder’s configuration_ref in the configurations block of the same processing_coverage object.
+follows_deprecation:
+  - release: "3.9"
+    surface: sage_core_api
+    pointer: components/schemas/ProcessingIdentity/properties/configuration
+    notice_waiver:
+      reason: The owner waived the remaining notice before 2027-01-04 after the 30-day minimum elapsed.

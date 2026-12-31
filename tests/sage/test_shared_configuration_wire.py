@@ -1,28 +1,8 @@
-"""Every response carrying a processing identity warns that its configuration is deprecated.
-
-A processing identity's own ``configuration`` is deprecated in favour of the
-coverage object's shared ``configurations`` block (CAS-ADR-008 clause 8,
-CAS-ADR-059). Each operation whose response can carry coverage warns the caller,
-on REST and MCP alike, whenever the response actually holds an established
-identity, and stays silent otherwise.
-
-Anti-coincidental-pass discipline:
-
-* Each read, export, catalog, pending, traverse and write operation runs against
-  a document with published evidence and against a control that carries no
-  configured identity: a document published with identity-free evidence (so it
-  has a projection to read or export), or one with only legacy unknown
-  coverage. A service that always warns fails the control arm. Ingest has no
-  wire control, because an ingested document always establishes an identity;
-  its control is the service-level arm over carried coverage alone.
-* The expected warning is a literal string, found under a ``warnings`` key of the
-  response, on both surfaces.
-* The download URL and download recipe arms each pair a carrying document with
-  one whose coverage holds no identity.
-"""
+"""Coverage configurations travel by reference on every response surface."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -33,21 +13,41 @@ from httpx import ASGITransport, AsyncClient
 from sage.app import create_app
 from sage.mcp_server import build_partitioned_server
 from sage.models.coverage import CoverageDimension, ProcessingCoverage
-from sage.services.deprecations import coverage_warnings
+from sage.services import deprecations
+from sage.services.deprecations import COVERAGE_OPERATIONS, coverage_warnings
 from tests.sage.test_processing_coverage import _chunks, _doc, _evidence
 from tests.sage.test_validation_envelope_parity import vault_services as _shared_services
 
 vault_services = _shared_services
 
 VAULT = "test_vault"
-WARNING = (
-    "Deprecated: the ProcessingIdentity.configuration response field is deprecated; use the "
-    "processing_coverage configurations block, through each identity holder's "
-    "configuration_ref instead. The change may ship from 2027-01-04."
-)
 COVERED = _doc(1).id
 LEGACY = _doc(2).id
 UNCONFIGURED = _doc(3).id
+
+SAMPLES = tuple(
+    deprecations.Deprecation(
+        operation=operation,
+        form=deprecations.DeprecatedForm.RESPONSE_FIELD,
+        field="ProcessingIdentity.tokenization",
+        replacement="another field",
+        earliest_adaptation=dt.date(2027, 1, 15),
+    )
+    for operation in COVERAGE_OPERATIONS
+)
+SAMPLE_WARNING = SAMPLES[0].warning()
+
+
+@pytest.fixture(autouse=True, params=[(), SAMPLES], ids=["no_deprecation", "sample_deprecation"])
+def registered(request, monkeypatch) -> tuple[deprecations.Deprecation, ...]:
+    """Run each case with an empty registry and with an identity field deprecated.
+
+    The registered sample shows that every surface still delivers a response-field
+    warning exactly when its response carries an identity.
+    """
+    deprecations.validate_registry(request.param)
+    monkeypatch.setattr(deprecations, "DEPRECATIONS", request.param)
+    return request.param
 
 
 def _decode(result) -> dict:
@@ -67,8 +67,30 @@ def _warnings(body: object) -> Iterator[str]:
             yield from _warnings(item)
 
 
-def _identity_warnings(body: object) -> list[str]:
-    return [w for w in _warnings(body) if "ProcessingIdentity" in w]
+def _check_shared(body: dict, expected: bool) -> None:
+    from sage.models.coverage import DIMENSIONS, canonical_configuration_hash
+
+    owed = [SAMPLE_WARNING] if expected and deprecations.DEPRECATIONS else []
+    assert [w for w in _warnings(body) if w.startswith("Deprecated:")] == owed
+
+    def configurations(value):
+        if isinstance(value, dict):
+            if "processing_coverage" in value:
+                coverage = value["processing_coverage"]
+                for key in (*DIMENSIONS, "abstraction_quality"):
+                    holder = coverage.get(key, {})
+                    if holder.get("identity"):
+                        assert "configuration" not in holder["identity"]
+                        ref = holder["configuration_ref"]
+                        assert canonical_configuration_hash(coverage["configurations"][ref]) == ref
+                        yield ref
+            for child in value.values():
+                yield from configurations(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from configurations(child)
+
+    assert bool(list(configurations(body))) is expected
 
 
 async def _seed(services) -> None:
@@ -128,30 +150,35 @@ def _document_reads(doc_id: str, tmp_path) -> dict:
 @pytest.mark.parametrize(
     "operation", ["get_document", "read_projection", "read_section", "list_headings"]
 )
-async def test_document_reads_warn_only_when_an_identity_is_carried(
+async def test_document_reads_serve_configurations_by_reference(
     vault_services, operation, tmp_path
 ):
     await _seed(vault_services)
 
     args, rest = _document_reads(COVERED, tmp_path)[operation]
     for body in await _both(vault_services, operation, args, rest):
-        assert _identity_warnings(body) == [WARNING], operation
+        _check_shared(body, True)
+        if operation == "get_document":
+            from sage.models.wire import to_wire
+
+            stored = await vault_services.graph_store.get_document(COVERED)
+            assert body["processing_coverage"] == to_wire(stored.processing_coverage)
         assert body["processing_coverage"]["configurations"], operation
 
     args, rest = _document_reads(UNCONFIGURED, tmp_path)[operation]
     for body in await _both(vault_services, operation, args, rest):
         assert "processing_coverage" in body, operation
-        assert _identity_warnings(body) == [], operation
+        _check_shared(body, False)
 
 
-async def test_a_projection_written_to_disk_warns_only_when_an_identity_is_carried(
+async def test_a_projection_written_to_disk_uses_shared_configurations(
     vault_services,
 ):
-    """The write-to-path delivery of read_projection (an MCP-only arm) warns too."""
+    """The write-to-path delivery of read_projection (an MCP-only arm) uses references too."""
     await _seed(vault_services)
     root = Path(vault_services.config.vault.storage_root).expanduser().resolve()
     server = build_partitioned_server("sage")
-    for doc_id, expected in ((COVERED, [WARNING]), (UNCONFIGURED, [])):
+    for doc_id, expected in ((COVERED, True), (UNCONFIGURED, False)):
         target = root / f"projection-{doc_id}.md"
         body = _decode(
             await server.call_tool(
@@ -161,14 +188,14 @@ async def test_a_projection_written_to_disk_warns_only_when_an_identity_is_carri
         )
         assert body.get("written_to"), body
         assert target.exists(), doc_id
-        assert _identity_warnings(body) == expected, doc_id
+        _check_shared(body, expected)
 
 
-async def test_export_projection_warns(vault_services, tmp_path):
+async def test_export_projection_shares_configurations(vault_services, tmp_path):
     await _seed(vault_services)
     for name, doc_id, expected in (
-        ("covered", COVERED, [WARNING]),
-        ("unconfigured", UNCONFIGURED, []),
+        ("covered", COVERED, True),
+        ("unconfigured", UNCONFIGURED, False),
     ):
         root = Path(vault_services.config.vault.storage_root).expanduser().resolve()
         outputs = [root / f"{name}-mcp.md", root / f"{name}-rest.md"]
@@ -188,10 +215,10 @@ async def test_export_projection_warns(vault_services, tmp_path):
         assert response.status_code == 200, response.text
         bodies.append(response.json())
         for body in bodies:
-            assert _identity_warnings(body) == expected, name
+            _check_shared(body, expected)
 
 
-async def test_search_and_pending_pages_warn(vault_services):
+async def test_search_and_pending_pages_share_configurations(vault_services):
     await _seed(vault_services)
     search = await _both(
         vault_services,
@@ -208,7 +235,7 @@ async def test_search_and_pending_pages_warn(vault_services):
         lambda c: c.get(f"/sage_vaults/{VAULT}/pending-metadata", params={"response_mode": "full"}),
     )
     for body in (*search, *pending):
-        assert _identity_warnings(body) == [WARNING]
+        _check_shared(body, True)
 
 
 async def test_search_and_pending_pages_without_identities_do_not_warn(vault_services):
@@ -230,10 +257,10 @@ async def test_search_and_pending_pages_without_identities_do_not_warn(vault_ser
     assert all(body["results"] for body in search)
     assert all(body["items"] for body in pending)
     for body in (*search, *pending):
-        assert _identity_warnings(body) == []
+        _check_shared(body, False)
 
 
-async def test_traverse_warns_when_a_node_carries_an_identity(vault_services):
+async def test_traverse_shares_node_configurations(vault_services):
     await _seed(vault_services)
     server = build_partitioned_server("sage")
     for source, target in ((LEGACY, COVERED), (COVERED, LEGACY)):
@@ -256,7 +283,7 @@ async def test_traverse_warns_when_a_node_carries_an_identity(vault_services):
         )
         assert created["success_count"] == 1, created
 
-    for start, expected in ((LEGACY, [WARNING]), (COVERED, [])):
+    for start, expected in ((LEGACY, True), (COVERED, False)):
         request = {
             "start_id": start,
             "edge_type": "references",
@@ -270,12 +297,12 @@ async def test_traverse_warns_when_a_node_carries_an_identity(vault_services):
             lambda c, request=request: c.post(f"/sage_vaults/{VAULT}/traverse", json=request),
         ):
             assert body["nodes"], start
-            assert _identity_warnings(body) == expected, start
+            _check_shared(body, expected)
 
 
-async def test_metadata_and_lifecycle_writes_warn_per_item(vault_services):
+async def test_metadata_and_lifecycle_writes_share_configurations_per_item(vault_services):
     await _seed(vault_services)
-    for doc_id, expected in ((COVERED, [WARNING]), (LEGACY, [])):
+    for doc_id, expected in ((COVERED, True), (LEGACY, False)):
         metadata = {"items": [{"document_id": doc_id, "title": "Patched"}]}
         for body in await _both(
             vault_services,
@@ -284,7 +311,7 @@ async def test_metadata_and_lifecycle_writes_warn_per_item(vault_services):
             lambda c, metadata=metadata: c.post(f"/sage_vaults/{VAULT}/metadata", json=metadata),
         ):
             assert body["results"][0]["status"] == "success", body
-            assert _identity_warnings(body["results"][0]) == expected, doc_id
+            _check_shared(body["results"][0], expected)
 
         lifecycle = {
             "items": [{"document_id": doc_id, "action": "archive"}],
@@ -299,10 +326,10 @@ async def test_metadata_and_lifecycle_writes_warn_per_item(vault_services):
             ),
         ):
             assert body["results"][0]["status"] == "success", body
-            assert _identity_warnings(body["results"][0]) == expected, doc_id
+            _check_shared(body["results"][0], expected)
 
 
-async def test_ingest_warns_for_its_established_source_retention(vault_services, tmp_path):
+async def test_ingest_shares_source_retention_configuration(vault_services, tmp_path):
     root = Path(vault_services.config.vault.storage_root).expanduser()
     source = root / "fresh.md"
     source.write_text("# Fresh\n\nBody text.\n")
@@ -314,37 +341,22 @@ async def test_ingest_warns_for_its_established_source_retention(vault_services,
         )
     )
     assert body["processing_coverage"]["source_retention"]["scope"] == "complete", body
-    assert _identity_warnings(body) == [WARNING]
+    _check_shared(body, True)
 
 
-@pytest.mark.parametrize(
-    "operation",
-    [
-        "search",
-        "list_pending_metadata",
-        "ingest_document",
-        "update_metadata",
-        "update_lifecycles",
-        "get_document",
-        "get_document_download_url",
-        "traverse",
-        "export_projection",
-        "read_projection",
-        "read_section",
-        "list_headings",
-    ],
-)
-async def test_every_coverage_operation_warns_from_carried_coverage_alone(
-    vault_services, operation
+@pytest.mark.parametrize("operation", COVERAGE_OPERATIONS)
+async def test_every_coverage_operation_warns_only_for_a_registered_identity_field(
+    vault_services, operation, registered
 ):
     await _seed(vault_services)
     covered = (await vault_services.graph_store.get_document(COVERED)).processing_coverage
-    assert coverage_warnings(operation, covered) == [WARNING]
+    owed = [SAMPLE_WARNING] if registered else []
+    assert coverage_warnings(operation, covered) == owed
     assert coverage_warnings(operation, ProcessingCoverage()) == []
-    assert coverage_warnings(operation, [{"x": covered}]) == [WARNING]
+    assert coverage_warnings(operation, [{"x": covered}]) == owed
 
 
-async def test_download_url_warns_only_when_an_identity_is_carried(vault_services, monkeypatch):
+async def test_download_url_uses_shared_configurations(vault_services, monkeypatch):
     import sage.mcp_init
 
     class _UrlStore:
@@ -359,13 +371,13 @@ async def test_download_url_warns_only_when_an_identity_is_carried(vault_service
     app = create_app(config=vault_services.config)
     app.state.vault_registry = {VAULT: vault_services}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for doc_id, expected in ((COVERED, [WARNING]), (LEGACY, [])):
+        for doc_id, expected in ((COVERED, True), (LEGACY, False)):
             response = await client.get(f"/sage_vaults/{VAULT}/documents/{doc_id}/download-url")
             assert response.status_code == 200, response.text
-            assert _identity_warnings(response.json()) == expected, doc_id
+            _check_shared(response.json(), expected)
 
 
-async def test_download_recipes_warn_for_the_coverage_they_carry(vault_services):
+async def test_download_recipes_share_configurations(vault_services):
     import sage.mcp_init
 
     await _seed(vault_services)
@@ -396,10 +408,10 @@ async def test_download_recipes_warn_for_the_coverage_they_carry(vault_services)
     try:
         target = "/caller/elsewhere/out.md"
         for tool, doc_id, expected in (
-            ("get_document", ingested["id"], [WARNING]),
-            ("get_document", control.id, []),
-            ("read_projection", COVERED, [WARNING]),
-            ("read_projection", UNCONFIGURED, []),
+            ("get_document", ingested["id"], True),
+            ("get_document", control.id, False),
+            ("read_projection", COVERED, True),
+            ("read_projection", UNCONFIGURED, False),
         ):
             body = _decode(
                 await server.call_tool(
@@ -408,7 +420,7 @@ async def test_download_recipes_warn_for_the_coverage_they_carry(vault_services)
                 )
             )
             assert body.get("status") == "download_required", (tool, doc_id, body)
-            assert _identity_warnings(body) == expected, (tool, doc_id)
+            _check_shared(body, expected)
     finally:
         sage.mcp_init.set_stack_config(saved)
         reset_transfer_store()
