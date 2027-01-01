@@ -38,8 +38,8 @@ param postgresSubnetPrefix string = '10.20.2.0/24'
 @description('Prefix of the subnet that holds private endpoints to other services.')
 param privateEndpointSubnetPrefix string = '10.20.3.0/27'
 
-@description('Log Analytics workspace retention in days.')
-param logAnalyticsRetentionDays int = 30
+@description('Log Analytics workspace retention in days. The record of who calls each operation lives only here, so this has to outlast the notice given before a breaking change.')
+param logAnalyticsRetentionDays int = 60
 
 @description('SKU name of the Azure Container Registry.')
 param acrSku string = 'Basic'

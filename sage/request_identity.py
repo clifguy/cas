@@ -32,6 +32,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sage.models.schemas import AGENT_NAME_PATTERN, AssertedAgent
@@ -46,6 +47,20 @@ request_client: ContextVar[str | None] = ContextVar("sage_request_client", defau
 request_header_agent: ContextVar[str | None] = ContextVar("sage_request_header_agent", default=None)
 _parameter_agent: ContextVar[str | None] = ContextVar("sage_parameter_agent", default=None)
 
+
+@dataclass
+class RecordedCall:
+    """The explicit agent a call named, kept until the call is recorded.
+
+    Each surface notes the argument as the call arrives. A service binds it
+    only around a write, which a call can end without reaching.
+    """
+
+    parameter_agent: str | None = None
+
+
+_recorded_call: ContextVar[RecordedCall | None] = ContextVar("sage_recorded_call", default=None)
+
 # Every contextvar that carries a request's identity. A task that outlives its
 # request clears all of them, so it never writes as the request that started it.
 IDENTITY_VARS: tuple[ContextVar, ...] = (
@@ -53,6 +68,7 @@ IDENTITY_VARS: tuple[ContextVar, ...] = (
     request_client,
     request_header_agent,
     _parameter_agent,
+    _recorded_call,
 )
 
 _AGENT_NAME = re.compile(AGENT_NAME_PATTERN)
@@ -229,6 +245,32 @@ def asserted_agent(agent: str | None) -> Iterator[None]:
         _parameter_agent.reset(binding)
 
 
+@contextmanager
+def recorded_call() -> Iterator[RecordedCall]:
+    """Hold what the call within the block names, for its record."""
+    call = RecordedCall()
+    binding = _recorded_call.set(call)
+    try:
+        yield call
+    finally:
+        _recorded_call.reset(binding)
+
+
+def note_agent_argument(arguments: object) -> None:
+    """Keep the ``agent`` a call's raw arguments name, for the call's record.
+
+    Reads the arguments before anything validates them, so a call refused for
+    another reason is still recorded under the agent it named. A name that is
+    not well formed is the caller's own text and is not kept.
+    """
+    call = _recorded_call.get()
+    if call is None or not isinstance(arguments, Mapping):
+        return
+    agent = arguments.get("agent")
+    if isinstance(agent, str) and _AGENT_NAME.fullmatch(agent):
+        call.parameter_agent = agent
+
+
 def in_request() -> bool:
     """Whether the code is running inside a request the middleware admitted."""
     return request_principal.get() is not None
@@ -244,7 +286,15 @@ def current_agent() -> AssertedAgent | None:
 
     An explicit ``agent`` argument wins over the ``User-Agent`` header.
     """
-    named = _parameter_agent.get()
+    return _asserted(_parameter_agent.get())
+
+
+def recorded_agent(call: RecordedCall) -> AssertedAgent | None:
+    """The asserted agent of a finished call, by the same precedence."""
+    return _asserted(call.parameter_agent)
+
+
+def _asserted(named: str | None) -> AssertedAgent | None:
     if named is not None:
         return AssertedAgent(name=named, source="parameter")
     header = request_header_agent.get()

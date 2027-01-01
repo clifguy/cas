@@ -1162,6 +1162,58 @@ az containerapp job execution show --name "$MAINTENANCE_JOB" --resource-group "$
 az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppSystemLogs_CL | where JobName_s == '$MAINTENANCE_JOB' | where TimeGenerated > ago(2h) | order by TimeGenerated asc | project TimeGenerated, Log_s | take 200" --output table
 ```
 
+### Find who calls an operation
+
+Before removing or changing an operation, find everyone who depends on it. SAGE
+writes one JSON line to standard output for every authenticated operation call,
+in the same shape for the REST API and the MCP tools:
+
+```json
+{"event":"operation_call","operation":"search","surface":"mcp","caller":"<tenant id>:<object id>","client":"<client>","agent":"codex","agent_source":"header","agent_trust":"asserted","outcome":"ok"}
+```
+
+- `operation` is the published name, which is the same on both surfaces. A tool
+  name SAGE does not know is recorded as `unknown_tool`.
+- `caller` comes from the validated token: `<tenant id>:<object id>` for a person
+  and `app:<client id>` for an application.
+- `client` is the application the token was issued to, by its configured name or
+  its client id. It is absent when the token names none.
+- `agent` is what the caller says it is, and nothing verifies it. `agent_source`
+  is `parameter` for an explicit `agent` argument and `header` for the
+  `User-Agent`. All three agent fields are absent when the call names none.
+- `outcome` is `error` for a refusal, a failure or a response that was cut short.
+
+The line never holds arguments, document or vault ids, names, email addresses or
+tokens. These calls leave no line: one whose token was rejected, one to a server
+that runs without authentication, an MCP request too malformed to name a tool
+and its arguments, and the file transfers at `/upload` and `/download`, which
+carry a one-time token instead of an identity. The call that issued the transfer
+token is recorded.
+
+List the callers of each operation by day. The workspace is the
+`logAnalyticsCustomerId` output of the tenant's deployment. Change `ago(60d)` to
+narrow the dates, and add `| where operation == 'search'` before the `summarize`
+to ask about one operation:
+
+```bash
+az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --timespan P60D --analytics-query "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(60d) | where Stream_s == 'stdout' | extend call = parse_json(Log_s) | where tostring(call.event) == 'operation_call' | extend operation = tostring(call.operation), caller = tostring(call.caller), client = tostring(call.client), agent = tostring(call.agent), surface = tostring(call.surface) | summarize calls = count(), errors = countif(tostring(call.outcome) == 'error') by day = startofday(TimeGenerated), operation, caller, client, agent, surface | order by operation asc, day asc, calls desc" --output table
+```
+
+Look a caller up by the id after the colon. Use the first command for a person
+and the second for an application:
+
+```bash
+az ad user show --id "$OBJECT_ID" --query "{name:displayName, signIn:userPrincipalName}" --output table
+az ad sp show --id "$CLIENT_ID" --query "{name:displayName}" --output table
+```
+
+The records live only in the workspace, which keeps logs for 60 days
+(`logAnalyticsRetentionDays` in `infra/modules/foundation.bicep`). An empty
+result says nothing about calls older than that, or from before the release that
+added the records. Azure charges to keep every log in the
+workspace beyond its included period, by volume. A deployment sets the workspace
+to the template's value, so check a longer one set by hand before deploying.
+
 ### Recompute older document readings
 
 Choose `recompute` in the hosted maintenance workflow. Name the vault twice,

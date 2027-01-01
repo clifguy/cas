@@ -7,10 +7,12 @@ look up the correct SAGEServices instance.
 """
 
 import json
+from contextlib import suppress
 
 from fastapi import Depends, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.dependencies.utils import get_flat_dependant
+from fastapi.params import Form
 from fastapi.routing import APIRoute
 
 from sage.adapters.interfaces import GraphStore
@@ -18,6 +20,7 @@ from sage.api.errors import UnknownParameterError, VaultNotFoundError, request_o
 from sage.config import VaultConfig
 from sage.mcp_init import SAGEServices
 from sage.models.schemas import VaultIdStr
+from sage.request_identity import note_agent_argument
 from sage.services.documents import DocumentsService
 from sage.services.graph_ops import GraphOpsService
 from sage.services.ingestion import IngestionService
@@ -31,6 +34,28 @@ from sage.services.utilities import UtilitiesService
 from sage.services.vault_config import VaultConfigService
 from sage.services.vault_registry import VaultRegistryService
 from sage.storage.locks import DocumentLockManager
+
+
+async def note_request_agent(request: Request) -> None:
+    """Keep the ``agent`` a request body names, for the record of the call.
+
+    Attached ahead of every other dependency, so a request refused by any of
+    them is still recorded under the agent it named. It reads only a body the
+    framework has already read for the operation, never a streamed one. A
+    multipart operation carries its arguments as JSON in the ``metadata`` field.
+    """
+    route = request.scope.get("route")
+    if not isinstance(route, APIRoute):
+        return
+    body_params = _flat_dependant(route).body_params
+    if any(isinstance(param.field_info, Form) for param in body_params):
+        metadata = (await request.form()).get("metadata")
+        if isinstance(metadata, str):
+            note_agent_argument(_json_value(metadata))
+    elif body_params:
+        # Refusing an unreadable body is left to the operation's own binding.
+        with suppress(ValueError, RecursionError):
+            note_agent_argument(await request.json())
 
 
 async def refuse_undeclared_parameters(request: Request) -> None:
@@ -100,11 +125,16 @@ def _is_json(request: Request) -> bool:
 
 def _json_object_fields(body: bytes) -> list[str]:
     """Return the sorted field names of a JSON object body, or none for anything else."""
-    try:
-        payload = json.loads(body) if body.strip() else None
-    except ValueError:
-        return []
+    payload = _json_value(body)
     return sorted(payload) if isinstance(payload, dict) else []
+
+
+def _json_value(text: bytes | str) -> object:
+    """Return the value a JSON text holds, or ``None`` if it is empty or unreadable."""
+    try:
+        return json.loads(text) if text.strip() else None
+    except ValueError, RecursionError:
+        return None
 
 
 def _get_services(request: Request, vault_id: str) -> SAGEServices:

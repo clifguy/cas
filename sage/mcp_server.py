@@ -66,6 +66,8 @@ from sage.mcp_init import (
     initialize_services,
 )
 from sage.models.wire import to_wire
+from sage.operation_log import UNKNOWN_TOOL, record_operation
+from sage.request_identity import note_agent_argument, recorded_call
 from sage.sage_api_tools import register_sage_tools
 from sage.services.vault_registry import VaultRegistryService
 
@@ -355,6 +357,10 @@ class _LoggingFastMCP(FastMCP):
     migrating caller should adopt. The INFO line is written only once a
     call has passed the refusal, so the access trail records dispatches
     that happened.
+
+    Call record: every call, refused and cancelled ones included, ends in one
+    record of who made it (``sage.operation_log``). It names the canonical
+    tool, and a name no surface registers is not repeated in it.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -379,6 +385,22 @@ class _LoggingFastMCP(FastMCP):
     async def call_tool(
         self, name: str, arguments: dict[str, Any]
     ) -> Sequence[ContentBlock] | dict[str, Any]:
+        canonical = TOOL_ALIASES.get(name, name)
+        operation = canonical if canonical in SERVER_ASSIGNMENT else UNKNOWN_TOOL
+        ok = False
+        with recorded_call() as call:
+            note_agent_argument(arguments)
+            try:
+                result, error_kind = await self._dispatch_tool(name, arguments)
+                ok = error_kind is None
+                return result
+            finally:
+                record_operation(call, operation, "mcp", ok=ok)
+
+    async def _dispatch_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> tuple[Sequence[ContentBlock] | dict[str, Any], str | None]:
+        """Run one tool call; return its result and the error kind it carries, if any."""
         logger = _logging.getLogger(__name__)
         # Pre-dispatch alias resolution for the maintenance tools' retired
         # names (CAS-ADR-034): a retained ``maint_*`` spelling
@@ -436,7 +458,7 @@ class _LoggingFastMCP(FastMCP):
         error_kind = _envelope_error_kind(result)
         if error_kind is not None:
             logger.warning("mcp tool error: %s (%s)", name, error_kind)
-        return result
+        return result, error_kind
 
 
 # The release version and build identity captured at import are advertised on

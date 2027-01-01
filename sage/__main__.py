@@ -213,6 +213,7 @@ UVICORN_LOG_CONFIG: dict = {
             "fmt": '[%(asctime)s] %(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',  # noqa: E501 -- uvicorn log format string; breaking harms readability
             "datefmt": "%m/%d/%y %H:%M:%S",
         },
+        "calls": {"format": "%(message)s"},
     },
     "handlers": {
         "default": {
@@ -222,6 +223,11 @@ UVICORN_LOG_CONFIG: dict = {
         },
         "access": {
             "formatter": "access",
+            "class": "logging.StreamHandler",
+            "stream": "ext://sys.stdout",
+        },
+        "calls": {
+            "formatter": "calls",
             "class": "logging.StreamHandler",
             "stream": "ext://sys.stdout",
         },
@@ -247,6 +253,11 @@ UVICORN_LOG_CONFIG: dict = {
         # convention here makes successful-call visibility a SAGE-owned
         # contract instead.
         "sage": {"handlers": ["default"], "level": "INFO", "propagate": False},
+        # The record of who called each operation (``sage.operation_log``): the
+        # bare JSON line, on standard output and nowhere else. Every other
+        # ``sage.*`` line goes to standard error, where a caller's text can be
+        # quoted, so a query over standard output cannot mistake one for a record.
+        "sage.calls": {"handlers": ["calls"], "level": "INFO", "propagate": False},
         # Quiet the MCP SDK's per-request lifecycle chatter over the Streamable
         # HTTP transport. In stateless mode every JSON-RPC request tears down a
         # transient session, logging "Terminating session: None" on
