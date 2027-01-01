@@ -123,12 +123,12 @@ describe('API path builders encode every identifier segment', () => {
     [
       'confirmStagingEdge',
       () => confirmStagingEdge(VAULT, EDGE),
-      `/sage_vaults/${V}/staging-edges/${E}/confirm`,
+      `/sage_vaults/${V}/staging-edges/${E}`,
     ],
     [
       'dismissStagingEdge',
       () => dismissStagingEdge(VAULT, EDGE),
-      `/sage_vaults/${V}/staging-edges/${E}/dismiss`,
+      `/sage_vaults/${V}/staging-edges/${E}`,
     ],
     ['getVaultStats', () => getVaultStats(VAULT), `/sage_vaults/${V}/stats`],
     ['getVaultConfig', () => getVaultConfig(VAULT), `/sage_vaults/${V}/config`],

@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as client from '../client';
-import { listPendingMetadata, listStagingEdges } from '../review';
+import {
+  confirmStagingEdge,
+  dismissStagingEdge,
+  listPendingMetadata,
+  listStagingEdges,
+} from '../review';
 import type {
   PendingMetadata,
   PendingMetadataPage,
@@ -10,10 +15,11 @@ import type {
 
 vi.mock('../client', async () => {
   const actual = await vi.importActual<typeof import('../client')>('../client');
-  return { ...actual, apiGet: vi.fn() };
+  return { ...actual, apiGet: vi.fn(), apiPost: vi.fn() };
 });
 
 const apiGetMock = vi.mocked(client.apiGet);
+const apiPostMock = vi.mocked(client.apiPost);
 
 function page(ids: string[], offset: number, total: number): PendingMetadataPage {
   return {
@@ -92,5 +98,37 @@ describe('listStagingEdges', () => {
 
     expect(apiGetMock).toHaveBeenCalledWith('/sage_vaults/my_vault/staging-edges');
     expect(result).toBe(items);
+  });
+});
+
+// Both calls post to one path, so the action in the body is all that tells a
+// confirmation from a dismissal.
+describe('resolving a staging edge', () => {
+  beforeEach(() => {
+    apiPostMock.mockReset();
+  });
+
+  it('confirms by action and returns the production edge', async () => {
+    const served = { confirmed: true, staging_edge_id: 'e1', production_edge_id: 'p1' };
+    apiPostMock.mockResolvedValue(served);
+
+    const result = await confirmStagingEdge('my_vault', 'e1');
+
+    expect(apiPostMock.mock.calls).toEqual([
+      ['/sage_vaults/my_vault/staging-edges/e1', { action: 'confirm' }],
+    ]);
+    expect(result).toBe(served);
+  });
+
+  it('dismisses by action and returns the deleted staging edge', async () => {
+    const served = { dismissed: true, staging_edge_id: 'e1' };
+    apiPostMock.mockResolvedValue(served);
+
+    const result = await dismissStagingEdge('my_vault', 'e1');
+
+    expect(apiPostMock.mock.calls).toEqual([
+      ['/sage_vaults/my_vault/staging-edges/e1', { action: 'dismiss' }],
+    ]);
+    expect(result).toBe(served);
   });
 });

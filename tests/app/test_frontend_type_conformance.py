@@ -285,6 +285,7 @@ ENROLLED_REQUESTS: Final[Enrollment] = {
         "ReprocessingRequest": "ReprocessingRequest",
         "RelocationPointer": "RelocationPointer",
         "RetrievalFilters": "RetrievalFilters",
+        "StagingEdgeUpdateRequest": "StagingEdgeUpdateRequest",
         "Tier3Patch": "Tier3Patch",
         "TraverseRequest": "TraverseRequest",
         "UpdateMetadataRequest": "UpdateMetadataRequest",
@@ -412,10 +413,10 @@ UNGATED_REFERENCED_COMPONENTS: Final[dict[tuple[Spec, str, str, str], str]] = {
 
 # Vacuity floors for F4, per specification, each set below today's count so ordinary
 # movement does not trip it while a lookup returning nothing does. In the Core API the
-# response pairs compare 227 schema properties, the request pairs 120, and the stream
-# pairs 71; the request components require 16; F8 checks 46 references to enrolled
+# response pairs compare 355 schema properties, the request pairs 148, and the stream
+# pairs 78; the request components require 18; F8 checks 84 references to enrolled
 # components; and the event-stream descriptions name 4 event components. In the App API
-# those counts are 16, 9, 50, 3, 8 and 2.
+# those counts are 16, 12, 56, 3, 9 and 2.
 MIN_PROPERTIES_COMPARED: Final[dict[Spec, int]] = {"core": 170, "app": 12}
 MIN_REQUEST_PROPERTIES_COMPARED: Final[dict[Spec, int]] = {"core": 85, "app": 7}
 MIN_STREAM_PROPERTIES_COMPARED: Final[dict[Spec, int]] = {"core": 55, "app": 40}
