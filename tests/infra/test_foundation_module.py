@@ -215,6 +215,22 @@ def test_foundation_logs_wired_to_workspace() -> None:
     assert "customerId" in text, "appLogsConfiguration must wire the workspace customerId"
 
 
+def test_foundation_keeps_logs_for_sixty_days() -> None:
+    """The workspace keeps logs for 60 days, and nothing shortens it.
+
+    The record of who calls each operation lives only in these logs, and it has
+    to outlast the notice given before a breaking change.
+    """
+    text = _strip_line_comments(FOUNDATION.read_text(encoding="utf-8"))
+    assert re.search(r"^param logAnalyticsRetentionDays int = 60$", text, re.MULTILINE)
+    assert re.search(r"^\s+retentionInDays: logAnalyticsRetentionDays$", text, re.MULTILINE)
+    for template in INFRA_DIR.rglob("*.bicep*"):
+        if template != FOUNDATION:
+            assert "logAnalyticsRetentionDays" not in template.read_text(encoding="utf-8"), (
+                f"{template.name} overrides the workspace retention"
+            )
+
+
 def test_foundation_acr_admin_user_disabled() -> None:
     """The ACR keeps the admin user disabled — auth is via managed identity /
     RBAC, not a stored admin credential (the OIDC, no-stored-secret posture).

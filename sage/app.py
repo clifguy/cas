@@ -54,6 +54,7 @@ from sage.mcp_init import (
     resolve_stack_auth_validator,
 )
 from sage.models.edge_registry import EdgeTypeRegistry
+from sage.operation_log import OperationLogMiddleware
 from sage.services.streamed_run import end_runs
 from sage.services.vault_registry import VaultRegistryService
 from sage.startup_banner import render_startup_banner
@@ -858,7 +859,12 @@ def create_app(
     # schema document. A deployment missing the specifications is broken in a
     # way that should stop it starting, not surface later as a document served
     # with every explanation missing.
-    _load_published_prose()
+    prose = _load_published_prose()
+    app.state.published_operation_ids = {
+        operation: authored["operationId"]
+        for operation, authored in prose["operations"].items()
+        if "operationId" in authored
+    }
 
     # Enrich the schema document this app serves with the authored prose and
     # the deployment's auth posture. The document is reachable without a token
@@ -943,6 +949,10 @@ def create_app(
     # maintenance (also at its pre-rename alias path). Full surface =
     # connect to one mount of each surface.
     _mount_partitioned_mcp(app)
+
+    # Registered before the authentication middleware so it runs inside it, with
+    # the caller's identity bound and rejected tokens already turned away.
+    app.add_middleware(OperationLogMiddleware)
 
     # CAS-ADR-042: enforce the deployment profile's bearer-token validator
     # across every HTTP surface. A pass-through validator under the on-box

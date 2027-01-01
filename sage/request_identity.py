@@ -32,6 +32,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sage.models.schemas import AGENT_NAME_PATTERN, AssertedAgent
@@ -46,6 +47,21 @@ request_client: ContextVar[str | None] = ContextVar("sage_request_client", defau
 request_header_agent: ContextVar[str | None] = ContextVar("sage_request_header_agent", default=None)
 _parameter_agent: ContextVar[str | None] = ContextVar("sage_parameter_agent", default=None)
 
+
+@dataclass
+class RecordedCall:
+    """The explicit agent a call named, kept until the call is recorded.
+
+    A service binds the ``agent`` argument only while it runs, and a streamed
+    response runs in a task of its own, so neither binding is visible where the
+    call ends. This object is shared with every task the call starts.
+    """
+
+    parameter_agent: str | None = None
+
+
+_recorded_call: ContextVar[RecordedCall | None] = ContextVar("sage_recorded_call", default=None)
+
 # Every contextvar that carries a request's identity. A task that outlives its
 # request clears all of them, so it never writes as the request that started it.
 IDENTITY_VARS: tuple[ContextVar, ...] = (
@@ -53,6 +69,7 @@ IDENTITY_VARS: tuple[ContextVar, ...] = (
     request_client,
     request_header_agent,
     _parameter_agent,
+    _recorded_call,
 )
 
 _AGENT_NAME = re.compile(AGENT_NAME_PATTERN)
@@ -222,11 +239,25 @@ def asserted_agent(agent: str | None) -> Iterator[None]:
     if agent is None:
         yield
         return
+    call = _recorded_call.get()
+    if call is not None:
+        call.parameter_agent = agent
     binding = _parameter_agent.set(agent)
     try:
         yield
     finally:
         _parameter_agent.reset(binding)
+
+
+@contextmanager
+def recorded_call() -> Iterator[RecordedCall]:
+    """Collect the explicit agent named anywhere within the block, for its record."""
+    call = RecordedCall()
+    binding = _recorded_call.set(call)
+    try:
+        yield call
+    finally:
+        _recorded_call.reset(binding)
 
 
 def in_request() -> bool:
@@ -244,7 +275,15 @@ def current_agent() -> AssertedAgent | None:
 
     An explicit ``agent`` argument wins over the ``User-Agent`` header.
     """
-    named = _parameter_agent.get()
+    return _asserted(_parameter_agent.get())
+
+
+def recorded_agent(call: RecordedCall) -> AssertedAgent | None:
+    """The asserted agent of a finished call, by the same precedence."""
+    return _asserted(call.parameter_agent)
+
+
+def _asserted(named: str | None) -> AssertedAgent | None:
     if named is not None:
         return AssertedAgent(name=named, source="parameter")
     header = request_header_agent.get()

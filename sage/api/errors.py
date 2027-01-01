@@ -7,10 +7,10 @@ ErrorResponse schema. The exception handler converts them to JSON responses.
 import logging
 import types
 import typing
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 from enum import StrEnum
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.dependencies.utils import get_flat_dependant
@@ -3848,16 +3848,31 @@ def request_operation_name(request: Request) -> str:
     generate -- the names the MCP surface calls its tools. A request that
     reached no documented operation is named by its path.
     """
-    route = request.scope.get("route")
-    if isinstance(route, APIRoute):
-        operation = (
-            request.app.openapi()
-            .get("paths", {})
-            .get(route.path_format, {})
-            .get(request.method.lower(), {})
-        )
-        return str(operation.get("operationId") or route.name)
-    return request.url.path
+    return route_operation_name(request.scope) or request.url.path
+
+
+def route_operation_name(scope: Mapping[str, Any]) -> str | None:
+    """Return the published id of the operation a request matched, or ``None``.
+
+    Takes the ASGI scope so that a middleware can name the operation once the
+    router has recorded the matched route there. A route the document leaves
+    out is named by its handler. The router also records a route whose path
+    matched and whose method did not; that request reached no operation.
+
+    An application that publishes its operation ids on ``state`` is read there.
+    Building the document to find one holds the event loop for a noticeable
+    fraction of a second, so it is the fallback.
+    """
+    route = scope.get("route")
+    if not isinstance(route, APIRoute) or scope["method"] not in route.methods:
+        return None
+    app = scope["app"]
+    method = scope["method"].lower()
+    published = getattr(app.state, "published_operation_ids", None)
+    if published is not None:
+        return published.get((route.path_format, method)) or route.name
+    operation = app.openapi().get("paths", {}).get(route.path_format, {}).get(method, {})
+    return str(operation.get("operationId") or route.name)
 
 
 def _body_model(request: Request) -> type[BaseModel] | None:
