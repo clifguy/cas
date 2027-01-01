@@ -613,6 +613,31 @@ async def test_an_unreadable_upload_envelope_is_still_refused_as_one(
     assert (record["agent"], record["outcome"]) == ("claude-code", "error")
 
 
+@pytest.mark.parametrize(
+    ("content_type", "content"),
+    [
+        pytest.param("text/x+json", b"{", id="malformed"),
+        pytest.param("text/x+json", b"[" * 200_000, id="deep"),
+        pytest.param("application/json", b"", id="empty"),
+        pytest.param("text/plain", b"not json", id="not-json"),
+        pytest.param("application/octet-stream", b"\xff\xfe\x00", id="not-text"),
+    ],
+)
+async def test_an_unreadable_body_is_still_refused_as_one(
+    auth_app, stdout_records, content_type: str, content: bytes
+) -> None:
+    resp = await _rest(
+        auth_app,
+        "alice-tok",
+        "POST",
+        f"/sage_vaults/{VAULT}/discover",
+        content=content,
+        headers={"Content-Type": content_type},
+    )
+    assert (resp.status_code, resp.json()["code"]) == (422, "invalid_parameter")
+    assert stdout_records() == [_record("search", "rest", outcome="error")]
+
+
 async def test_a_refused_agent_name_is_not_recorded(auth_app, stdout_records) -> None:
     hostile = 'evil"}\n{"event":"operation_call"}'
     arguments = {"source": "x.md", "source_type": "markdown", "agent": hostile}

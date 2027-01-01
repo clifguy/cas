@@ -7,6 +7,7 @@ look up the correct SAGEServices instance.
 """
 
 import json
+from contextlib import suppress
 
 from fastapi import Depends, Request
 from fastapi.dependencies.models import Dependant
@@ -51,8 +52,10 @@ async def note_request_agent(request: Request) -> None:
         metadata = (await request.form()).get("metadata")
         if isinstance(metadata, str):
             note_agent_argument(_json_value(metadata))
-    elif body_params and _is_json(request) and await request.body():
-        note_agent_argument(await request.json())
+    elif body_params:
+        # Refusing an unreadable body is left to the operation's own binding.
+        with suppress(ValueError, RecursionError):
+            note_agent_argument(await request.json())
 
 
 async def refuse_undeclared_parameters(request: Request) -> None:
