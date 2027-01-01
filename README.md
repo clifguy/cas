@@ -66,6 +66,8 @@ In production. SAGE and the CAS Application run on a cloud deployment; ROOT Harn
 
 Since release 3.0, the published contract follows a compatibility rule. Every contract change is classified as a patch or a minor release, and anything callers use (an operation, tool, parameter, response field or default) is deprecated at least 30 days and one release before it is removed or changed. The only exceptions are fixes for a security exposure or a data-integrity defect.
 
+**Version 4.0 will break every client.** It replaces the published REST and MCP contract, including the CAS Application's own scan and ingest operations: one name for each concept, one ingest operation, and the same response and refusal bodies on both surfaces. Existing names and forms will stop working when 4.0 is released. They will not be deprecated first: the 30-day rule above is waived for this one release. A full guide from each old form to its replacement will be published before it ships. Until then, release 3 keeps its compatibility rule, including deprecations already announced.
+
 Test coverage is uneven outside the SAGE core. Issues and PRs are welcome but no SLA is implied.
 
 ## License
