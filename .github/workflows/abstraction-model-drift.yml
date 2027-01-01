@@ -10,7 +10,7 @@ name: Abstraction model drift
 # as an issue, as in ruleset-drift.yml.
 #
 # The job signs in through the `model-catalog` environment as an identity that
-# can read the model catalog and nothing else; no secret is stored. It never
+# can read the model catalog and nothing else; no credential is stored. It never
 # binds a tenant's environment, whose identity can deploy. Until that
 # environment is set up the sign-in fails the run, so an unprovisioned check
 # cannot report green. See docs/process/azure-deployment.md.
@@ -77,17 +77,27 @@ jobs:
           version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
       - run: uv sync --locked
+      - name: Protect tenant settings
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          SETTINGS_LEFT_BLANK: ${{ vars.SETTINGS_LEFT_BLANK }}
+        run: python3 deploy/workflow_privacy.py protect
+
       # The identity holds no right to read the subscription itself, so the
       # sign-in must not require one to be listed; the check names it instead, and
       # reads the catalog with a bare token rather than `az rest`, which would.
       - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
       - run: >-
           .venv/bin/python -m scripts.check_abstraction_model
           --subscription "$CATALOG_SUBSCRIPTION_ID" --location "$CATALOG_LOCATION"
         env:
-          CATALOG_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CATALOG_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           CATALOG_LOCATION: ${{ vars.LOCATION }}

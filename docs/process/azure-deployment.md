@@ -30,8 +30,8 @@ document-library coordinates — is **configuration carried by the tenant's GitH
 Environment**, never code. Identity GUIDs and secrets stay out of the repository
 and are supplied at deploy time. [`infra/main.bicepparam.example`](../../infra/main.bicepparam.example)
 documents the full parameter surface; the deploy supplies each value from an
-environment-scoped variable. Adding a tenant is authoring an Environment and its
-variable set, not editing the stack.
+environment-scoped secret or variable. Adding a tenant is authoring an Environment
+and its settings, not editing the stack.
 
 ### Hosted abstraction model
 
@@ -59,22 +59,22 @@ different date, and the check does not see that.
 The check signs in as an Entra application of its own, federated to the GitHub
 environment `model-catalog`. It holds one custom role with one action, reading
 the regional model catalog, at subscription scope because the catalog is read
-there. It stores no secret, and the role lets it change nothing. The deploy
+there. It stores no credential, and the role lets it change nothing. The deploy
 identity is not used: it can change production, and it holds no right to read
 the catalog. Until this setup is done the scheduled run fails rather than
 skipping.
 
 Create the GitHub environment first, with the protections step 4 below
 describes, so the credential never trusts an unprotected one. Then create the
-identity and set the environment's variables:
+identity and set the environment's settings:
 
 ```bash
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 SUBSCRIPTION_ID="$SUBSCRIPTION_ID" REPO="$REPO" deploy/bootstrap/model-catalog-identity.sh
 
-gh variable set AZURE_CLIENT_ID       --env model-catalog --body "<client id it printed>"
-gh variable set AZURE_TENANT_ID       --env model-catalog --body "$(az account show --query tenantId -o tsv)"
-gh variable set AZURE_SUBSCRIPTION_ID --env model-catalog --body "$SUBSCRIPTION_ID"
+gh secret set AZURE_CLIENT_ID       --env model-catalog --body "<client id it printed>"
+gh secret set AZURE_TENANT_ID       --env model-catalog --body "$(az account show --query tenantId -o tsv)"
+gh secret set AZURE_SUBSCRIPTION_ID --env model-catalog --body "$SUBSCRIPTION_ID"
 gh variable set LOCATION              --env model-catalog --body "<region>"
 ```
 
@@ -133,12 +133,12 @@ To move a tenant:
        tags="{\"project\":\"CAS\",\"environment\":\"$ENVIRONMENT_NAME\",\"managedBy\":\"bicep\"}"
    ```
 
-3. Set the environment variables and dispatch a deploy. The app tier waits for
+3. Set the environment's settings and dispatch a deploy. The app tier waits for
    the Foundry module, so if that module fails SAGE stays on its current route:
 
    ```bash
    gh variable set ABSTRACTION_PROVIDER      --env "$ENVIRONMENT" --body "foundry"
-   gh variable set FOUNDRY_ORGANIZATION_NAME --env "$ENVIRONMENT" --body "<legal name>"
+   gh secret set FOUNDRY_ORGANIZATION_NAME --env "$ENVIRONMENT" --body "<legal name>"
    # Optional; unset means US, other and 40.
    gh variable set FOUNDRY_COUNTRY_CODE      --env "$ENVIRONMENT" --body "US"
    gh variable set FOUNDRY_INDUSTRY          --env "$ENVIRONMENT" --body "other"
@@ -313,7 +313,7 @@ subscription-scope deployment needs:
 | Role | Scope | Why |
 |---|---|---|
 | `CAS deployment orchestrator (<subscription>)` (custom: read, write, delete, validate and what-if on `Microsoft.Resources/deployments`, and their operation reads) | subscription | `main.bicep` deploys at subscription scope; every resource the deployment touches is still authorized against the grants below |
-| `Contributor` | resource group | the resources themselves, the resource-group update, and the Log Analytics query reads the maintenance diagnostics and the deploy's pgvector version report use |
+| `Contributor` | resource group | the resources themselves, the resource-group update, and the Log Analytics query reads the deploy's pgvector version report uses |
 | `Role Based Access Control Administrator`, conditioned | resource group | the templates' own role assignments: the condition admits only the role definitions the templates assign, granted to service principals |
 | `CAS deployment lock operator (<subscription>)` (custom: read, write and delete on `Microsoft.Authorization/locks`) | resource group | the relational store's delete lock |
 
@@ -380,7 +380,7 @@ narrowed set. Compare the stored condition with the one the script builds. The
 replacement deletes and then re-creates the assignment, so an interrupted run
 leaves the identity unable to assign roles until the next run.
 
-### 4. Create the Environment and set its variables
+### 4. Create the Environment and its settings
 
 In the repository's **Settings → Environments**, create an environment named
 `${ENVIRONMENT}`; its name must match the federated subject from step 2. Every
@@ -409,30 +409,35 @@ these on a schedule for every environment in the repository and fails when the
 `main`-only branch policy is missing or administrator bypass is on. An
 environment nothing uses is either protected the same way or deleted.
 
-Then set the tenant's parameter set as **environment-scoped variables** (not
-secrets — these are non-sensitive identifiers — and not repository-wide, so each
-tenant's set is isolated). The deploy identity and the Bicep parameters all live
-here:
+Then set the tenant's parameter set on that environment, not repository-wide, so
+each tenant's set is isolated. Workflow logs for a public repository are public,
+and the runner prints every step's settings there. It hides secrets and never
+variables, so a setting that identifies the tenant is an **environment secret**
+and a generic one is an **environment variable**. The list is in
+[`deploy/workflow_privacy.py`](../../deploy/workflow_privacy.py), and a required
+test refuses a workflow that reads one from the wrong place. None of these is a
+credential. GitHub cannot show a secret again, so keep your own private copy.
 
 ```bash
 TENANT_ID="$(az account show --query tenantId -o tsv)"
-gh variable set AZURE_CLIENT_ID       --env "$ENVIRONMENT" --body "$APP_ID"
-gh variable set AZURE_TENANT_ID       --env "$ENVIRONMENT" --body "$TENANT_ID"
-gh variable set AZURE_SUBSCRIPTION_ID --env "$ENVIRONMENT" --body "$SUBSCRIPTION_ID"
+gh secret set AZURE_CLIENT_ID       --env "$ENVIRONMENT" --body "$APP_ID"
+gh secret set AZURE_TENANT_ID       --env "$ENVIRONMENT" --body "$TENANT_ID"
+gh secret set AZURE_SUBSCRIPTION_ID --env "$ENVIRONMENT" --body "$SUBSCRIPTION_ID"
 
 # Bicep parameter set (one value per tenant coordinate):
 gh variable set ENVIRONMENT_NAME      --env "$ENVIRONMENT" --body "<environmentName>"
 gh variable set LOCATION              --env "$ENVIRONMENT" --body "<region>"
-gh variable set RESOURCE_GROUP_NAME   --env "$ENVIRONMENT" --body "<resourceGroupName>"
-gh variable set SAGE_AUDIENCE         --env "$ENVIRONMENT" --body "<api://sage-app-id>"
-gh variable set PUBLISHER_EMAIL       --env "$ENVIRONMENT" --body "<ops@example.org>"
-gh variable set BFF_OIDC_CLIENT_ID    --env "$ENVIRONMENT" --body "<bff-client-id>"
-gh variable set BASE_DOMAIN           --env "$ENVIRONMENT" --body "<example.org>"
+gh secret set RESOURCE_GROUP_NAME   --env "$ENVIRONMENT" --body "<resourceGroupName>"
+gh secret set SAGE_AUDIENCE         --env "$ENVIRONMENT" --body "<api://sage-app-id>"
+gh secret set PUBLISHER_EMAIL       --env "$ENVIRONMENT" --body "<ops@example.org>"
+gh secret set BFF_OIDC_CLIENT_ID    --env "$ENVIRONMENT" --body "<bff-client-id>"
+gh secret set MCP_CLIENT_ID         --env "$ENVIRONMENT" --body "<mcp-client-id>"
+gh secret set BASE_DOMAIN           --env "$ENVIRONMENT" --body "<example.org>"
 # Optional coordinates (set once the bootstrap scripts emit them):
-gh variable set POSTGRES_AAD_ADMIN_OBJECT_ID      --env "$ENVIRONMENT" --body "<object-id>"
-gh variable set POSTGRES_AAD_ADMIN_PRINCIPAL_NAME --env "$ENVIRONMENT" --body "<principal-name>"
-gh variable set SHAREPOINT_SITE_ID    --env "$ENVIRONMENT" --body "<site-id>"
-gh variable set SHAREPOINT_DRIVE_ID   --env "$ENVIRONMENT" --body "<drive-id>"
+gh secret set POSTGRES_AAD_ADMIN_OBJECT_ID      --env "$ENVIRONMENT" --body "<object-id>"
+gh secret set POSTGRES_AAD_ADMIN_PRINCIPAL_NAME --env "$ENVIRONMENT" --body "<principal-name>"
+gh secret set SHAREPOINT_SITE_ID    --env "$ENVIRONMENT" --body "<site-id>"
+gh secret set SHAREPOINT_DRIVE_ID   --env "$ENVIRONMENT" --body "<drive-id>"
 # Preflight expectations. The list names every vault the deploy gate requires
 # the server to have registered, and the gate fails closed on a missing one.
 # Name only vaults this tenant actually has: at bring-up that is
@@ -448,15 +453,39 @@ gh variable set SHAREPOINT_DRIVE_ID   --env "$ENVIRONMENT" --body "<drive-id>"
 # SHAREPOINT_* coordinates above is a weaker condition and does not imply it:
 # the bootstrap script emits them without creating any vault, and until a
 # vault exists the gate fails on zero vaults whatever this list holds.
-gh variable set PREFLIGHT_EXPECTED_VAULTS --env "$ENVIRONMENT" --body "cloud_validation"
+gh secret set PREFLIGHT_EXPECTED_VAULTS --env "$ENVIRONMENT" --body "cloud_validation"
 gh variable set PREFLIGHT_VAULT_SOURCE    --env "$ENVIRONMENT" --body "document_store"
 # Optional. Days before the wildcard certificate's expiry at which the
 # preflight's wildcard_tls_expiry check fails the deploy; unset means 30.
 # gh variable set PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS --env "$ENVIRONMENT" --body "30"
 ```
 
+A secret that is missing or misspelled reaches a workflow blank. A deployment
+therefore checks every setting before it builds or changes anything, and stops
+with the name of any that is blank. Declare a setting this tenant really leaves
+blank, such as the generation of a tenant on its original database:
+
+```bash
+gh variable set SETTINGS_LEFT_BLANK --env "$ENVIRONMENT" --body "POSTGRES_GENERATION,FOUNDRY_ORGANIZATION_NAME"
+```
+
+Only an optional setting can be listed. Until the validation vault exists, list
+its preflight expectation too. Remove a name once the setting has a value.
+
+**Moving an existing tenant.** A tenant set up when every setting was a variable
+must be moved before its next run. Until then each workflow stops at the settings
+check and changes nothing.
+
+1. Set each secret above, and `ACR_LOGIN_SERVER`, from the variable of the same
+   name. Do the same for the three Azure ids in `model-catalog`, and in the
+   separate [performance environment](azure-ingest-performance-stack.md#scoped-operator-bootstrap-and-handoff)
+   if the tenant has one.
+2. Set `SETTINGS_LEFT_BLANK`.
+3. Run a preparation-only dispatch, then a deployment.
+4. Delete the variables that are now secrets. Nothing reads them.
+
 Complete the role grants, [registry setup](#first-registry) and tenant
-variables before dispatch. Follow the [initial apply](#initial-apply) sequence
+settings before dispatch. Follow the [initial apply](#initial-apply) sequence
 for a new tenant.
 
 ### 5. Grant the deploy identity access to SAGE
@@ -571,15 +600,15 @@ creates no app or job. Existing tenants with their registry configured skip it.
 ACR_LOGIN_SERVER="$(az deployment group create --name tenant-registry --resource-group "$RESOURCE_GROUP_NAME" \
   --template-file infra/modules/registry.bicep --parameters location="$LOCATION" \
   --query properties.outputs.acrLoginServer.value -o tsv)"
-test -n "$ACR_LOGIN_SERVER" && gh variable set ACR_LOGIN_SERVER --env "$ENVIRONMENT" --body "$ACR_LOGIN_SERVER"
+test -n "$ACR_LOGIN_SERVER" && gh secret set ACR_LOGIN_SERVER --env "$ENVIRONMENT" --body "$ACR_LOGIN_SERVER"
 ```
 
 ### Private release evidence
 
 The tenant registry must disallow anonymous pulls. Its access and retention
 policy applies to the scratch images in `cas-release-evidence`. Each contains
-only `/receipts.json`. The tags are `RUN_ID-ATTEMPT-scan` and
-`RUN_ID-ATTEMPT-serving`. The latter adds the original apply approval, active revision and configured
+only `/receipts.json`. A deployment writes the tags `RUN_ID-ATTEMPT-scan`,
+`RUN_ID-ATTEMPT-preview` and `RUN_ID-ATTEMPT-serving`. The last adds the original apply approval, active revision and configured
 digest reference for each service. After a successful apply, observation runs
 even if bootstrap, convergence or preflight fails, unless the job is canceled.
 It cannot clear an earlier failure or release the migration fence on failure.
@@ -609,6 +638,43 @@ A missing scan pair, stale attempt or failed scan requires a new successful
 workflow run. For a mismatch, hold further rollout and reconcile both revisions
 with the approved deployment. A read failure remains pending until verified.
 Only a new authorized deployment writes new serving evidence.
+
+#### Read a deployment's change preview
+
+The preview names every resource it would touch, so the public log says only that
+it was kept. A preview that fails still shows the error code, message and template
+line in the log, with identifiers replaced. To read a kept one, set `ACR`,
+`RUN_ID` and `ATTEMPT` for the run and authenticate Docker to that registry:
+
+```bash
+set -euo pipefail
+cid="$(docker create "$ACR/cas-release-evidence:$RUN_ID-$ATTEMPT-preview" /unused)"
+docker cp "$cid:/receipts.json" - | tar -xO | jq -r '.[].text'
+docker rm "$cid" >/dev/null
+```
+
+#### Search workflow logs for tenant details
+
+The required check in `tests/infra/test_workflow_log_privacy.py` reads workflow
+files, not the scripts they call, and cannot recognize every way to print something.
+Search the log of the first run after any change to a workflow that signs in to
+Azure, or to a script it calls.
+
+To confirm that a run published nothing it should not, download its complete log
+and any artifacts, then search them for the real values. Keep the values in a JSON
+file outside the repository that only you can read. It maps each setting or
+resource name to its value, or to a list of values:
+
+```bash
+gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/logs" > "$LOG_FOLDER/$RUN_ID.zip"
+python3 deploy/workflow_privacy.py scan --values "$VALUES_FILE" "$LOG_FOLDER"
+```
+
+It prints names and counts, never a value. It first plants each value in a control
+file and stops if it cannot find one. Exit status 0 is clean, 1 means a value was
+found and 2 means the search could not run, for example because a name in the
+file has no value. Status 3 means the only matches are a vault whose name is also
+an ordinary word in this repository. Read those yourself.
 
 ### Initial apply
 
@@ -956,7 +1022,7 @@ in the repository and no workflow edit.
 1. Run the [per-tenant setup](#per-tenant-setup-one-time) for the new tenant —
    create its deploy identity and its environment-subject federated credential,
    run the role script (which creates the resource group), and create its
-   protected GitHub Environment with its variable set.
+   protected GitHub Environment with its secrets and variables.
 2. Complete [first registry setup](#first-registry) and Stage 0. Dispatch
    `infra` with `prepare_images_only=true`. This builds and scans the pair
    without applying infrastructure. Use the [initial apply procedure](#initial-apply)
@@ -1070,6 +1136,32 @@ az containerapp job show --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_G
 A redeploy resets the limit to 0. If commands other than `recompute` and
 `reabstract` are still refused after that, stop and correct the workflow.
 
+### Read a maintenance run
+
+The workflow log is public, so it shows the command, whether it was applied and
+the job's final status. It never shows the vault, the target, the reason or what
+the job printed. Read those in Azure. The job and workspace names are the
+`maintenanceJobName` and `logAnalyticsCustomerId` outputs of the tenant's
+deployment. Find the execution by its start time:
+
+```bash
+az containerapp job execution list --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" --query "[].{name:name, status:properties.status, started:properties.startTime}" --output table
+```
+
+Then read what it printed, allowing a few minutes for the lines to arrive:
+
+```bash
+az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) | where ContainerGroupName_s startswith '$EXECUTION-' | order by TimeGenerated asc | project TimeGenerated, Log_s" --output table
+```
+
+If that is empty, the container may never have started. The execution record and
+the platform's own log say why. Jobs are keyed there by `JobName_s`:
+
+```bash
+az containerapp job execution show --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" --job-execution-name "$EXECUTION" --output json
+az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppSystemLogs_CL | where JobName_s == '$MAINTENANCE_JOB' | where TimeGenerated > ago(2h) | order by TimeGenerated asc | project TimeGenerated, Log_s | take 200" --output table
+```
+
 ### Recompute older document readings
 
 Choose `recompute` in the hosted maintenance workflow. Name the vault twice,
@@ -1078,16 +1170,8 @@ cutoff, for example `pdf,docx before=2026-12-24`. The cutoff excludes that
 date. Documents with no reading date qualify. Preview with apply off. Read the
 selected count, estimate and upper bounds before authorizing costs.
 
-The workflow run never shows what `recompute` or `source_baseline` printed,
-because its log can be public. A preview of `source_baseline` ends as a failed run
-while any changed copy is refused. Read the output in the tenant's Log Analytics
-workspace. Take the execution name from the workflow's `Started maintenance job
-execution` line and allow a few minutes for the lines to arrive. The workspace
-id is the `logAnalyticsCustomerId` output of the tenant's deployment:
-
-```bash
-az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) | where ContainerGroupName_s startswith '$EXECUTION-' | order by TimeGenerated asc | project TimeGenerated, Log_s" --output table
-```
+A preview of `source_baseline` ends as a failed run while any changed copy is
+refused. Read what either command printed as [described above](#read-a-maintenance-run).
 
 Set a small positive cap in target_extra for the first run. Supply a reason
 and enable apply. Repeat with the same reason to continue until only failures

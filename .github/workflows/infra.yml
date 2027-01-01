@@ -127,28 +127,76 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 deploy/recovery_images.py dispatch
 
+  settings:
+    # Refuses a tenant whose settings are incomplete before anything is built,
+    # pushed or changed. A secret that is missing or misnamed arrives blank, so
+    # a setting may be blank only when SETTINGS_LEFT_BLANK names it. This job
+    # reads the tenant's environment without recording a deployment to it.
+    needs: dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Protect tenant settings
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          RESOURCE_GROUP_NAME: ${{ secrets.RESOURCE_GROUP_NAME }}
+          SAGE_AUDIENCE: ${{ secrets.SAGE_AUDIENCE }}
+          PUBLISHER_EMAIL: ${{ secrets.PUBLISHER_EMAIL }}
+          BFF_OIDC_CLIENT_ID: ${{ secrets.BFF_OIDC_CLIENT_ID }}
+          MCP_CLIENT_ID: ${{ secrets.MCP_CLIENT_ID }}
+          BASE_DOMAIN: ${{ secrets.BASE_DOMAIN }}
+          POSTGRES_AAD_ADMIN_OBJECT_ID: ${{ secrets.POSTGRES_AAD_ADMIN_OBJECT_ID }}
+          POSTGRES_AAD_ADMIN_PRINCIPAL_NAME: ${{ secrets.POSTGRES_AAD_ADMIN_PRINCIPAL_NAME }}
+          SHAREPOINT_SITE_ID: ${{ secrets.SHAREPOINT_SITE_ID }}
+          SHAREPOINT_DRIVE_ID: ${{ secrets.SHAREPOINT_DRIVE_ID }}
+          FOUNDRY_ORGANIZATION_NAME: ${{ secrets.FOUNDRY_ORGANIZATION_NAME }}
+          PREFLIGHT_EXPECTED_VAULTS: ${{ secrets.PREFLIGHT_EXPECTED_VAULTS }}
+          ENVIRONMENT_NAME: ${{ vars.ENVIRONMENT_NAME }}
+          LOCATION: ${{ vars.LOCATION }}
+          POSTGRES_GENERATION: ${{ vars.POSTGRES_GENERATION }}
+          PREFLIGHT_VAULT_SOURCE: ${{ vars.PREFLIGHT_VAULT_SOURCE }}
+          ABSTRACTION_PROVIDER: ${{ vars.ABSTRACTION_PROVIDER }}
+          SETTINGS_LEFT_BLANK: ${{ vars.SETTINGS_LEFT_BLANK }}
+        run: python3 deploy/workflow_privacy.py protect
+
   build:
     # Build both images from the selected commit and push the
     # {version}-{short-sha} tag to the selected tenant's registry, via the shared
     # reusable build workflow (single source of the build that the CI gate also
-    # uses). Only on operator-triggered preparation or deployment. The push is dormant
-    # until the tenant's registry coordinate is configured.
-    needs: [validate, dispatch]
+    # uses). Only on operator-triggered preparation or deployment.
+    needs: [validate, dispatch, settings]
     if: needs.dispatch.outputs.mode == 'forward'
     uses: ./.github/workflows/build-images.yml
     with:
       push: true
       environment: ${{ inputs.environment }}
+    # Named rather than inherited. The build job binds the same environment, whose
+    # own values are the ones it uses.
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
     permissions:
       contents: read
       id-token: write
 
   prepare:
     name: Prepare initial tenant images only (no rollout)
-    needs: [validate, dispatch, build]
+    needs: [validate, dispatch, settings, build]
     if: >-
       !cancelled() && inputs.prepare_images_only
       && needs.validate.result == 'success' && needs.dispatch.result == 'success'
+      && needs.settings.result == 'success'
       && (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'prepare')
     runs-on: ubuntu-latest
     timeout-minutes: 80
@@ -159,10 +207,10 @@ jobs:
       id-token: write
     environment: ${{ inputs.environment }}
     env:
-      RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
+      RESOURCE_GROUP_NAME: ${{ secrets.RESOURCE_GROUP_NAME }}
       ENVIRONMENT_NAME: ${{ vars.ENVIRONMENT_NAME }}
       DEPLOYMENT_MODE: ${{ needs.dispatch.outputs.mode }}
-      ACR: ${{ vars.ACR_LOGIN_SERVER }}
+      ACR: ${{ secrets.ACR_LOGIN_SERVER }}
       SAGE_ROOT: ${{ needs.build.outputs.sage_root }}
       BFF_ROOT: ${{ needs.build.outputs.bff_root }}
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
@@ -172,11 +220,23 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Protect tenant settings
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          SETTINGS_LEFT_BLANK: ${{ vars.SETTINGS_LEFT_BLANK }}
+        run: python3 deploy/workflow_privacy.py protect
+
       - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: needs.dispatch.outputs.mode == 'prepare' && inputs.rebuild_recovery
@@ -202,17 +262,18 @@ jobs:
   deploy:
     # Apply the deployment and converge the tenant. Bound to the dispatch-selected
     # tenant Environment (its `main`-only branch policy is the gate; its
-    # environment-scoped variables carry the deploy identity and the parameter
+    # environment-scoped settings carry the deploy identity and the parameter
     # set). Never runs on a PR.
-    needs: [validate, dispatch, build]
-    # Dispatch-only. The deploy identity and parameter set are environment-scoped
-    # variables, which GitHub does NOT expose to a job-level `if` — gating here on
-    # `vars.AZURE_CLIENT_ID` would evaluate empty and skip the apply forever. The
+    needs: [validate, dispatch, settings, build]
+    # Dispatch-only. The deploy identity and parameter set are environment-scoped,
+    # and GitHub does NOT expose those to a job-level `if` — gating here on
+    # the client id would evaluate empty and skip the apply forever. The
     # real gate is the environment binding (its `main`-only branch policy) plus azure/login,
     # which fails loudly if the tenant's identity is not configured.
     if: >-
       !cancelled() && !inputs.prepare_images_only
       && needs.validate.result == 'success' && needs.dispatch.result == 'success'
+      && needs.settings.result == 'success'
       && (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'rollback')
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -223,36 +284,38 @@ jobs:
       id-token: write
     environment: ${{ inputs.environment }}
     env:
-      # The tenant's parameter set — every coordinate is an environment-scoped
-      # GitHub variable supplied at deploy time, never committed to the repo.
+      # The tenant's parameter set, supplied from its GitHub Environment at deploy
+      # time and never committed to the repo. A setting that identifies the tenant
+      # is a secret, because the runner prints this block in a public log and hides
+      # only secrets. deploy/workflow_privacy.py holds the list.
       ENVIRONMENT_NAME: ${{ vars.ENVIRONMENT_NAME }}
       LOCATION: ${{ vars.LOCATION }}
-      RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
-      SAGE_AUDIENCE: ${{ vars.SAGE_AUDIENCE }}
-      PUBLISHER_EMAIL: ${{ vars.PUBLISHER_EMAIL }}
-      BFF_OIDC_CLIENT_ID: ${{ vars.BFF_OIDC_CLIENT_ID }}
-      MCP_CLIENT_ID: ${{ vars.MCP_CLIENT_ID }}
+      RESOURCE_GROUP_NAME: ${{ secrets.RESOURCE_GROUP_NAME }}
+      SAGE_AUDIENCE: ${{ secrets.SAGE_AUDIENCE }}
+      PUBLISHER_EMAIL: ${{ secrets.PUBLISHER_EMAIL }}
+      BFF_OIDC_CLIENT_ID: ${{ secrets.BFF_OIDC_CLIENT_ID }}
+      MCP_CLIENT_ID: ${{ secrets.MCP_CLIENT_ID }}
       # The deploy identity's own client id, named in SAGE's client map so a
       # write made under it records its client as CI.
-      DEPLOY_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      BASE_DOMAIN: ${{ vars.BASE_DOMAIN }}
+      DEPLOY_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      BASE_DOMAIN: ${{ secrets.BASE_DOMAIN }}
       POSTGRES_GENERATION: ${{ vars.POSTGRES_GENERATION }}
-      POSTGRES_AAD_ADMIN_OBJECT_ID: ${{ vars.POSTGRES_AAD_ADMIN_OBJECT_ID }}
-      POSTGRES_AAD_ADMIN_PRINCIPAL_NAME: ${{ vars.POSTGRES_AAD_ADMIN_PRINCIPAL_NAME }}
-      SHAREPOINT_SITE_ID: ${{ vars.SHAREPOINT_SITE_ID }}
-      SHAREPOINT_DRIVE_ID: ${{ vars.SHAREPOINT_DRIVE_ID }}
+      POSTGRES_AAD_ADMIN_OBJECT_ID: ${{ secrets.POSTGRES_AAD_ADMIN_OBJECT_ID }}
+      POSTGRES_AAD_ADMIN_PRINCIPAL_NAME: ${{ secrets.POSTGRES_AAD_ADMIN_PRINCIPAL_NAME }}
+      SHAREPOINT_SITE_ID: ${{ secrets.SHAREPOINT_SITE_ID }}
+      SHAREPOINT_DRIVE_ID: ${{ secrets.SHAREPOINT_DRIVE_ID }}
       # Optional: unset selects the template's own default for each.
       ABSTRACTION_PROVIDER: ${{ vars.ABSTRACTION_PROVIDER || 'anthropic' }}
-      FOUNDRY_ORGANIZATION_NAME: ${{ vars.FOUNDRY_ORGANIZATION_NAME }}
+      FOUNDRY_ORGANIZATION_NAME: ${{ secrets.FOUNDRY_ORGANIZATION_NAME }}
       FOUNDRY_COUNTRY_CODE: ${{ vars.FOUNDRY_COUNTRY_CODE || 'US' }}
       FOUNDRY_INDUSTRY: ${{ vars.FOUNDRY_INDUSTRY || 'other' }}
       FOUNDRY_CAPACITY: ${{ vars.FOUNDRY_CAPACITY || '40' }}
-      PREFLIGHT_EXPECTED_VAULTS: ${{ vars.PREFLIGHT_EXPECTED_VAULTS }}
+      PREFLIGHT_EXPECTED_VAULTS: ${{ secrets.PREFLIGHT_EXPECTED_VAULTS }}
       PREFLIGHT_VAULT_SOURCE: ${{ vars.PREFLIGHT_VAULT_SOURCE }}
       # Optional: unset reaches the preflight empty, which means its default.
       PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS: ${{ vars.PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS }}
       DEPLOYMENT_MODE: ${{ needs.dispatch.outputs.mode }}
-      ACR: ${{ vars.ACR_LOGIN_SERVER }}
+      ACR: ${{ secrets.ACR_LOGIN_SERVER }}
       SAGE_ROOT: ${{ needs.build.outputs.sage_root }}
       BFF_ROOT: ${{ needs.build.outputs.bff_root }}
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
@@ -266,11 +329,23 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Protect tenant settings
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          SETTINGS_LEFT_BLANK: ${{ vars.SETTINGS_LEFT_BLANK }}
+        run: python3 deploy/workflow_privacy.py protect
+
       - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
 
       - name: Check database migration fence
         run: bash deploy/postgres-migration-guard.sh deploy "$RESOURCE_GROUP_NAME" "$POSTGRES_GENERATION"
@@ -301,6 +376,8 @@ jobs:
             echo "::error::ABSTRACTION_PROVIDER is foundry but FOUNDRY_ORGANIZATION_NAME is not set."
             exit 1
           fi
+          # The preview names every production resource, so it goes to a private
+          # file; the wrapper shows an error with its identifiers replaced.
           preview=()
           rollback=()
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
@@ -309,7 +386,8 @@ jobs:
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
             rollback=(--parameters @"$RUNNER_TEMP/release-existing-parameters.json")
           fi
-          az deployment sub what-if ${preview[@]+"${preview[@]}"} \
+          python3 deploy/workflow_privacy.py run --output "$RUNNER_TEMP/release-what-if" -- \
+            az deployment sub what-if ${preview[@]+"${preview[@]}"} \
             --location "$LOCATION" \
             --template-file infra/main.bicep \
             --parameters \
@@ -333,19 +411,22 @@ jobs:
               foundryCountryCode="$FOUNDRY_COUNTRY_CODE" \
               foundryIndustry="$FOUNDRY_INDUSTRY" \
               foundryCapacity="$FOUNDRY_CAPACITY" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-what-if"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"}
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
             python3 deploy/recovery_images.py what-if
-          else
-            cat "$RUNNER_TEMP/release-what-if"
           fi
+
+      - name: Keep the preview in the tenant's private registry
+        # The image scan above signed in to it. docs/process/azure-deployment.md
+        # says how to read the preview.
+        run: python3 deploy/release_images.py retain preview "$RUNNER_TEMP/release-what-if"
 
       - name: Refresh Azure sign-in for registry verification
         uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Verify both scan receipts before apply
         run: python3 deploy/release_images.py verify
@@ -358,7 +439,8 @@ jobs:
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
             rollback=(--parameters @"$RUNNER_TEMP/release-existing-parameters.json")
           fi
-          az deployment sub create \
+          python3 deploy/workflow_privacy.py run --output "$RUNNER_TEMP/release-approval.json" -- \
+            az deployment sub create \
             --query properties.outputs --output json \
             --name "$ENVIRONMENT_NAME" \
             --location "$LOCATION" \
@@ -384,7 +466,7 @@ jobs:
               foundryCountryCode="$FOUNDRY_COUNTRY_CODE" \
               foundryIndustry="$FOUNDRY_INDUSTRY" \
               foundryCapacity="$FOUNDRY_CAPACITY" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-approval.json"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"}
 
       - name: Run the in-VNet Postgres bootstrap job
         id: bootstrap
@@ -409,10 +491,11 @@ jobs:
           EXECUTION="$(az containerapp job start \
             --name "$BOOTSTRAP_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
             --query name -o tsv)"
-          echo "Started bootstrap job execution: $EXECUTION"
+          echo "Started the bootstrap job"
           # The pgvector version report at the end of the job reads this
-          # execution's console output back from Log Analytics.
-          echo "execution=$EXECUTION" >> "$GITHUB_OUTPUT"
+          # execution's console output back from Log Analytics. A file, because a
+          # step output would be printed in that step's header.
+          printf '%s' "$EXECUTION" > "$RUNNER_TEMP/bootstrap-execution"
           # Mirrors infra/modules/postgres-bootstrap.bicep; the poll-budget gate
           # binds both to that module's replicaTimeout / replicaRetryLimit, so
           # neither number can move without the other.
@@ -464,9 +547,9 @@ jobs:
         # again here bounds that window by the post-deploy steps alone.
         uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Post-deploy preflight gate
         # A single probe checks every layer independently and fails the deploy if
@@ -531,10 +614,9 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         env:
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          BOOTSTRAP_EXECUTION: ${{ steps.bootstrap.outputs.execution }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
           set -uo pipefail
           bash deploy/azure-federated-signin.sh --if-stale || true
@@ -543,4 +625,5 @@ jobs:
           BOOTSTRAP_JOB="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
             --query properties.outputs.bootstrapJobName.value -o tsv || true)"
           az extension add --name log-analytics --yes --only-show-errors || true
+          BOOTSTRAP_EXECUTION="$(cat "$RUNNER_TEMP/bootstrap-execution" || true)"
           bash deploy/pgvector-version-report.sh "$LOG_CUSTOMER_ID" "$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"

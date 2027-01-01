@@ -38,31 +38,39 @@ jobs:
       id-token: write
     environment: ${{ inputs.environment }}
     env:
-      SAGE_AUDIENCE: ${{ vars.SAGE_AUDIENCE }}
-      BASE_DOMAIN: ${{ vars.BASE_DOMAIN }}
+      SAGE_AUDIENCE: ${{ secrets.SAGE_AUDIENCE }}
+      BASE_DOMAIN: ${{ secrets.BASE_DOMAIN }}
       ENVIRONMENT_NAME: ${{ vars.ENVIRONMENT_NAME }}
-      RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
+      RESOURCE_GROUP_NAME: ${{ secrets.RESOURCE_GROUP_NAME }}
       # The driver reads these from the environment.
-      SAGE_BASE_URL: https://sage.${{ vars.BASE_DOMAIN }}
+      SAGE_BASE_URL: https://sage.${{ secrets.BASE_DOMAIN }}
       SP_VALIDATE_VAULT_ID: cloud_validation
       # Shared across the two phase steps so post-restart reads the pre-restart probe.
       # github.workspace (not runner.temp, which is step-only) is valid in job env.
       SP_VALIDATE_STATE_FILE: ${{ github.workspace }}/spvalidate-state.json
       # The deploy identity's coordinates, for renewing the federated sign-in
       # after the recycle wait (deploy/azure-federated-signin.sh).
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Protect tenant settings
+        env:
+          SETTINGS_LEFT_BLANK: ${{ vars.SETTINGS_LEFT_BLANK }}
+        run: python3 deploy/workflow_privacy.py protect
+
       - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
 
       - name: Pre-restart validation
         # Mint via the v2 scope endpoint (/.default) so the issuer is the tenant's
@@ -97,7 +105,8 @@ jobs:
             --name "$SAGE_APP" --resource-group "$RESOURCE_GROUP_NAME" \
             --query "[?properties.active].name | [0]" -o tsv)"
           az containerapp revision restart \
-            --name "$SAGE_APP" --resource-group "$RESOURCE_GROUP_NAME" --revision "$ACTIVE"
+            --name "$SAGE_APP" --resource-group "$RESOURCE_GROUP_NAME" --revision "$ACTIVE" \
+            --output none
           echo "Waiting for SAGE to return to liveness..."
           for attempt in $(seq 1 36); do
             if curl -fsS "$SAGE_BASE_URL/health" >/dev/null; then

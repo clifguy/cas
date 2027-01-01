@@ -62,8 +62,10 @@ def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
         "UPDATE_PGVECTOR_EXTENSION": "update_pgvector_extension",
     }.items():
         assert deploy["env"][variable] == f"${{{{ inputs.{input_name} }}}}"
-    for variable in ("POSTGRES_GENERATION", "PREFLIGHT_EXPECTED_VAULTS", "PREFLIGHT_VAULT_SOURCE"):
+    for variable in ("POSTGRES_GENERATION", "PREFLIGHT_VAULT_SOURCE"):
         assert deploy["env"][variable] == f"${{{{ vars.{variable} }}}}"
+    vaults = deploy["env"]["PREFLIGHT_EXPECTED_VAULTS"]
+    assert vaults == "${{ secrets.PREFLIGHT_EXPECTED_VAULTS }}"
 
     for name in ("dispatch", "prepare", "deploy"):
         job = infra["jobs"][name]
@@ -78,8 +80,8 @@ def test_recovery_jobs_read_mode_and_build_outputs():
     shared = {
         "DEPLOYMENT_MODE": "${{ needs.dispatch.outputs.mode }}",
         "ENVIRONMENT_NAME": "${{ vars.ENVIRONMENT_NAME }}",
-        "RESOURCE_GROUP_NAME": "${{ vars.RESOURCE_GROUP_NAME }}",
-        "ACR": "${{ vars.ACR_LOGIN_SERVER }}",
+        "RESOURCE_GROUP_NAME": "${{ secrets.RESOURCE_GROUP_NAME }}",
+        "ACR": "${{ secrets.ACR_LOGIN_SERVER }}",
         "SAGE_ROOT": "${{ needs.build.outputs.sage_root }}",
         "BFF_ROOT": "${{ needs.build.outputs.bff_root }}",
         "IMAGE_TAG": "${{ needs.build.outputs.image_tag }}",
@@ -104,22 +106,24 @@ def test_recovery_jobs_read_mode_and_build_outputs():
 
 def test_recovery_job_and_step_gates():
     jobs = workflow("infra")["jobs"]
-    assert set(jobs["build"]["needs"]) == {"validate", "dispatch"}
+    assert set(jobs["build"]["needs"]) == {"validate", "dispatch", "settings"}
     assert jobs["build"]["if"] == "needs.dispatch.outputs.mode == 'forward'"
     job_conditions = {
         "prepare": (
             "!cancelled() && inputs.prepare_images_only "
             "&& needs.validate.result == 'success' && needs.dispatch.result == 'success' "
+            "&& needs.settings.result == 'success' "
             "&& (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'prepare')"
         ),
         "deploy": (
             "!cancelled() && !inputs.prepare_images_only "
             "&& needs.validate.result == 'success' && needs.dispatch.result == 'success' "
+            "&& needs.settings.result == 'success' "
             "&& (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'rollback')"
         ),
     }
     for name, condition in job_conditions.items():
-        assert set(jobs[name]["needs"]) == {"validate", "dispatch", "build"}
+        assert set(jobs[name]["needs"]) == {"validate", "dispatch", "settings", "build"}
         assert " ".join(jobs[name]["if"].split()) == condition
 
     prep_steps = jobs["prepare"]["steps"]
@@ -234,6 +238,12 @@ class RecoveryRunner:
             "GITHUB_REPOSITORY": "example/cas",
             "GITHUB_RUN_ATTEMPT": "1",
             "ACR": self.state["registry"],
+            "ACR_LOGIN_SERVER": self.state["registry"],
+            "AZURE_CLIENT_ID": "aaaaaaaa-0000-4000-8000-000000000001",
+            "AZURE_TENANT_ID": "aaaaaaaa-0000-4000-8000-000000000002",
+            "AZURE_SUBSCRIPTION_ID": "aaaaaaaa-0000-4000-8000-000000000003",
+            "PREFLIGHT_EXPECTED_VAULTS": "cafe,evidence,zebra_notes",
+            "SETTINGS_LEFT_BLANK": "FOUNDRY_ORGANIZATION_NAME",
             "DEPLOY_ENVIRONMENT": "test-prod",
             "ENVIRONMENT_NAME": "test",
             "RESOURCE_GROUP_NAME": "tenant-test",
@@ -340,6 +350,7 @@ class RecoveryRunner:
         job = "prepare" if mode == "prepare" else "deploy"
         assert self.jobs[job]["env"]["DEPLOYMENT_MODE"] == "${{ needs.dispatch.outputs.mode }}"
         self.env["DEPLOYMENT_MODE"] = mode
+        masks = []
         for step in self.jobs[job]["steps"]:
             if step.get("name") == "Converge the app tier":
                 break
@@ -357,11 +368,40 @@ class RecoveryRunner:
             result = self.run_step(step)
             if result.returncode:
                 return step["name"], result
+            masks += re.findall(r"^::add-mask::(.+)$", result.stdout, re.M)
+            if step.get("name") in ("Protect tenant settings", "Hide the signed-in identity"):
+                continue
             if mode == "prepare":
-                match = re.search(r"Recovery evidence commitment ([a-f0-9]{64})", result.stdout)
-                assert match, result.stdout
+                assert {"zebra_notes", "22222222-2222-4222-8222-222222222222"} <= set(masks)
+                # Recovery reads the log as the runner leaves it.
+                log = result.stdout
+                for mask in masks:
+                    log = log.replace(mask, "***")
+                match = re.search(r"Recovery evidence commitment ([a-f0-9]{64})", log)
+                assert match, log
                 (self.temp / "commitment").write_text(match[1])
         return None, None
+
+    def forward_preview_and_apply(self, case):
+        """Run a forward deployment's preview, its storage and the apply."""
+        self.env.update(
+            FAKE_CASE=case, GITHUB_RUN_ID="40", DEPLOYMENT_MODE="forward", IMAGE_TAG="1.0.0-a"
+        )
+        self.env.update(SAGE_DIGEST="sha256:1", BFF_DIGEST="sha256:2")
+        names = (
+            "What-if gate (preview; blocks on a Bicep error)",
+            "Keep the preview in the tenant's private registry",
+            "Deploy (Bicep apply)",
+        )
+        steps = [s for s in self.jobs["deploy"]["steps"] if s.get("name") in names]
+        assert tuple(s["name"] for s in steps) == names
+        log = ""
+        for step in steps:
+            result = self.run_step(step)
+            log += result.stdout + result.stderr
+            if result.returncode:
+                return step["name"], log
+        return None, log
 
     def calls(self):
         return [json.loads(line) for line in (self.temp / "calls").read_text().splitlines()]
@@ -413,6 +453,27 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
     assert {scan.split("@")[1] for scan in scans[:2]} == {
         runner.state["images"][root] for root in runner.state["patched"].values()
     }
+
+
+def test_forward_preview_is_kept_privately_and_never_printed(tmp_path):
+    runner = RecoveryRunner(tmp_path)
+    failed, log = runner.forward_preview_and_apply("ok")
+    assert failed is None, log
+    assert (tmp_path / "create").exists()
+    (kept,) = json.loads((tmp_path / "40-1-preview").read_text())
+    assert "/subscriptions/test/resourceGroups/tenant-test" in kept["text"]
+    for planted in ("tenant-test", "subscriptions", "zebra-output", runner.state["registry"]):
+        assert planted not in log
+
+
+def test_malformed_template_stops_the_apply_with_a_readable_error(tmp_path):
+    runner = RecoveryRunner(tmp_path)
+    failed, log = runner.forward_preview_and_apply("malformed-template")
+    assert failed == "What-if gate (preview; blocks on a Bicep error)"
+    assert not (tmp_path / "create").exists()
+    assert "infra/main.bicep(12,3)" in log and "BCP057" in log
+    assert "InvalidTemplateDeployment" in log
+    assert "tenant-test" not in log and "aaaaaaaa" not in log
 
 
 @pytest.mark.parametrize(

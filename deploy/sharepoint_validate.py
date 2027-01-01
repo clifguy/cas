@@ -465,13 +465,14 @@ def _check_ingest(ctx: _Context) -> tuple[str, str]:
         if outcome.error_count != 0 or outcome.created < 1:
             return _FAIL, (
                 f"{kind} error_count={outcome.error_count} "
-                f"created={outcome.created} {outcome.errors}"
+                f"created={outcome.created} "
+                f"codes={sorted(c for c in outcome.error_codes if c)}"
             )
         probe.document_id = outcome.completed["document_id"]
         created_total += outcome.created
     ctx.write_state()
-    ids = " ".join(f"{kind}={pid}" for kind, pid in sorted(ctx.probe_ids().items()))
-    return _PASS, f"{ids} created={created_total}"
+    # Kinds, not ids: the workflow log is public.
+    return _PASS, f"probes={','.join(sorted(ctx.probe_ids()))} created={created_total}"
 
 
 def _check_readback(ctx: _Context) -> tuple[str, str]:

@@ -114,8 +114,14 @@ line ends with `(update manually: ALTER EXTENSION vector UPDATE)`.
 The deploy run shows this line in its last step, read back from Log Analytics once
 ingestion catches up, and raises a warning annotation for `installed-behind` or
 `library-behind`. That step is report-only: it runs whenever the bootstrap succeeded and
-can never fail the deploy. If ingestion is slow, its notice gives the query to re-run; if
-the query itself fails, the notice carries the Azure CLI's first error line instead.
+can never fail the deploy. If ingestion is slow, its notice says so; if the query itself
+fails, the notice carries the Azure CLI's error code instead. The log is public, so neither
+names the workspace or the job. To read the line later, use the `logAnalyticsCustomerId` and
+`bootstrapJobName` outputs of the tenant's deployment:
+
+```bash
+az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) | where ContainerJobName_s == '$BOOTSTRAP_JOB' | where Log_s startswith 'pgvector version report:' | order by TimeGenerated desc | project Log_s | take 1" --output tsv
+```
 
 Without the opt-in below the job never updates the extension. When the line carries the
 update hint, the step also raises a notice pointing at that opt-in.

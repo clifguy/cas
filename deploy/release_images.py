@@ -288,7 +288,7 @@ def readback(approval: dict, image: str) -> dict:
     return compare(rows, revision, image)
 
 
-def main(action: str) -> None:
+def main(action: str, *arguments: str) -> None:
     if action == "local":
         results = [
             subprocess.run(  # noqa: S603 - fixed tools, argv only, no shell
@@ -301,6 +301,12 @@ def main(action: str) -> None:
         return
     if action == "scanner":
         print(VERSION, CHECKSUM)
+        return
+    if action == "retain":
+        # Keep files that must not reach the log: retain STAGE FILE...
+        stage, *names = arguments
+        retain([{"name": Path(n).name, "text": Path(n).read_text()} for n in names], stage)
+        print(f"Kept in the tenant registry as the {stage} evidence of this run.")
         return
     path = Path(env["RUNNER_TEMP"]) / "release-receipts.json"
     if action == "scan":
@@ -360,7 +366,7 @@ def main(action: str) -> None:
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1])
+        main(*sys.argv[1:])
     except Exception:
         if sys.argv[1:] == ["local"]:
             sys.exit("Local image scan failed. See the scanner output in this CI step.")

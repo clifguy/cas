@@ -25,11 +25,10 @@ REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 WORKFLOWS: Final[Path] = REPO_ROOT / ".github" / "workflows"
 RENEW: Final[str] = "bash deploy/azure-federated-signin.sh --if-stale"
 STATUS_CALL: Final[str] = "az containerapp job execution show"
-LOG_QUERY: Final[str] = "az monitor log-analytics query"
 COORDINATES: Final[dict[str, str]] = {
-    "AZURE_CLIENT_ID": "${{ vars.AZURE_CLIENT_ID }}",
-    "AZURE_TENANT_ID": "${{ vars.AZURE_TENANT_ID }}",
-    "AZURE_SUBSCRIPTION_ID": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+    "AZURE_CLIENT_ID": "${{ secrets.AZURE_CLIENT_ID }}",
+    "AZURE_TENANT_ID": "${{ secrets.AZURE_TENANT_ID }}",
+    "AZURE_SUBSCRIPTION_ID": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
 }
 
 
@@ -76,19 +75,6 @@ def _poll_loop_problem(run: str) -> str | None:
     return None
 
 
-def _log_query_problem(run: str) -> str | None:
-    """Why a Log Analytics query after a wait does not follow a renewal."""
-    commands = _commands(run)
-    query = next((i for i, c in enumerate(commands) if c.startswith(LOG_QUERY)), None)
-    if query is None:
-        return "no Log Analytics query found"
-    preceding = commands[:query]
-    last_wait = max((i for i, c in enumerate(preceding) if c.startswith("sleep ")), default=-1)
-    if not any(c == RENEW for c in preceding[last_wait + 1 :]):
-        return f"`{RENEW}` must run after the last wait and before `{LOG_QUERY}`"
-    return None
-
-
 def _mint_problem(run: str) -> str | None:
     """Why a step's token mint does not follow a renewal in the same step."""
     commands = _commands(run)
@@ -117,11 +103,6 @@ def _maintenance_wait_run() -> str:
 
 def test_maintenance_poll_loop_renews_the_sign_in() -> None:
     problem = _poll_loop_problem(_maintenance_wait_run())
-    assert problem is None, problem
-
-
-def test_maintenance_log_query_follows_a_renewal() -> None:
-    problem = _log_query_problem(_maintenance_wait_run())
     assert problem is None, problem
 
 
@@ -171,13 +152,6 @@ while [ "$(date +%s)" -lt "$POLL_DEADLINE" ]; do
   {renew_after}
   sleep 10
 done
-if [ "$OK" != true ]; then
-  {renew_diag}
-  sleep 120
-  {renew_query}
-  az monitor log-analytics query --workspace "$WS" \\
-    --analytics-query "x" --output table || true
-fi
 """
 
 
@@ -185,8 +159,6 @@ def _loop(**overrides: str) -> str:
     parts = {
         "renew_before": RENEW,
         "renew_after": "",
-        "renew_diag": "",
-        "renew_query": RENEW,
     }
     parts.update(overrides)
     return _LOOP.format(**parts)
@@ -194,7 +166,6 @@ def _loop(**overrides: str) -> str:
 
 def test_detectors_accept_the_correct_shape() -> None:
     assert _poll_loop_problem(_loop()) is None
-    assert _log_query_problem(_loop()) is None
 
 
 @pytest.mark.parametrize(
@@ -210,17 +181,6 @@ def test_poll_loop_detector_rejects(label: str, script: str) -> None:
     assert _poll_loop_problem(script) is not None, label
 
 
-@pytest.mark.parametrize(
-    ("label", "script"),
-    [
-        ("renewal missing before the query", _loop(renew_query="")),
-        ("renewal only before the ingestion wait", _loop(renew_query="", renew_diag=RENEW)),
-    ],
-)
-def test_log_query_detector_rejects(label: str, script: str) -> None:
-    assert _log_query_problem(script) is not None, label
-
-
 def test_mint_detector_rejects_a_missing_or_late_renewal() -> None:
     mint = 'TOKEN="$(az account get-access-token --scope "$A/.default" -o tsv)" \\\n  run-it'
     assert _mint_problem(f"set -e\n{RENEW}\n{mint}\n") is None
@@ -234,5 +194,5 @@ def test_coordinates_detector_rejects_a_missing_or_wrong_coordinate() -> None:
     for key in COORDINATES:
         missing = {k: v for k, v in COORDINATES.items() if k != key}
         assert _coordinates_problem({"env": missing}) is not None
-        wrong = {**COORDINATES, key: "${{ vars.SOMETHING_ELSE }}"}
+        wrong = {**COORDINATES, key: "${{ secrets.SOMETHING_ELSE }}"}
         assert _coordinates_problem({"env": wrong}) is not None

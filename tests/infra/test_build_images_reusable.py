@@ -97,13 +97,13 @@ def test_builds_both_images_and_bakes_version() -> None:
     assert "build_info" in raw, "the version must be single-sourced from sage.build_info"
 
 
-def test_push_is_oidc_and_dormant_until_registry_set() -> None:
-    """The push authenticates via OIDC (no stored secret) and is gated on the
-    registry login-server coordinate, so it stays dormant until configured.
+def test_push_is_oidc_and_reads_the_registry_coordinate() -> None:
+    """The push authenticates via OIDC (no stored credential) and goes to the
+    tenant's registry.
     """
     raw = BUILD_WORKFLOW.read_text(encoding="utf-8")
     assert "azure/login" in raw, "the push must authenticate via the OIDC azure/login action"
-    assert "ACR_LOGIN_SERVER" in raw, "the push must be gated on the ACR_LOGIN_SERVER coordinate"
+    assert "ACR_LOGIN_SERVER" in raw, "the push must read the ACR_LOGIN_SERVER coordinate"
     lowered = raw.lower()
     for forbidden in ("client-secret", "client_secret", "azure_client_secret", "creds:"):
         assert forbidden not in lowered, (
@@ -374,34 +374,26 @@ def _normalise_expr(raw: str) -> str:
 
 
 def test_the_registry_gate_is_expressed_identically_everywhere() -> None:
-    """One decision, spelled out at four sites, must stay one decision.
+    """One decision, spelled out at several sites, must stay one decision.
 
-    Whether this run pushes is decided by the same conjunction in four places:
-    the two login steps' conditions and the resolved flag on each build step.
-    They are independent copies, so they can drift -- and drift is worse than a
-    hard failure in one direction. A build whose flag says no while the caller
-    expects a push succeeds, loads its images into a daemon nobody reads, and
-    reports green having produced no artifact; the miss surfaces later, at the
-    app tier, as an image that cannot be pulled.
+    Whether this run pushes decides the settings check, the two sign-ins and each
+    build's output mode. A build whose flag says no while the caller expects a
+    push succeeds, loads its images into a daemon nobody reads, and reports green
+    having produced no artifact. Incomplete registry settings are refused by the
+    settings check, never read as a request not to push.
     """
-    conditions: dict[str, str] = {}
-    for index, step in enumerate(_steps()):
-        condition = str(step.get("if") or "")
-        if "ACR_LOGIN_SERVER" in condition:
-            conditions[f"step {index} if"] = _normalise_expr(condition)
-        env = step.get("env") or {}
-        if "PUSH_TO_REGISTRY" in env:
-            conditions[f"step {index} env.PUSH_TO_REGISTRY"] = _normalise_expr(
-                str(env["PUSH_TO_REGISTRY"])
-            )
-
-    assert len(conditions) == 4, (
-        "expected the registry gate at four sites -- two login conditions and "
-        f"one resolved flag per build step -- found {sorted(conditions)}"
-    )
-    assert len(set(conditions.values())) == 1, (
-        f"the registry gate has drifted between its copies: {conditions}"
-    )
+    steps = _steps()
+    gated = [
+        step
+        for step in steps
+        if "azure/login" in _uses_of(step)
+        or "az acr login" in _run_of(step)
+        or "workflow_privacy.py protect" in _run_of(step)
+    ]
+    assert len(gated) == 3
+    assert {step.get("if") for step in gated} == {"inputs.push"}
+    flags = [step["env"]["PUSH_TO_REGISTRY"] for step in steps if _is_buildx_step(step)]
+    assert flags == ["${{ inputs.push }}"] * 2
 
 
 def test_the_layer_cache_is_read_everywhere_and_written_only_on_request() -> None:

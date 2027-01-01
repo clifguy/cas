@@ -130,8 +130,8 @@ def test_oidc_posture() -> None:
             f"deploy identity must be OIDC-federated, not a stored secret ({forbidden!r})"
         )
     assert "azure/login@" in raw, "harness must authenticate with azure/login"
-    assert "vars.AZURE_CLIENT_ID" in raw, (
-        "harness must read the deploy identity from a GitHub variable"
+    assert "secrets.AZURE_CLIENT_ID" in raw, (
+        "harness must read the deploy identity from a GitHub secret"
     )
 
 

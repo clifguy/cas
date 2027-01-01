@@ -51,10 +51,12 @@ import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Final
 
 import pytest
 
+from deploy import sharepoint_validate
 from tests.deploy._stub_server import serve_threaded, serve_uvicorn
 from tests.helpers.vault_source_selection import select_vault_source_binding
 
@@ -253,7 +255,9 @@ def test_faithful_docx_probe_ingests_under_markdown_only_doc_type(
         proc = _run_driver(base, "pre-restart", tmp_path / "state.json")
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "check=ingest status=PASS" in proc.stdout, proc.stdout
-    assert "docx=" in proc.stdout, f"the docx probe must have been created: {proc.stdout}"
+    assert "probes=docx,markdown created=2" in proc.stdout, (
+        f"the docx probe must have been created: {proc.stdout}"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -775,6 +779,48 @@ def test_trap_empty_ingest_summary_fails_ingest(tmp_path: Path) -> None:
         proc = _run_driver(base, "pre-restart", tmp_path / "state.json")
     assert proc.returncode != 0, "an empty ingest must fail the driver"
     assert "check=ingest status=FAIL" in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_ingest_verdict_names_no_document(
+    refused: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The verdict line reaches a public workflow log, so it carries the probe
+    kinds and the error codes, never a document id, whether the ingest passed or
+    was refused over a document the vault already holds.
+    """
+    errors = [
+        {
+            "code": "duplicate_content",
+            "message": "held as zebra_existing",
+            "detail": {"existing_document_id": "zebra_existing"},
+        }
+    ]
+    events = [
+        {"event_type": "progress", "status": "completed", "document_id": "zebra_created"},
+        {
+            "event_type": "summary",
+            "documents_created": {"new": 0 if refused else 1, "new_version": 0},
+            "error_count": 1 if refused else 0,
+            "errors": errors if refused else [],
+        },
+    ]
+    monkeypatch.setattr(
+        sharepoint_validate,
+        "_ingest_probe",
+        lambda *_: sharepoint_validate._IngestOutcome(200, events),
+    )
+    context = SimpleNamespace(
+        probes={},
+        write_state=lambda: None,
+        probe_ids=lambda: {kind: "zebra_created" for kind in ("markdown", "docx")},
+    )
+    status, detail = sharepoint_validate._check_ingest(context)
+    assert "zebra" not in detail
+    if refused:
+        assert status == "FAIL" and "codes=['duplicate_content']" in detail
+    else:
+        assert status == "PASS" and detail == "probes=docx,markdown created=2"
 
 
 @pytest.mark.parametrize(

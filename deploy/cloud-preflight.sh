@@ -1189,8 +1189,14 @@ check_vault_load() {
   return 1
 }
 
+# A GitHub Actions log is public. There, a vault is named by its position in
+# PREFLIGHT_EXPECTED_VAULTS, and documents and platform hosts are not named.
+in_public_log() {
+  [ "${GITHUB_ACTIONS:-}" = true ]
+}
+
 vault_inventory_ready() {
-  local ids="$1" count missing v advertised found
+  local ids="$1" count missing v advertised found position=0
   if [ -z "$ids" ]; then
     DETAIL_MSG="/sage_vaults 200 but zero vaults"
     return 1
@@ -1205,6 +1211,7 @@ vault_inventory_ready() {
   # that never loaded.
   set -f
   for v in $PREFLIGHT_EXPECTED_VAULTS; do
+    position=$((position + 1))
     [ -z "$v" ] && continue
     # Compared as a string, never as a pattern: the id is matched with the
     # shell's own string equality against each advertised id in turn, so no
@@ -1219,7 +1226,11 @@ vault_inventory_ready() {
       fi
     done <<<"$ids"
     if [ -z "$found" ]; then
-      missing="$missing $v"
+      if in_public_log; then
+        missing="$missing #$position"
+      else
+        missing="$missing $v"
+      fi
     fi
   done
   set +f
@@ -1241,6 +1252,7 @@ check_retrieval_pg() {
   fi
   http_post "$SAGE_BASE_URL/sage_vaults/$vid/discover" '{"mode":"catalog","limit":1}' "$AUTH_TOKEN"
   if [ "$HTTP_CODE" != 200 ]; then
+    in_public_log && vid="the probed vault"
     DETAIL_MSG="catalog discover on '$vid' returned $HTTP_CODE (Postgres path unhealthy)"
     return 1
   fi
@@ -1397,7 +1409,7 @@ check_core_api_document_reads() {
     DETAIL_MSG="skipped: no vault id available to probe (vault_load produced none)"
     return 2
   fi
-  local base="$SAGE_BASE_URL/sage_vaults/$PROBE_VAULT_ID" rc tolerated_note=""
+  local base="$SAGE_BASE_URL/sage_vaults/$PROBE_VAULT_ID" rc tolerated_note="" read_note=""
   resolve_probe_document "$PROBE_VAULT_ID"
   rc=$?
   if [ "$rc" = 1 ]; then
@@ -1443,7 +1455,8 @@ check_core_api_document_reads() {
     return 1
   fi
   [ -n "$SWEEP_TOLERATED" ] && tolerated_note=" tolerated:$SWEEP_TOLERATED"
-  DETAIL_MSG="document-scoped reads healthy on '$DOC_FIRST_ID' (document/headings/traverse, each echoing the requested id);$tolerated_note absent-document negative controls 404"
+  in_public_log || read_note=" on '$DOC_FIRST_ID'"
+  DETAIL_MSG="document-scoped reads healthy$read_note (document/headings/traverse, each echoing the requested id);$tolerated_note absent-document negative controls 404"
   return 0
 }
 
@@ -1723,13 +1736,16 @@ check_dns_cname() { # fqdn suffix
   got="$(resolve_record CNAME "$fqdn")"
   control="$(resolve_record CNAME "cas-preflight-nxdomain-control.$fqdn")"
   if [ -n "$control" ]; then
+    in_public_log && control="a target"
     DETAIL_MSG="control failed: bogus name resolved ('$control') -> resolver is wildcarding; '$fqdn' not creditable"
     return 1
   fi
   if cname_matches_suffix "$got" "$suffix"; then
+    in_public_log && got="a target"
     DETAIL_MSG="$fqdn CNAME -> '$got' (matches '$suffix'); NXDOMAIN control held"
     return 0
   fi
+  in_public_log && got="${got:+a target}"
   DETAIL_MSG="$fqdn CNAME '$got' does not match the expected target '$suffix'"
   return 1
 }
