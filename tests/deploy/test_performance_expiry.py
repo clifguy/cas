@@ -15,7 +15,10 @@ import pytest
 from deploy import performance_trial as trial
 from tests.deploy.test_performance_canary import canary, command_setup
 
-RUNBOOK = "Microsoft.Automation/automationAccounts/runbooks"
+IDENTITY = "Microsoft.ManagedIdentity/userAssignedIdentities"
+ACCOUNT = "Microsoft.Automation/automationAccounts"
+STORAGE = "Microsoft.Storage/storageAccounts"
+RUNBOOK = ACCOUNT + "/runbooks"
 
 
 def write_spec(tmp_path, window_seconds):
@@ -98,7 +101,8 @@ def test_scheduled_deletion_never_starts_before_the_expiry_it_enforces(tmp_path,
     _, cloud, out, invoke = command_setup(tmp_path, monkeypatch, expiry_only=True)
     assert invoke("run") == 0
     receipt = json.loads((out / "expiry-receipt.json").read_text())
-    started = cloud.arm("GET", receipt["schedule"]).json()["properties"]["startTime"]
+    schedule = cloud.arm("GET", receipt["schedule"]).json()["properties"]
+    started = schedule["startTime"]
     enforced = cloud.arm("GET", receipt["link"]).json()["properties"]["parameters"]["ExpiresAt"]
     groups = cloud.base.groups
     tagged = {
@@ -108,6 +112,25 @@ def test_scheduled_deletion_never_starts_before_the_expiry_it_enforces(tmp_path,
     # The script compares the tag text exactly, so the strings must agree too.
     assert tagged == {enforced} == {receipt["expires_at"]}
     assert trial.utc(started) == trial.utc(enforced)
+    assert schedule["frequency"] == "OneTime"
+
+
+def test_schedule_is_armed_to_delete_exactly_this_trial(tmp_path, monkeypatch):
+    plan, cloud, out, invoke = command_setup(tmp_path, monkeypatch, expiry_only=True)
+    assert invoke("run") == 0
+    receipt = json.loads((out / "expiry-receipt.json").read_text())
+    # Read the request itself: the code's own check only compares Azure's reply with it.
+    assert cloud.rows[receipt["link"]]["properties"] == {
+        "schedule": {"name": "expiry"},
+        "runbook": {"name": "expire"},
+        "parameters": {
+            "SubscriptionId": plan["subscription_id"],
+            "TrialGroup": "rg-ingest-perf-" + plan["run_id"],
+            "RunId": plan["run_id"],
+            "ExpiresAt": cloud.plan["expires_at"],
+            "Action": "Expire",
+        },
+    }
 
 
 @pytest.mark.parametrize("drift", PARAMETER_DRIFT)
@@ -152,6 +175,20 @@ def test_finished_rehearsal_with_other_parameters_proves_nothing(tmp_path, monke
         trial.verify_expiry_rehearsal(cloud.plan, cloud, cloud)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"status": "Failed"}, {"runbook": {"name": "other"}}],
+    ids=["failed", "other-runbook"],
+)
+def test_rehearsal_job_that_did_not_finish_the_cleanup_proves_nothing(
+    tmp_path, monkeypatch, change
+):
+    _, cloud, _, _ = command_setup(tmp_path, monkeypatch)
+    alter_response(monkeypatch, cloud, "/jobs/", lambda p: p.update(change))
+    with pytest.raises(ValueError, match="does not prove exact deletion"):
+        trial.verify_expiry_rehearsal(cloud.plan, cloud, cloud)
+
+
 def test_finished_rehearsal_without_parameters_proves_nothing(tmp_path, monkeypatch):
     _, cloud, _, _ = command_setup(tmp_path, monkeypatch)
     alter_response(monkeypatch, cloud, "/jobs/", lambda p: p.update(parameters=None))
@@ -167,8 +204,8 @@ def test_armed_rehearsal_exports_and_is_cleaned_up_after_scheduled_deletion(tmp_
     assert receipt["foundation_only"]
     snapshot = json.loads((out / receipt["files"][0]["path"]).read_text())
     assert [[row["type"] for row in group["resources"]] for group in snapshot["inventories"]] == [
-        [],
-        [RUNBOOK],
+        [IDENTITY],
+        [ACCOUNT, STORAGE, RUNBOOK],
     ]
 
     # The schedule deletes the trial group and leaves the controller.
@@ -183,9 +220,14 @@ def test_armed_rehearsal_exports_and_is_cleaned_up_after_scheduled_deletion(tmp_
 def test_export_ignores_the_case_of_the_runbook_id(tmp_path, monkeypatch):
     _, cloud, _, invoke = command_setup(tmp_path, monkeypatch, expiry_only=True)
     invoke("run")
-    runbook = cloud.base.resources[cloud.plan["controller_group"]][0]
+    runbook = published_runbook(cloud)
     runbook["id"] = runbook["id"].replace("/resourceGroups/rg-", "/resourcegroups/RG-")
     assert invoke("export") == 0
+
+
+def published_runbook(cloud):
+    resources = cloud.base.resources[cloud.plan["controller_group"]]
+    return next(row for row in resources if row["type"] == RUNBOOK)
 
 
 def other_name(row):
@@ -204,7 +246,7 @@ def other_type(row):
 def test_export_refuses_anything_but_the_cleanup_runbook(tmp_path, monkeypatch, change):
     _, cloud, out, invoke = command_setup(tmp_path, monkeypatch, expiry_only=True)
     invoke("run")
-    change(cloud.base.resources[cloud.plan["controller_group"]][0])
+    change(published_runbook(cloud))
     with pytest.raises(ValueError, match="nonempty measurement foundation"):
         invoke("export")
     assert not (out / "export-receipt.json").exists()
@@ -213,9 +255,9 @@ def test_export_refuses_anything_but_the_cleanup_runbook(tmp_path, monkeypatch, 
 def test_export_refuses_a_runbook_in_the_trial_group(tmp_path, monkeypatch):
     _, cloud, out, invoke = command_setup(tmp_path, monkeypatch, expiry_only=True)
     invoke("run")
-    stray = copy.deepcopy(cloud.base.resources[cloud.plan["controller_group"]][0])
+    stray = copy.deepcopy(published_runbook(cloud))
     stray["id"] = stray["id"].replace(cloud.plan["controller_group"], cloud.plan["resource_group"])
-    cloud.base.resources[cloud.plan["resource_group"]] = [stray]
+    cloud.base.resources[cloud.plan["resource_group"]].append(stray)
     with pytest.raises(ValueError, match="nonempty measurement foundation"):
         invoke("export")
     assert not (out / "export-receipt.json").exists()
