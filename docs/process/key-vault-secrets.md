@@ -130,24 +130,87 @@ fi
 ```
 
 **Rotating it** is a planned step, because the gateway and SAGE read it
-independently, and the loader keeps an existing key by design. Set a new
-version directly, then have API Management refresh its named value and restart
-the SAGE revision; until both hold the new value, SAGE refuses the gateway's
-requests:
+independently, and the loader keeps an existing key by design. SAGE accepts one
+key at a time, so from when either side takes the new value until both have it,
+SAGE refuses the gateway's requests. Expect about a minute of that while SAGE
+restarts. Pick a time when no deployment or document processing is running, and
+go through steps 1 to 3 without a pause: once the new version is stored, Azure
+may pick it up by itself, within 30 minutes for the container app and four hours
+for the gateway.
 
-```bash
-ingress_key="$(openssl rand -hex 32)"
-printf '%s' "$ingress_key" >"$scratch/ingress"
-unset ingress_key
-az keyvault secret set --vault-name "$KV" --name sage-ingress-key \
-  --file "$scratch/ingress" --encoding utf-8 --output none
-APIM="$(az apim list -g "$RG" --query '[0].name' -o tsv)"
-az rest --method POST --url "https://management.azure.com$(az apim show -g "$RG" -n "$APIM" \
-  --query id -o tsv)/namedValues/sage-ingress-key/refreshSecret?api-version=2022-08-01"
-az containerapp revision restart -g "$RG" -n "ca-sage-$ENV" \
-  --revision "$(az containerapp show -g "$RG" -n "ca-sage-$ENV" \
-    --query properties.latestRevisionName -o tsv)"
-```
+1. Store a new version, keeping the current version's identifier for step 5:
+
+   ```bash
+   old_version="$(az keyvault secret show --vault-name "$KV" --name sage-ingress-key \
+     --query id -o tsv)"
+   ingress_key="$(openssl rand -hex 32)"
+   printf '%s' "$ingress_key" >"$scratch/ingress"
+   unset ingress_key
+   az keyvault secret set --vault-name "$KV" --name sage-ingress-key \
+     --file "$scratch/ingress" --encoding utf-8 --output none
+   ```
+
+2. Set the container app's Key Vault reference again, unchanged. The container
+   app keeps a cached copy of the value, and **restarting a revision reuses that
+   copy**; setting the reference makes it read the new version. The running
+   revision is not affected yet.
+
+   ```bash
+   secret_query="properties.configuration.secrets[?name=='sage-ingress-key'] | [0]"
+   url="$(az containerapp show -g "$RG" -n "ca-sage-$ENV" \
+     --query "$secret_query.keyVaultUrl" -o tsv)"
+   identity="$(az containerapp show -g "$RG" -n "ca-sage-$ENV" \
+     --query "$secret_query.identity" -o tsv)"
+   az containerapp secret set -g "$RG" -n "ca-sage-$ENV" --output none \
+     --secrets "sage-ingress-key=keyvaultref:$url,identityref:$identity"
+   # confirm the cached copy is the new key, without printing it:
+   az containerapp secret show -g "$RG" -n "ca-sage-$ENV" \
+     --secret-name sage-ingress-key --query value -o tsv | tr -d '\n' \
+     | cmp - "$scratch/ingress" && echo "new key staged"
+   ```
+
+   Continue only once it prints `new key staged`.
+
+3. Switch both sides: restart the SAGE revision and have API Management refresh
+   its named value.
+
+   ```bash
+   APIM="$(az apim list -g "$RG" --query '[0].name' -o tsv)"
+   apim_id="$(az apim show -g "$RG" -n "$APIM" --query id -o tsv)"
+   az containerapp revision restart -g "$RG" -n "ca-sage-$ENV" \
+     --revision "$(az containerapp show -g "$RG" -n "ca-sage-$ENV" \
+       --query properties.latestRevisionName -o tsv)"
+   az rest --method POST --url "https://management.azure.com${apim_id}/namedValues/sage-ingress-key/refreshSecret?api-version=2022-08-01"
+   ```
+
+4. Check until all three answer as shown:
+
+   ```bash
+   fqdn="$(az containerapp show -g "$RG" -n "ca-sage-$ENV" \
+     --query properties.configuration.ingress.fqdn -o tsv)"
+   { printf 'X-SAGE-Ingress-Key: '; cat "$scratch/ingress"; } >"$scratch/ingress-header"
+   # through the gateway -> 200
+   curl -s -o /dev/null -w '%{http_code}\n' "https://sage.<base-domain>/openapi.json"
+   # straight to the container with the new key -> 200
+   curl -s -o /dev/null -w '%{http_code}\n' -H "@$scratch/ingress-header" "https://$fqdn/openapi.json"
+   # straight to the container with no key -> 403
+   curl -s -o /dev/null -w '%{http_code}\n' "https://$fqdn/openapi.json"
+   ```
+
+   The second shows that SAGE has switched; without it, the other two read the
+   same before the rotation as after. The first then shows that the gateway has.
+   A 403 through the gateway means the two sides hold different keys; if it lasts
+   more than a few minutes, repeat steps 2 and 3.
+
+   Do not check the gateway with a route that needs a token, where it answers 401
+   itself without reaching SAGE, or with `/health`, which SAGE answers without
+   the ingress key.
+
+5. Disable the replaced version, then repeat step 4:
+
+   ```bash
+   az keyvault secret set-attributes --id "$old_version" --enabled false --output none
+   ```
 
 ## Import the wildcard TLS certificate
 
