@@ -97,8 +97,8 @@ az keyvault secret set --vault-name "$KV" --name anthropic-api-key \
   --file "$scratch/anthropic" --encoding utf-8 --output none
 ```
 
-Setting the same secret again adds a new version (the rotation path); the apps
-resolve the current version.
+Setting the same secret again adds a new version (the rotation path). SAGE reads
+this key from the vault itself, so it resolves the current version.
 
 ## Load the BFF OIDC client secret
 
@@ -112,11 +112,23 @@ az keyvault secret set --vault-name "$KV" --name bff-client-secret \
   --file "$scratch/bff" --encoding utf-8 --output none
 ```
 
-The BFF container app holds this secret as a cached Key Vault reference. After
-replacing a value, Azure picks the new version up within 30 minutes and restarts
-the app. To apply it sooner, set the reference again and then restart the
-revision; restarting alone reuses the cached copy. The ingress key's rotation
-steps below show the commands.
+The BFF container app holds this secret as a cached Key Vault reference, and
+restarting a revision reuses the cached copy. After a value is replaced, Azure
+picks the new version up within 30 minutes and restarts the app. To apply it
+sooner, set the reference again, unchanged, and then restart:
+
+```bash
+bff="ca-cas-bff-$ENV"
+bff_query="properties.configuration.secrets[?name=='bff-client-secret'] | [0]"
+bff_url="$(az containerapp show -g "$RG" -n "$bff" --query "$bff_query.keyVaultUrl" -o tsv)"
+bff_identity="$(az containerapp show -g "$RG" -n "$bff" --query "$bff_query.identity" -o tsv)"
+bff_revision="$(az containerapp show -g "$RG" -n "$bff" \
+  --query properties.latestRevisionName -o tsv)"
+[ -n "$bff_url" ] && [ -n "$bff_identity" ] && [ -n "$bff_revision" ] \
+  && az containerapp secret set -g "$RG" -n "$bff" --output none \
+    --secrets "bff-client-secret=keyvaultref:$bff_url,identityref:$bff_identity" \
+  && az containerapp revision restart -g "$RG" -n "$bff" --revision "$bff_revision"
+```
 
 ## Generate the gateway ingress key
 
@@ -138,14 +150,20 @@ fi
 **Rotating it** is a planned step, because the gateway and SAGE read it
 independently, and the loader keeps an existing key by design. SAGE accepts one
 key at a time, so from when SAGE takes the new key until the gateway has it too,
-SAGE refuses the gateway's requests. In the order below, that lasts as long as
-the gateway's refresh, which has been seen to finish within a minute; allow three.
+SAGE refuses the gateway's requests. In the order below, that lasts about as long
+as the gateway's refresh, which has been seen to finish within a minute; allow
+three.
 
 Pick a time when no deployment or document processing is running. Use one shell
 for all the steps, with `KV` and `scratch` set up as in the sections above and
-`RG` (resource group) and `ENV` (environment name) set.
+`RG` (resource group) and `ENV` (environment name) set. If the shell closes
+partway, set up a new one and start again from step 1, which a rotation left
+half done does not prevent. Besides Key Vault Secrets
+Officer, you need write access to the SAGE container app, including its secrets,
+and to API Management.
 
-1. Look everything up before changing anything. Replace `<base-domain>`:
+1. Look everything up, and check that the gateway and SAGE behave as expected
+   beforehand. Replace `<base-domain>`:
 
    ```bash
    app="ca-sage-$ENV"
@@ -161,11 +179,18 @@ for all the steps, with `KV` and `scratch` set up as in the sections above and
      --query properties.configuration.ingress.fqdn -o tsv)"
    apim="$(az apim list -g "$RG" --query '[0].name' -o tsv)"
    apim_id="$(az apim show -g "$RG" -n "$apim" --query id -o tsv)"
+   code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
    [ -d "$scratch" ] && [ -n "$old_version" ] && [ -n "$url" ] && [ -n "$identity" ] \
-     && [ -n "$revision" ] && [ -n "$fqdn" ] && [ -n "$apim_id" ] && echo "ready"
+     && [ -n "$revision" ] && [ -n "$fqdn" ] && [ -n "$apim_id" ] \
+     && az containerapp secret show -g "$RG" -n "$app" \
+       --secret-name sage-ingress-key --output none && echo "found"
+   echo "gateway: $(code "$gateway_url"), SAGE without a key: $(code "https://$fqdn/openapi.json")"
    ```
 
-   Go on only if it prints `ready`.
+   Go on only if it prints `found`, then 200 for the gateway and 403 for SAGE
+   without a key. The one exception is starting again after a rotation stopped
+   partway, when the gateway may answer 403. Any other answer means a wrong
+   hostname or an existing fault to fix first.
 
 2. Store the new version:
 
@@ -178,6 +203,8 @@ for all the steps, with `KV` and `scratch` set up as in the sections above and
        --file "$scratch/ingress" --encoding utf-8 --output none \
      && echo "stored"
    ```
+
+   If it does not print `stored`, run it again before going on.
 
    From here, finish the rotation or [go back](#going-back-to-the-previous-key)
    without a pause. Azure picks up a stored version by itself, within 30 minutes
@@ -199,14 +226,13 @@ for all the steps, with `KV` and `scratch` set up as in the sections above and
    ```
 
    If it does not print `staged`, run the step again. If it still does not, go
-   back to the previous key.
+   back to the previous key. Neither side has switched at this point, so storing
+   the previous key is enough, even if this step keeps failing.
 
-4. Restart SAGE, wait until it answers to the new key, and only then have API
-   Management refresh its named value:
+4. Restart SAGE:
 
    ```bash
    { printf 'X-SAGE-Ingress-Key: '; cat "$scratch/ingress"; } >"$scratch/ingress-header"
-   code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
    wait_for_200() {
      for _ in $(seq 36); do
        [ "$(code "$@")" = 200 ] && return 0
@@ -215,18 +241,26 @@ for all the steps, with `KV` and `scratch` set up as in the sections above and
      return 1
    }
    az containerapp revision restart -g "$RG" -n "$app" --revision "$revision" \
-     && wait_for_200 -H "@$scratch/ingress-header" "https://$fqdn/openapi.json" \
-     && echo "SAGE has the new key"
+     && echo "restarting"
    ```
 
+   If it does not print `restarting`, run it again. If it still does not, go
+   back; neither side has switched, so storing the previous key is enough.
+
+   Then wait until SAGE answers to the new key, and only then have API Management
+   refresh its named value:
+
    ```bash
-   az rest --method POST --url "https://management.azure.com${apim_id}/namedValues/sage-ingress-key/refreshSecret?api-version=2022-08-01" \
+   wait_for_200 -H "@$scratch/ingress-header" "https://$fqdn/openapi.json" \
+     && echo "SAGE has the new key" \
+     && az rest --method POST --output none \
+       --url "https://management.azure.com${apim_id}/namedValues/sage-ingress-key/refreshSecret?api-version=2022-08-01" \
      && wait_for_200 "$gateway_url" && echo "gateway has the new key"
    ```
 
-   Run the second block only once the first prints `SAGE has the new key`. Until
-   then the gateway still works with the old one. If either block does not print
-   its line, run that block again; if it still does not, go back.
+   If it stops before `gateway has the new key`, run this second block again
+   straight away, without another restart: SAGE may switch just after the wait
+   gives up, and from then on it refuses the gateway. If it stops again, go back.
 
    `/openapi.json` is used because the gateway forwards it without a token. A
    route that needs one cannot show a mismatch, since the gateway answers 401
@@ -239,8 +273,9 @@ for all the steps, with `KV` and `scratch` set up as in the sections above and
    echo "without a key: $(code "https://$fqdn/openapi.json")"
    ```
 
-   It must print 403. A 200 means SAGE holds an empty key and is requiring none:
-   start again from step 2.
+   It must print 403. A 200 means SAGE is running without a key and requires
+   none. Start again from step 2, and repeat this check for a few minutes until
+   it prints 403: until then, the checks in step 4 pass whatever key is sent.
 
 6. Disable the replaced version and list what is left:
 
@@ -257,7 +292,8 @@ for all the steps, with `KV` and `scratch` set up as in the sections above and
 
 Do not disable the new version to go back: the container app and the gateway
 read the newest version, and a disabled one fails to resolve. Store the previous
-value again as the newest version:
+value again as the newest version. After step 6, first enable `$old_version`
+again, with the step 6 command and `--enabled true`:
 
 ```bash
 az keyvault secret download --id "$old_version" --file "$scratch/previous" --encoding utf-8 \
@@ -267,8 +303,8 @@ az keyvault secret download --id "$old_version" --file "$scratch/previous" --enc
   && echo "previous key stored"
 ```
 
-Then run steps 3 to 5, which put both sides on that value whichever had already
-switched. To rotate again later, start from step 1.
+Then run steps 3 to 6, which put both sides on that value whichever had already
+switched. In step 6, also disable the version you abandoned.
 
 ## Import the wildcard TLS certificate
 
