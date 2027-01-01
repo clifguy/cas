@@ -71,12 +71,11 @@ class OperationLogMiddleware:
     """Record each REST operation when its response ends.
 
     A pure-ASGI middleware that runs inside authentication, where the caller's
-    identity is bound. Waiting for the end of the response covers a streamed
-    one, whose explicit agent is named only once the stream is running. A
-    request that matched no operation is not recorded; neither is one to an MCP
-    mount, whose calls the MCP server records itself. A status of 400 or above
-    is an error, and so is a response that stops before its last byte, whether
-    the operation raised or the client went away.
+    identity is bound. Waiting for the end of the response tells whether a
+    streamed one succeeded. A request that matched no operation is not recorded;
+    neither is one to an MCP mount, whose calls the MCP server records itself. A
+    status of 400 or above is an error, and so is a response that stops before
+    its last byte, whether the operation raised or the client went away.
     """
 
     def __init__(self, app: ASGIApp) -> None:

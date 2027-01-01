@@ -31,6 +31,8 @@ import logging
 import logging.config
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -41,8 +43,10 @@ from sage._tool_naming import SERVER_ASSIGNMENT
 from sage.api.errors import route_operation_name
 from sage.app import create_app
 from sage.auth import AuthenticatedPrincipal
-from sage.config import SageCoreConfig, StackAuthConfig, VaultConfig
+from sage.config import SageCoreConfig, StackAuthConfig, StackTransferConfig, VaultConfig
 from sage.mcp_server import _LoggingFastMCP
+from sage.models.enums import EdgeType
+from sage.models.schemas import StagingEdge
 from sage.operation_log import UNKNOWN_TOOL, OperationLogMiddleware
 from sage.request_identity import (
     IDENTITY_VARS,
@@ -444,6 +448,169 @@ async def test_an_explicit_agent_wins_over_the_header_on_both_surfaces(
     )
     assert "error" not in result
     assert stdout_records() == [_record("ingest_document", "mcp", agent=explicit)]
+
+
+_NAMED = {"agent": "nightly-sync"}
+_EXPLICIT = ("nightly-sync", "parameter")
+
+
+async def _staged_edge(app, tmp_vault_dir) -> str:
+    """Two documents and a staging edge between them; returns the staging id."""
+    source = await _ingest_rest(app, "alice-tok", seed(tmp_vault_dir, "s.md"))
+    target = await _ingest_rest(app, "alice-tok", seed(tmp_vault_dir, "t.md"))
+    staged, _ = await app.state.vault_registry[VAULT].graph_store.insert_staging_edge(
+        StagingEdge(
+            id=str(uuid4()),
+            source_id=source["id"],
+            target_id=target["id"],
+            edge_type=EdgeType.REFERENCES,
+            inference_evidence="test",
+            confidence_tier=2,
+            created_at=datetime.now(UTC),
+        )
+    )
+    return staged.id
+
+
+@pytest.fixture
+def remote_callers(monkeypatch) -> None:
+    """Serve callers whose files this process cannot read, as a hosted server does."""
+    monkeypatch.setattr("sage.mcp_init.caller_local_filesystem_reachable", lambda: False)
+    monkeypatch.setattr(
+        "sage.mcp_init.get_stack_config",
+        lambda: SageCoreConfig(
+            transfer=StackTransferConfig(public_base_url="https://sage.example")
+        ),
+    )
+
+
+async def test_a_dismissal_is_recorded_under_the_agent_it_names(
+    auth_app, stdout_records, tmp_vault_dir
+) -> None:
+    dismissal = {"action": "dismiss", **_NAMED}
+    staged = await _staged_edge(auth_app, tmp_vault_dir)
+    stdout_records()
+    resp = await _rest(
+        auth_app,
+        "alice-tok",
+        "POST",
+        f"/sage_vaults/{VAULT}/staging-edges/{staged}",
+        json=dismissal,
+    )
+    assert resp.json()["dismissed"] is True, resp.text
+    assert stdout_records() == [_record("update_staging_edge", "rest", agent=_EXPLICIT)]
+    result = await mcp_call(
+        auth_app,
+        "alice-tok",
+        "update_staging_edge",
+        {"vault_id": VAULT, "edge_id": staged, **dismissal},
+        user_agent=_CLAUDE_UA,
+    )
+    assert result["error"] == "staging_edge_not_found"
+    assert stdout_records() == [
+        _record("update_staging_edge", "mcp", agent=_EXPLICIT, outcome="error")
+    ]
+
+
+async def test_an_upload_recipe_is_recorded_under_the_agent_it_was_asked_for_by(
+    auth_app, stdout_records, remote_callers
+) -> None:
+    source = {"source": "/caller/only/here.md", "source_type": "markdown", **_NAMED}
+    resp = await _rest(
+        auth_app, "alice-tok", "POST", f"/sage_vaults/{VAULT}/documents", json=source
+    )
+    assert resp.status_code < 400 and "upload" in resp.text, resp.text
+    assert stdout_records() == [_record("ingest_document", "rest", agent=_EXPLICIT)]
+    for tool, arguments in (
+        ("ingest_document", source),
+        (
+            "bulk_ingest_document",
+            {
+                "files": [{"file_path": "/caller/only/here.md", "source_type": "markdown"}],
+                **_NAMED,
+            },
+        ),
+    ):
+        result = await mcp_call(
+            auth_app, "alice-tok", tool, {"vault_id": VAULT, **arguments}, user_agent=_CLAUDE_UA
+        )
+        assert "error" not in result and "upload" in json.dumps(result), result
+        assert stdout_records() == [_record(tool, "mcp", agent=_EXPLICIT)]
+
+
+_PATCH = {"items": [{"document_id": _NO_DOCUMENT, "title": "T"}], **_NAMED}
+_BAD_ITEM = {"items": [{"document_id": "not an id", "title": "T"}], **_NAMED}
+
+
+@pytest.mark.parametrize(
+    ("vault", "query", "body"),
+    [
+        pytest.param("no_such_vault", "", _PATCH, id="unknown-vault"),
+        pytest.param("Not A Vault", "", _PATCH, id="malformed-vault"),
+        pytest.param(VAULT, "", _BAD_ITEM, id="malformed-item"),
+        pytest.param(VAULT, "?mistyped=1", _PATCH, id="undeclared-parameter"),
+    ],
+)
+async def test_a_refused_call_is_recorded_under_the_agent_it_names(
+    auth_app, stdout_records, vault: str, query: str, body: dict
+) -> None:
+    resp = await _rest(
+        auth_app, "alice-tok", "POST", f"/sage_vaults/{vault}/metadata{query}", json=body
+    )
+    assert resp.status_code in (400, 404, 422), resp.text
+    arguments = {"vault_id": vault, **body, **({"mistyped": 1} if query else {})}
+    result = await mcp_call(
+        auth_app, "alice-tok", "update_metadata", arguments, user_agent=_CLAUDE_UA
+    )
+    assert "error" in result
+    assert stdout_records() == [
+        _record("update_metadata", surface, agent=_EXPLICIT, outcome="error")
+        for surface in ("rest", "mcp")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "request_body"),
+    [
+        pytest.param(
+            f"/sage_vaults/{VAULT}/documents:batch",
+            {
+                "data": {"metadata": json.dumps({"files": [], **_NAMED})},
+                "files": {"files": ("a.md", b"# A\n")},
+            },
+            id="upload",
+        ),
+        pytest.param(
+            "/app/ingest",
+            {"json": {"vault_id": "no_such_vault", "files": [], **_NAMED}},
+            id="co-located",
+        ),
+    ],
+)
+async def test_a_refused_batch_is_recorded_under_the_agent_it_names(
+    auth_app, stdout_records, path: str, request_body: dict
+) -> None:
+    resp = await _rest(auth_app, "alice-tok", "POST", path, **request_body)
+    assert resp.status_code in (400, 404, 422), resp.text
+    (record,) = stdout_records()
+    assert (record["agent"], record["agent_source"]) == _EXPLICIT
+
+
+@pytest.mark.parametrize("metadata", ["{", "[1]", "[" * 200_000], ids=["cut", "list", "deep"])
+async def test_an_unreadable_upload_envelope_is_still_refused_as_one(
+    auth_app, stdout_records, metadata: str
+) -> None:
+    resp = await _rest(
+        auth_app,
+        "alice-tok",
+        "POST",
+        f"/sage_vaults/{VAULT}/documents:batch",
+        data={"metadata": metadata},
+        files={"files": ("a.md", b"# A\n")},
+    )
+    assert (resp.status_code, resp.json()["code"]) == (400, "invalid_batch_metadata")
+    (record,) = stdout_records()
+    assert (record["agent"], record["outcome"]) == ("claude-code", "error")
 
 
 async def test_a_refused_agent_name_is_not_recorded(auth_app, stdout_records) -> None:

@@ -1185,9 +1185,10 @@ in the same shape for the REST API and the MCP tools:
 
 The line never holds arguments, document or vault ids, names, email addresses or
 tokens. These calls leave no line: one whose token was rejected, one to a server
-that runs without authentication, and the file transfers at `/upload` and
-`/download`, which carry a one-time token instead of an identity. The call that
-issued the transfer token is recorded.
+that runs without authentication, an MCP request too malformed to name a tool
+and its arguments, and the file transfers at `/upload` and `/download`, which
+carry a one-time token instead of an identity. The call that issued the transfer
+token is recorded.
 
 List the callers of each operation by day. The workspace is the
 `logAnalyticsCustomerId` output of the tenant's deployment. Change `ago(60d)` to

@@ -52,9 +52,8 @@ _parameter_agent: ContextVar[str | None] = ContextVar("sage_parameter_agent", de
 class RecordedCall:
     """The explicit agent a call named, kept until the call is recorded.
 
-    A service binds the ``agent`` argument only while it runs, and a streamed
-    response runs in a task of its own, so neither binding is visible where the
-    call ends. This object is shared with every task the call starts.
+    Each surface notes the argument as the call arrives. A service binds it
+    only around a write, which a call can end without reaching.
     """
 
     parameter_agent: str | None = None
@@ -239,9 +238,6 @@ def asserted_agent(agent: str | None) -> Iterator[None]:
     if agent is None:
         yield
         return
-    call = _recorded_call.get()
-    if call is not None:
-        call.parameter_agent = agent
     binding = _parameter_agent.set(agent)
     try:
         yield
@@ -251,13 +247,28 @@ def asserted_agent(agent: str | None) -> Iterator[None]:
 
 @contextmanager
 def recorded_call() -> Iterator[RecordedCall]:
-    """Collect the explicit agent named anywhere within the block, for its record."""
+    """Hold what the call within the block names, for its record."""
     call = RecordedCall()
     binding = _recorded_call.set(call)
     try:
         yield call
     finally:
         _recorded_call.reset(binding)
+
+
+def note_agent_argument(arguments: object) -> None:
+    """Keep the ``agent`` a call's raw arguments name, for the call's record.
+
+    Reads the arguments before anything validates them, so a call refused for
+    another reason is still recorded under the agent it named. A name that is
+    not well formed is the caller's own text and is not kept.
+    """
+    call = _recorded_call.get()
+    if call is None or not isinstance(arguments, Mapping):
+        return
+    agent = arguments.get("agent")
+    if isinstance(agent, str) and _AGENT_NAME.fullmatch(agent):
+        call.parameter_agent = agent
 
 
 def in_request() -> bool:

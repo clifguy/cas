@@ -67,7 +67,7 @@ from sage.mcp_init import (
 )
 from sage.models.wire import to_wire
 from sage.operation_log import UNKNOWN_TOOL, record_operation
-from sage.request_identity import recorded_call
+from sage.request_identity import note_agent_argument, recorded_call
 from sage.sage_api_tools import register_sage_tools
 from sage.services.vault_registry import VaultRegistryService
 
@@ -389,6 +389,7 @@ class _LoggingFastMCP(FastMCP):
         operation = canonical if canonical in SERVER_ASSIGNMENT else UNKNOWN_TOOL
         ok = False
         with recorded_call() as call:
+            note_agent_argument(arguments)
             try:
                 result, error_kind = await self._dispatch_tool(name, arguments)
                 ok = error_kind is None

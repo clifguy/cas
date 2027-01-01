@@ -26,7 +26,7 @@ from app.backend.auth.router import router as auth_router
 from app.backend.router import router as app_backend_router
 from sage._tool_naming import MCP_HTTP_MOUNTS
 from sage.adapters.interfaces import ContentStore
-from sage.api.dependencies import refuse_undeclared_parameters
+from sage.api.dependencies import note_request_agent, refuse_undeclared_parameters
 from sage.api.errors import register_exception_handlers
 from sage.api.routers import (
     documents,
@@ -894,7 +894,8 @@ def create_app(
     # application backend's router below is a separate contract and carries its
     # own refusal, since the standalone backend-for-frontend includes it too.
     app.state.operations_declaring_a_body = _load_operations_declaring_a_body()
-    core_api = [Depends(refuse_undeclared_parameters)]
+    # The agent a request names is noted first, so a refused call is recorded under it.
+    core_api = [Depends(note_request_agent), Depends(refuse_undeclared_parameters)]
     app.include_router(vaults.router, dependencies=core_api)
     app.include_router(transfer.router, dependencies=core_api)
 
@@ -917,7 +918,7 @@ def create_app(
         )
 
     # Application backend endpoints (BE-017 through BE-035)
-    app.include_router(app_backend_router)
+    app.include_router(app_backend_router, dependencies=[Depends(note_request_agent)])
 
     # Backend-for-frontend interactive sign-in. The routes are always
     # registered; their behavior is gated at request time on whether auth is
