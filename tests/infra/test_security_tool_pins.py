@@ -28,6 +28,8 @@ REQUIREMENTS_DIR: Final[Path] = REPO_ROOT / "requirements" / "security"
 DEPENDABOT: Final[Path] = REPO_ROOT / ".github" / "dependabot.yml"
 
 _TOOLS: Final[tuple[str, ...]] = ("pip-audit", "zizmor", "checkov")
+# Overrides replace a version the tool itself requires, so each is listed here.
+_OVERRIDES: Final[dict[str, list[str]]] = {"checkov": ["asteval==1.0.9"]}
 
 
 def _run_blocks() -> list[str]:
@@ -77,7 +79,10 @@ def test_each_tool_is_an_exactly_pinned_non_package_project() -> None:
         assert project["tool"]["uv"]["package"] is False, f"{tool} must not build a package"
         # Any other uv setting (environments, required-environments) could narrow
         # the lock to some platforms while uv lock --check still passes.
-        assert set(project["tool"]["uv"]) == {"package"}, f"{tool}: lock must stay universal"
+        settings = set(project["tool"]["uv"]) - {"override-dependencies"}
+        assert settings == {"package"}, f"{tool}: lock must stay universal"
+        overrides = project["tool"]["uv"].get("override-dependencies", [])
+        assert overrides == _OVERRIDES.get(tool, []), f"{tool}: unexpected override"
         pins = [d for d in project["project"]["dependencies"] if re.match(rf"{tool}==\S+$", d)]
         assert len(pins) == 1, f"{tool}/pyproject.toml must pin {tool} exactly"
 
@@ -98,6 +103,10 @@ def test_each_lock_resolves_the_pinned_version() -> None:
         lock = tomllib.loads((REQUIREMENTS_DIR / tool / "uv.lock").read_text(encoding="utf-8"))
         versions = {p["version"] for p in lock["package"] if p["name"] == tool}
         assert versions == {pin.removeprefix(f"{tool}==")}, (tool, versions)
+        for override in _OVERRIDES.get(tool, []):
+            name, version = override.split("==")
+            locked = {p["version"] for p in lock["package"] if p["name"] == name}
+            assert locked == {version}, (tool, name, locked)
 
 
 def test_workflow_installs_tools_from_their_locks_with_required_hashes() -> None:
@@ -115,6 +124,10 @@ def test_workflow_installs_tools_from_their_locks_with_required_hashes() -> None
         installs = [line for line in lines if "uv pip install" in line]
         assert installs, f"{tool}: install step must run uv pip install"
         assert all("--require-hashes" in line for line in installs), installs
+        # An override contradicts the tool's own metadata, so an install that
+        # resolves dependencies again fails on the conflict.
+        if tool in _OVERRIDES:
+            assert all("--no-deps" in line for line in installs), installs
 
 
 def test_dependabot_tracks_the_tool_projects() -> None:

@@ -120,7 +120,10 @@ jobs:
           uv export --locked --no-emit-project --project requirements/security/checkov \
             -o "${RUNNER_TEMP}/checkov-requirements.txt"
           uv venv "${RUNNER_TEMP}/checkov"
-          uv pip install --python "${RUNNER_TEMP}/checkov/bin/python" --require-hashes \
+          # The export is already the complete resolved set. Resolving it again
+          # would reject the project's asteval override, because Checkov's own
+          # metadata still pins the older release.
+          uv pip install --python "${RUNNER_TEMP}/checkov/bin/python" --require-hashes --no-deps \
             -r "${RUNNER_TEMP}/checkov-requirements.txt"
       - name: Compile the deployment template
         run: |

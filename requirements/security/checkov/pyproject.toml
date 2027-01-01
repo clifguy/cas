@@ -10,3 +10,7 @@ dependencies = [
 
 [tool.uv]
 package = false
+# Checkov pins asteval to 1.0.6 exactly, which has two published
+# sandbox escapes fixed in 1.0.9. Remove this once Checkov's own pin admits a
+# fixed release, along with --no-deps on the install in security.yml.
+override-dependencies = ["asteval==1.0.9"]
