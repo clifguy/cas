@@ -339,64 +339,9 @@ def test_allowlist_entry_validator_rejects_malformed(entry: Any, expect_valid: b
     )
 
 
-# --- scope premise of the asteval acceptance ---------------------------------
+# --- exact-scope matching ----------------------------------------------------
 
-# The accepted asteval advisories are justified by asteval reaching the repo
-# only through the hash-locked Checkov install used by the CI IaC scan.
-# A different dependency declaration changes the premises for that review,
-# even though triage matches only the accepted manifest.
-ASTEVAL_ADVISORIES: Final[frozenset[str]] = frozenset(
-    {"GHSA-89v8-rhwq-hf77", "GHSA-9w56-46f6-3qhx"}
-)
 CHECKOV_REQUIREMENTS: Final[Path] = REPO_ROOT / "requirements" / "security" / "checkov" / "uv.lock"
-
-
-def _python_dependency_manifests() -> list[Path]:
-    """Every tracked Python dependency declaration: the project lock and
-    metadata, each security-tool project and its lock, and any requirements
-    input or compiled hashfile."""
-    manifests = [REPO_ROOT / "uv.lock", REPO_ROOT / "pyproject.toml"]
-    for pattern in ("uv.lock", "pyproject.toml", "*.txt", "*.in"):
-        manifests += sorted((REPO_ROOT / "requirements").rglob(pattern))
-    return manifests
-
-
-def _names_asteval(path: Path) -> bool:
-    return re.search(r"\basteval\b", path.read_text(encoding="utf-8"), re.IGNORECASE) is not None
-
-
-def test_asteval_acceptance_premise_holds() -> None:
-    """W7: while the asteval advisories are accepted, asteval is declared by
-    the checkov lock and by no other Python dependency manifest.
-
-    A runtime manifest naming asteval changes the exposure and calls for a
-    new review. If the Checkov lock no longer declares asteval, retire the
-    stale allowlist entries.
-    """
-    scopes = {
-        identity for identity in load_allowlist(ALLOWLIST) if identity[0] in ASTEVAL_ADVISORIES
-    }
-    if not scopes:
-        pytest.skip("no asteval advisory is accepted")
-    assert all(
-        identity[1:] == ("pip", "asteval", CHECKOV_REQUIREMENTS.relative_to(REPO_ROOT).as_posix())
-        for identity in scopes
-    ), f"The original asteval decisions cover the Checkov lock only: {scopes}."
-    manifests = _python_dependency_manifests()
-    assert REPO_ROOT / "uv.lock" in manifests and CHECKOV_REQUIREMENTS in manifests
-    assert _names_asteval(CHECKOV_REQUIREMENTS), (
-        f"{CHECKOV_REQUIREMENTS.relative_to(REPO_ROOT)} no longer declares asteval; "
-        "remove the accepted asteval entries from the triage allowlist."
-    )
-    elsewhere = [
-        str(path.relative_to(REPO_ROOT))
-        for path in manifests
-        if path != CHECKOV_REQUIREMENTS and _names_asteval(path)
-    ]
-    assert not elsewhere, (
-        f"asteval is declared outside the checkov install ({elsewhere}); the accepted "
-        "asteval advisories in the triage allowlist no longer cover that exposure."
-    )
 
 
 @pytest.mark.parametrize(

@@ -112,7 +112,9 @@ jobs:
       - name: Install pip-audit from its hash-locked uv project
         # --locked refuses a lock that has drifted from its pyproject.toml; the
         # export carries every hash, and --require-hashes enforces them. The
-        # zizmor and Checkov installs in security.yml follow the same pattern.
+        # zizmor and Checkov installs in security.yml follow the same pattern,
+        # except that Checkov's adds --no-deps because its project overrides a
+        # version Checkov itself requires.
         run: |
           set -euo pipefail
           uv export --locked --no-emit-project --project requirements/security/pip-audit \
