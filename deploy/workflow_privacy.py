@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from urllib.parse import quote
@@ -250,14 +251,26 @@ def run(output: Path, command: list[str], env: Mapping[str, str]) -> int:
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
+class UnreadableArchive(Exception):
+    """An archive that could not be searched, named by its file."""
+
+
 def texts(path: Path) -> Iterator[str]:
     """Every file under ``path``, names included, opening zip archives."""
     for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
-        if zipfile.is_zipfile(file):
-            with zipfile.ZipFile(file) as archive:
-                for entry in archive.infolist():
-                    if not entry.is_dir():
-                        yield entry.filename + "\n" + archive.read(entry).decode(errors="replace")
+        # A download that failed part way, or saved an error reply, is not a log.
+        if zipfile.is_zipfile(file) or file.suffix == ".zip":
+            try:
+                with zipfile.ZipFile(file) as archive:
+                    entries = [
+                        (entry.filename, archive.read(entry))
+                        for entry in archive.infolist()
+                        if not entry.is_dir()
+                    ]
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError) as error:
+                raise UnreadableArchive(file.name) from error
+            for name, content in entries:
+                yield name + "\n" + content.decode(errors="replace")
         elif file.is_file():
             yield file.name + "\n" + file.read_text(errors="replace")
 
@@ -346,7 +359,11 @@ def scan(values_path: Path, paths: list[Path]) -> int:
         return 2
     print(f"control passed: {len(expected)} planted values found")
 
-    totals, files = tally(values, paths)
+    try:
+        totals, files = tally(values, paths)
+    except UnreadableArchive as error:
+        print(f"cannot read the archive {error}", file=sys.stderr)
+        return 2
     if not files:
         print("no files to scan", file=sys.stderr)
         return 2

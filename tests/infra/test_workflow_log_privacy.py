@@ -148,6 +148,8 @@ def _protect_problems(job: dict) -> list[str]:
         problems.append("settings are protected only after the sign-in")
     if step.get("if", steps[sign_in].get("if")) != steps[sign_in].get("if"):
         problems.append("the protection can be skipped while the sign-in runs")
+    if "if" in step and any(s.get("if") != step["if"] for s in steps if _signs_in(s)):
+        problems.append("the protection can be skipped while a later sign-in runs")
     if step.get("continue-on-error"):
         problems.append("a failed protection does not stop the job")
     visible = {**job.get("env", {}), **step.get("env", {})}
@@ -207,8 +209,8 @@ def _azure_form(command: str) -> str | None:
     if command.startswith(RUN):
         rest = command.removeprefix(RUN)
         return "wrapped" if _plain(rest) and re.match(r'"[^"]+" -- az ', rest) else None
-    if re.search(r" --(debug|verbose)\b", command):
-        return None  # These print the request and the answer to the error stream.
+    if re.search(r" --(debug|verbose|expose-token)\b", command):
+        return None  # The first two print the answer as an error, the last a credential.
     capture = CAPTURE.match(command)
     if capture:
         rest = command[capture.end() :]
@@ -219,7 +221,11 @@ def _azure_form(command: str) -> str | None:
     if re.match(r"az (bicep build|extension add|acr login) ", quiet) and _plain(quiet):
         return "quiet"
     silent = command.removesuffix(" --output none")
-    if silent != command and re.match(r"az (?!deployment )", silent) and _plain(silent):
+    if (
+        silent != command
+        and not re.match(r"az (\w+ )?(deployment|stack) ", silent)
+        and _plain(silent)
+    ):
         return "silent"
     return None
 
@@ -258,9 +264,12 @@ def _sweeps_up(command: str, names: set[str]) -> bool:
     or by the folder that holds them."""
     if re.search(r'\$\{?RUNNER_TEMP\}?"?/?"?( |$)', command):
         return True
-    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"|\$\(\(.*?\)\)", "", command)
+    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"|\$\(\(.*?\)\)|\$\?", "", command)
     for word in unquoted.split():
-        start = re.match(r"([^*?]*)[*?]", word.rsplit("/", 1)[-1])
+        folder, _, last = word.rpartition("/")
+        if folder and not folder.startswith("/") and (ROOT / folder).is_dir():
+            continue  # A folder of this repository holds only public files.
+        start = re.match(r"([^*?]*)[*?]", last)
         if start and not word.endswith(")") and any(n.startswith(start[1]) for n in names):
             return True
     return False
@@ -395,6 +404,16 @@ def test_the_check_covers_every_workflow_that_signs_in() -> None:
 @pytest.mark.parametrize("name", sorted(_load_all()))
 def test_no_workflow_publishes_tenant_details(name: str) -> None:
     assert _problems(name, _load_all()[name]) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["exit $?", "if [ $? -ne 0 ]; then", "chmod +x deploy/*.sh", "ls infra/modules/*.bicep"],
+)
+def test_ordinary_commands_are_accepted(command: str) -> None:
+    workflow = _clean()
+    _append(command)(workflow)
+    assert _problems("planted", workflow) == []
 
 
 def test_a_listed_artifact_cannot_gain_another_path() -> None:
@@ -651,6 +670,25 @@ VIOLATIONS: Final[dict[str, tuple[Callable[[dict], object], str]]] = {
     "private files printed from their folder": (
         _append('grep -r . "$RUNNER_TEMP"'),
         "without naming them",
+    ),
+    "deployment made by a stack": (
+        _append("az stack sub create --name x --output none"),
+        "can print the answer",
+    ),
+    "deployment made by the group command": (
+        _append("az group deployment create --name x --output none"),
+        "can print the answer",
+    ),
+    "registry credential printed": (
+        _append("az acr login --name x --expose-token"),
+        "can print the answer",
+    ),
+    "second sign-in that runs without the protection": (
+        lambda w: (
+            [_steps(w)[i].update({"if": "inputs.push"}) for i in (0, 1, 2)],
+            _steps(w).append({"uses": "azure/login@x"}),
+        ),
+        "can be skipped",
     ),
     "identity left visible": (lambda w: _steps(w).pop(2), "identity is not hidden"),
     "identity hidden only sometimes": (

@@ -194,7 +194,7 @@ it, and nothing belonging to the old domain is removed until clients have moved.
    checks the ownership token when it binds. The BFF container app's ingress
    FQDN and verification token do not change with the domain, so they can be
    read from the running app ahead of the deploy.
-4. **Set `BASE_DOMAIN` and deploy.** Set the `BASE_DOMAIN` variable on the
+4. **Set `BASE_DOMAIN` and deploy.** Set the `BASE_DOMAIN` secret on the
    tenant's GitHub Environment to `<NEW_DOMAIN>`. Then run the deploy. The
    `infra` workflow applies the infrastructure template, which rebinds both
    custom domains and the `sage-resource-url` named value. It then converges the

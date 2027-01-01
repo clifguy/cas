@@ -362,9 +362,32 @@ def test_a_refused_identity_request_shows_a_redacted_reason(tmp_path: Path) -> N
 def test_scan_reads_archives(scan_case: tuple[Path, Path], tmp_path: Path) -> None:
     values, logs = scan_case
     archive = tmp_path / "run.zip"
-    with zipfile.ZipFile(archive, "w") as handle:
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
         handle.writestr("deploy/3_apply.txt", "zebra-rg")
     assert _scan(values, archive).returncode == 1
+
+
+@pytest.mark.parametrize("damage", ["cut short", "an error reply", "a damaged entry"])
+def test_scan_refuses_an_archive_it_cannot_read(
+    scan_case: tuple[Path, Path], tmp_path: Path, damage: str
+) -> None:
+    """A failed download must not read as a clean log."""
+    values, logs = scan_case
+    archive = logs / "run.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+        handle.writestr("deploy/3_apply.txt", "zebra-rg " * 50)
+    whole = archive.read_bytes()
+    data = whole.index(b"apply.txt") + len("apply.txt")
+    archive.write_bytes(
+        {
+            "cut short": whole[:-30],
+            "an error reply": b'{"message": "Not Found"}',
+            "a damaged entry": whole[:data] + b"\xff" * 8 + whole[data + 8 :],
+        }[damage]
+    )
+    result = _scan(values, logs)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "run.zip" in result.stderr and "Traceback" not in result.stderr
 
 
 def test_scan_sends_an_ordinary_word_to_a_person(scan_case: tuple[Path, Path]) -> None:
