@@ -22,7 +22,10 @@ The workflow retains the controller and does not perform immediate cleanup for
 this rehearsal. Wait for the independent schedule to delete the trial group.
 
 Read back the completed Automation job, its exact `Expire` parameters, published
-script bytes, actual `deleted` output and trial-group absence. A successful
+script bytes, output and trial-group absence. The output must be `deleted` or
+`deletion_accepted_access_ended`. The second means that Azure accepted the deletion
+and then refused the script's next read, because its access ended with the group.
+Only the separate absence check shows that the group is gone. A successful
 `Inspect` job is insufficient. Retain that private evidence before approving the
 next specification. Keep the rehearsal controller until the embedding run has
 verified this evidence; then finish its separately authorized cleanup.

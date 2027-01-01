@@ -196,6 +196,40 @@ def test_finished_rehearsal_without_parameters_proves_nothing(tmp_path, monkeypa
         trial.verify_expiry_rehearsal(cloud.plan, cloud, cloud)
 
 
+def rehearsal_reporting(cloud, outcome, *, group_exists):
+    """Verify a finished rehearsal whose job printed this outcome."""
+
+    class Rest:
+        @staticmethod
+        def arm(method, path, **kwargs):
+            if path.endswith("/output"):
+                return httpx.Response(200, text=json.dumps({"outcome": outcome}) + "\n")
+            return cloud.arm(method, path, **kwargs)
+
+    def az(*args):
+        assert args[:2] == ("group", "exists")
+        assert args[args.index("-n") + 1] == "rg-ingest-perf-prior"
+        return group_exists
+
+    return trial.verify_expiry_rehearsal(cloud.plan, az, Rest)
+
+
+@pytest.mark.parametrize("outcome", ["deleted", "deletion_accepted_access_ended"])
+def test_rehearsal_needs_the_group_confirmed_absent(tmp_path, monkeypatch, outcome):
+    _, cloud, _, _ = command_setup(tmp_path, monkeypatch)
+    proof = rehearsal_reporting(cloud, outcome, group_exists=False)
+    assert proof["proof"] == cloud.plan["expiry_proof"]
+    with pytest.raises(ValueError, match="group remains present"):
+        rehearsal_reporting(cloud, outcome, group_exists=True)
+
+
+@pytest.mark.parametrize("outcome", ["already_absent", "owned", None])
+def test_rehearsal_that_deleted_nothing_proves_nothing(tmp_path, monkeypatch, outcome):
+    _, cloud, _, _ = command_setup(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="lacks an accepted deletion"):
+        rehearsal_reporting(cloud, outcome, group_exists=False)
+
+
 def test_armed_rehearsal_exports_and_is_cleaned_up_after_scheduled_deletion(tmp_path, monkeypatch):
     _, cloud, out, invoke = command_setup(tmp_path, monkeypatch, expiry_only=True)
     invoke("run")

@@ -734,6 +734,11 @@ def enable_expiry(plan, outputs, rest, *, clock=time.monotonic, sleep=time.sleep
     }
 
 
+# The cleanup script prints one of these only after Azure accepted its deletion.
+# The second means it then lost the access that the deleted group had granted.
+EXPIRY_OUTCOMES = ("deleted", "deletion_accepted_access_ended")
+
+
 def verify_expiry_rehearsal(plan, az, rest):
     """Read independently scheduled deletion; an Inspect job cannot authorize compute."""
     proof = plan.get("expiry_proof", {})
@@ -774,11 +779,13 @@ def verify_expiry_rehearsal(plan, az, rest):
         raise ValueError("expiry runbook differs from committed source")
     raw = rest.arm("GET", root + "/jobs/" + job + "/output").content.decode()
     if not any(
-        json.loads(line).get("outcome") == "deleted"
+        json.loads(line).get("outcome") in EXPIRY_OUTCOMES
         for line in raw.splitlines()
         if line.startswith("{")
     ):
-        raise ValueError("expiry job lacks actual deletion readback")
+        raise ValueError("expiry job lacks an accepted deletion")
+    # Neither outcome is enough alone: this identity can still read the subscription's
+    # groups, so it sees a real absence where the cleanup identity may be refused.
     if az(
         "group", "exists", "--subscription", plan["subscription_id"], "-n", expected["TrialGroup"]
     ):
