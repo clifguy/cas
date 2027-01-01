@@ -125,9 +125,9 @@ def test_workflow_installs_tools_from_their_locks_with_required_hashes() -> None
         assert installs, f"{tool}: install step must run uv pip install"
         assert all("--require-hashes" in line for line in installs), installs
         # An override contradicts the tool's own metadata, so an install that
-        # resolves dependencies again fails on the conflict.
-        if tool in _OVERRIDES:
-            assert all("--no-deps" in line for line in installs), installs
+        # resolves dependencies again fails on the conflict. Without one, that
+        # resolution is a check worth keeping.
+        assert all(("--no-deps" in line) == (tool in _OVERRIDES) for line in installs), installs
 
 
 def test_dependabot_tracks_the_tool_projects() -> None:

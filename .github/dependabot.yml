@@ -31,8 +31,8 @@ updates:
       default-days: 7
 
   # Each security-workflow tool is its own non-package uv project, holding an
-  # exact pin for the tool (and any floor it needs on a dependency), with a
-  # committed uv.lock beside it. An update here runs
+  # exact pin for the tool (and any floor or override it needs on a
+  # dependency), with a committed uv.lock beside it. An update here runs
   # `uv lock --upgrade-package <tool>==<version>`: it moves the pin and that
   # package in the lock, and leaves a universal, hashed lock. The floor/pin
   # rewrite that keeps the root block above at limit 0 is the wanted behavior

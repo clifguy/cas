@@ -125,6 +125,23 @@ jobs:
           # metadata still pins the older release.
           uv pip install --python "${RUNNER_TEMP}/checkov/bin/python" --require-hashes --no-deps \
             -r "${RUNNER_TEMP}/checkov-requirements.txt"
+      - name: Check that the asteval override is still needed
+        # Installing without dependency resolution hides a change in Checkov's
+        # own asteval pin, so a Checkov update that moves it fails here.
+        if: ${{ !cancelled() && steps.checkov_env.outcome == 'success' }}
+        run: |
+          "${RUNNER_TEMP}/checkov/bin/python" - <<'PY'
+          import sys
+          from importlib.metadata import requires
+
+          pins = [r for r in requires("checkov") or [] if r.startswith("asteval")]
+          if pins != ["asteval==1.0.6"]:
+              sys.exit(
+                  f"Checkov now requires {pins}, not asteval==1.0.6. Review the asteval "
+                  "override in the Checkov tool project. If it is no longer needed, remove "
+                  "it and --no-deps from the Checkov install."
+              )
+          PY
       - name: Compile the deployment template
         run: |
           set -euo pipefail
