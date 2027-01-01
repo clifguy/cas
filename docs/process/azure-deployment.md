@@ -655,6 +655,11 @@ docker rm "$cid" >/dev/null
 
 #### Search workflow logs for tenant details
 
+The required check in `tests/infra/test_workflow_log_privacy.py` reads workflow
+files, not the scripts they call, and cannot recognize every way to print something.
+Search the log of the first run after any change to a workflow that signs in to
+Azure, or to a script it calls.
+
 To confirm that a run published nothing it should not, download its complete log
 and any artifacts, then search them for the real values. Keep the values in a JSON
 file outside the repository that only you can read. It maps each setting or

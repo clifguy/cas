@@ -3,6 +3,14 @@
 Every workflow is read, so a new one that signs in is covered without being
 listed here. Each rule is a pure function over a parsed workflow, and the
 controls below feed it the defect it exists to catch.
+
+The scope is fixed, because no reading of workflow text can recognize every way to
+print something. In a job that signs in, these are reported: missing or late
+protection; an identifying setting read from a variable; a preview or deployment
+outside the wrapper; an Azure command outside the accepted forms; and an unlisted
+action, artifact or job summary. Scripts that workflows call, deliberate evasion and
+unusual shell constructions are left to the log scan that the deployment guide
+describes.
 """
 
 from __future__ import annotations
