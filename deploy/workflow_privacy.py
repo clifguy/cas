@@ -316,10 +316,14 @@ def scan(values_path: Path, paths: list[Path]) -> int:
         print("the values file must be readable only by its owner", file=sys.stderr)
         return 2
     loaded = json.loads(values_path.read_text())
-    given = {name: raw if isinstance(raw, list) else [raw] for name, raw in loaded.items()}
+    # A value copied from a command often ends in a newline that no log repeats.
+    given = {
+        name: [str(value).strip() for value in (raw if isinstance(raw, list) else [raw])]
+        for name, raw in loaded.items()
+    }
     # A secret cannot be read back, so a gap here is an easy mistake, and a clean
     # result would say nothing about that setting.
-    blank = [n for n, raw in given.items() if not raw or not all(str(v).strip() for v in raw)]
+    blank = [n for n, raw in given.items() if not raw or not all(raw)]
     if blank:
         for name in blank:
             print(f"{name} has no value; add it, or remove the name", file=sys.stderr)

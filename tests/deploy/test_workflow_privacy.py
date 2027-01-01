@@ -284,6 +284,19 @@ def test_scan_finds_a_part_of_a_setting_given_as_stored(
     assert leak not in found.stdout
 
 
+@pytest.mark.parametrize("value", ["zebra.qa\n", "  zebra.qa", ["zebra.qa "]])
+def test_scan_ignores_space_around_a_value(tmp_path: Path, value: object) -> None:
+    """A value copied from a command ends in a newline that no log repeats."""
+    values = tmp_path / "values.json"
+    values.write_text(json.dumps({"BASE_DOMAIN": value}))
+    values.chmod(0o600)
+    log = tmp_path / "log.txt"
+    log.write_text("https://sage.zebra.qa/health")
+    result = _scan(values, log)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "BASE_DOMAIN" in result.stdout
+
+
 @pytest.mark.parametrize("blank", ["", "  ", [], ["sage", ""]])
 def test_scan_refuses_a_setting_without_a_value(tmp_path: Path, blank: object) -> None:
     """A secret cannot be read back, so a gap in the values file is an easy mistake,

@@ -52,13 +52,29 @@ SIGN_IN: Final[re.Pattern[str]] = re.compile(r"\baz login\b|azure-federated-sign
 # What a job that signs in may publish. Each was read and found to carry no
 # tenant detail: the performance archives are encrypted for the owner, the trial
 # measures a local image, and the summary is fixed text.
-ARTIFACTS: Final[set[tuple[str, str]]] = {
+ARTIFACTS: Final[set[tuple[str, str, str]]] = {
     (
         "ingest-performance",
         "azure-ingest-performance-${{ github.run_id }}-${{ github.run_attempt }}",
+        "${{ runner.temp }}/perf-sealed-initial/",
     ),
-    ("ingest-performance", "azure-ingest-cleanup-${{ github.run_id }}-${{ github.run_attempt }}"),
-    ("build-images", "embedding-contention-trial"),
+    (
+        "ingest-performance",
+        "azure-ingest-cleanup-${{ github.run_id }}-${{ github.run_attempt }}",
+        "${{ runner.temp }}/perf-sealed-final/",
+    ),
+    ("build-images", "embedding-contention-trial", "${{ runner.temp }}/embedding-trial"),
+}
+# The actions a job that signs in may use. None of them runs an Azure command or
+# prints what it is given. An action's own output cannot be wrapped, so Azure work
+# belongs in a command.
+ACTIONS: Final[set[str]] = {
+    "actions/checkout",
+    "actions/upload-artifact",
+    "astral-sh/setup-uv",
+    "azure/login",
+    "crazy-max/ghaction-github-runtime",
+    "docker/setup-buildx-action",
 }
 SUMMARIES: Final[set[tuple[str, str]]] = {
     ("sharepoint-validate", "Record deferred least-privilege probe"),
@@ -183,6 +199,8 @@ def _azure_form(command: str) -> str | None:
     if command.startswith(RUN):
         rest = command.removeprefix(RUN)
         return "wrapped" if _plain(rest) and re.match(r'"[^"]+" -- az ', rest) else None
+    if re.search(r" --(debug|verbose)\b", command):
+        return None  # These print the request and the answer to the error stream.
     capture = CAPTURE.match(command)
     if capture:
         rest = command[capture.end() :]
@@ -206,7 +224,7 @@ def _holds_answer(command: str) -> str | None:
     return None
 
 
-def _private_names(job: dict) -> set[str]:
+def _private_names(workflow: dict, job: dict) -> set[str]:
     """Every way the job's steps name a file that holds tenant details."""
     names = set(PRIVATE_FILES)
     commands = [c for step in job["steps"] for c in _commands(step)]
@@ -219,7 +237,25 @@ def _private_names(job: dict) -> set[str]:
         array = ARRAY.fullmatch(command)
         if array and any(name in array[2] for name in names):
             names.add(f"{{{array[1]}[")
+    # So is an environment variable that holds the path of one.
+    for source in (workflow, job, *job["steps"]):
+        for key, value in (source.get("env") or {}).items():
+            if any(name in str(value) for name in names):
+                names |= {f"${key}", f"${{{key}"}
     return names
+
+
+def _sweeps_up(command: str, names: set[str]) -> bool:
+    """Whether a command takes in private files without naming them, by a pattern
+    or by the folder that holds them."""
+    if re.search(r'\$\{?RUNNER_TEMP\}?"?/?"?( |$)', command):
+        return True
+    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"|\$\(\(.*?\)\)", "", command)
+    for word in unquoted.split():
+        start = re.match(r"([^*?]*)[*?]", word.rsplit("/", 1)[-1])
+        if start and not word.endswith(")") and any(n.startswith(start[1]) for n in names):
+            return True
+    return False
 
 
 def _private_form(command: str) -> bool:
@@ -251,15 +287,20 @@ def _held_form(command: str, held: set[str]) -> bool:
     )
 
 
-def _output_problems(job: dict) -> list[str]:
+def _output_problems(workflow: dict, job: dict) -> list[str]:
     """Anything that could print an Azure answer.
 
     Each rule accepts the forms known to be safe and reports every other one, so
     a new way to print something does not need a new rule.
     """
     problems = []
-    private = _private_names(job)
+    private = _private_names(workflow, job)
     for step in job["steps"]:
+        action = _uses(step).split("@")[0]
+        if action and action not in ACTIONS:
+            problems.append(f"uses an unlisted action: {action}")
+        if step.get("shell", "bash") != "bash":
+            problems.append(f"runs in an unlisted shell: {step['shell']}")
         commands = _commands(step)
         held = {name for c in commands if (name := _holds_answer(c) or _reads(c))}
         for command in commands:  # assignments run in order
@@ -279,6 +320,8 @@ def _output_problems(job: dict) -> list[str]:
                 problems.append(f"bypasses the wrapper: {shown}")
             if any(name in command for name in private) and not _private_form(command):
                 problems.append(f"handles private output: {shown}")
+            if _sweeps_up(command, private):
+                problems.append(f"takes in private files without naming them: {shown}")
             if any(_refers(command, name) for name in held) and not _held_form(command, held):
                 problems.append(f"uses a captured Azure value where it could be printed: {shown}")
             if re.search(r"\baz containerapp (job )?logs\b|\baz monitor log-analytics\b", command):
@@ -299,7 +342,7 @@ def _publication_problems(name: str, job: dict) -> list[str]:
     for step in job["steps"]:
         if _uses(step).startswith("actions/upload-artifact@"):
             artifact = step["with"].get("name", "")
-            if (name, artifact) not in ARTIFACTS:
+            if (name, artifact, step["with"].get("path", "")) not in ARTIFACTS:
                 problems.append(f"uploads an unlisted artifact: {artifact}")
         if "GITHUB_STEP_SUMMARY" in step.get("run", "") and (
             (name, step.get("name", "")) not in SUMMARIES
@@ -314,7 +357,17 @@ def _problems(name: str, workflow: dict) -> list[str]:
         return []
     found = _setting_problems(workflow) + _request_problems(workflow)
     for job in jobs.values():
-        found += _protect_problems(job) + _output_problems(job) + _publication_problems(name, job)
+        found += (
+            _protect_problems(job)
+            + _output_problems(workflow, job)
+            + _publication_problems(name, job)
+        )
+    # A workflow kept elsewhere is not read here. A local one is, under its own name.
+    found += [
+        f"calls a workflow this check cannot read: {job['uses']}"
+        for job in workflow["jobs"].values()
+        if not job.get("uses", "./").startswith("./")
+    ]
     return found
 
 
@@ -334,6 +387,16 @@ def test_the_check_covers_every_workflow_that_signs_in() -> None:
 @pytest.mark.parametrize("name", sorted(_load_all()))
 def test_no_workflow_publishes_tenant_details(name: str) -> None:
     assert _problems(name, _load_all()[name]) == []
+
+
+def test_a_listed_artifact_cannot_gain_another_path() -> None:
+    workflow = _load_all()["build-images"]
+    for step in workflow["jobs"]["build"]["steps"]:
+        if step.get("with", {}).get("name") == "embedding-contention-trial":
+            step["with"]["path"] = "${{ runner.temp }}"
+    assert _problems("build-images", workflow) == [
+        "uploads an unlisted artifact: embedding-contention-trial"
+    ]
 
 
 def _clean() -> dict:
@@ -531,6 +594,56 @@ VIOLATIONS: Final[dict[str, tuple[Callable[[dict], object], str]]] = {
         "private output",
     ),
     "trial evidence printed": (_append('cat "$PERF_OUTPUT/report.json"'), "private output"),
+    "preview made by an action": (
+        lambda w: _steps(w).append(
+            {"uses": "azure/bicep-deploy@x", "with": {"operation": "whatIf"}}
+        ),
+        "unlisted action",
+    ),
+    "answer printed by an action": (
+        lambda w: _steps(w).append(
+            {"uses": "Azure/CLI@x", "with": {"inlineScript": "az group show"}}
+        ),
+        "unlisted action",
+    ),
+    "answer printed by a workflow kept elsewhere": (
+        lambda w: w["jobs"].update(k={"uses": "example/other/.github/workflows/w.yml@x"}),
+        "cannot read",
+    ),
+    "answer printed by debug output": (
+        _append("az tag update --tags a --debug --output none"),
+        "can print the answer",
+    ),
+    "captured answer printed by debug output": (
+        _append('X="$(az group show --query id --verbose -o tsv)"'),
+        "can print the answer",
+    ),
+    "commands printed by the shell": (
+        lambda w: _steps(w).append({"run": "true", "shell": "bash -x {0}"}),
+        "unlisted shell",
+    ),
+    "private file named by a step setting": (
+        lambda w: _steps(w).append(
+            {"env": {"F": "${{ runner.temp }}/release-what-if"}, "run": 'cat "$F"'}
+        ),
+        "private output",
+    ),
+    "private file named by a job setting": (
+        lambda w: (
+            w["jobs"]["j"]["env"].update(F="rehearsal-report.json"),
+            _append('cat "${F}"')(w),
+        ),
+        "private output",
+    ),
+    "private files printed by a pattern": (
+        _append('cat "$RUNNER_TEMP"/release-*'),
+        "without naming them",
+    ),
+    "private files printed by a bare pattern": (_append("cat *.json"), "without naming them"),
+    "private files printed from their folder": (
+        _append('grep -r . "$RUNNER_TEMP"'),
+        "without naming them",
+    ),
     "identity left visible": (lambda w: _steps(w).pop(2), "identity is not hidden"),
     "identity hidden only sometimes": (
         lambda w: _steps(w)[2].update({"if": "failure()"}),

@@ -1017,7 +1017,7 @@ in the repository and no workflow edit.
 1. Run the [per-tenant setup](#per-tenant-setup-one-time) for the new tenant —
    create its deploy identity and its environment-subject federated credential,
    run the role script (which creates the resource group), and create its
-   protected GitHub Environment with its variable set.
+   protected GitHub Environment with its secrets and variables.
 2. Complete [first registry setup](#first-registry) and Stage 0. Dispatch
    `infra` with `prepare_images_only=true`. This builds and scans the pair
    without applying infrastructure. Use the [initial apply procedure](#initial-apply)

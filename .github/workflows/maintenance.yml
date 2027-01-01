@@ -110,7 +110,7 @@ jobs:
       contents: read
       id-token: write
     # The environment binding is the gate: it admits only a run from `main`, and
-    # its scoped variables carry the identity and the resource-group coordinate.
+    # its scoped settings carry the identity and the resource-group coordinate.
     environment: ${{ inputs.environment }}
     env:
       ENVIRONMENT_NAME: ${{ vars.ENVIRONMENT_NAME }}

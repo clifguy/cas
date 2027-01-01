@@ -31,7 +31,7 @@ param mcpClientId = 'REPLACE-WITH-MCP-CLIENT-ID'
 
 // Client id of the deploy identity CI signs in as, named in SAGE's client map so
 // writes under it record their client as CI (CAS-ADR-056). Substituted at deploy
-// time from the environment's AZURE_CLIENT_ID variable.
+// time from the environment's AZURE_CLIENT_ID secret.
 param deployClientId = 'REPLACE-WITH-DEPLOY-CLIENT-ID'
 
 // Owned base domain the cas/sage custom hostnames derive from. The operator
