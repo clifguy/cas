@@ -973,6 +973,13 @@ export interface DocumentDownloadUrlResponse {
   warnings?: string[] | null;
 }
 
+// Body that resolves a staging edge. `agent` names the agent asserting a
+// confirmation; a dismissal records none.
+export interface StagingEdgeUpdateRequest {
+  action: 'confirm' | 'dismiss';
+  agent?: string | null;
+}
+
 export interface StagingEdgeConfirmResponse {
   confirmed: boolean;
   staging_edge_id: string;

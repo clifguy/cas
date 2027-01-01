@@ -201,7 +201,7 @@ it.each(['single', 'group', 'all'])('limits %s confirmation to writable candidat
   fireEvent.click(mode === 'single' ? screen.getAllByText('Confirm')[0] : groups[mode === 'group' ? 1 : 0]);
   const ids = mode === 'single' ? [0] : mode === 'group' ? [0, 1] : [0, 1, 2];
   await waitFor(() => expect(screen.getAllByText('Confirm')).toHaveLength(5 - ids.length));
-  expect(writes.mock.calls).toEqual(ids.map(id => ['/sage_vaults/one/staging-edges/row-' + id + '/confirm', {}]));
+  expect(writes.mock.calls).toEqual(ids.map(id => ['/sage_vaults/one/staging-edges/row-' + id, { action: 'confirm' }]));
 });
 
 it('shows a rejected staged candidate, refreshes its availability and still allows dismissal', async () => {
@@ -218,7 +218,7 @@ it('shows a rejected staged candidate, refreshes its availability and still allo
   expect(screen.getByText('Confirm')).toBeDisabled();
   fireEvent.click(screen.getByText('Dismiss'));
   await screen.findByText('No edges pending review.');
-  expect(writes).toHaveBeenLastCalledWith('/sage_vaults/one/staging-edges/pays/dismiss', {});
+  expect(writes).toHaveBeenLastCalledWith('/sage_vaults/one/staging-edges/pays', { action: 'dismiss' });
 });
 
 it('displays stored policy separately from the definition for future writes', async () => {
@@ -631,7 +631,7 @@ it('disables Confirm for a supersedes candidate and keeps Dismiss', async () => 
   expect(screen.getByText('Dismiss All')).toBeEnabled();
   fireEvent.click(screen.getByText('Dismiss'));
   await screen.findByText('No edges pending review.');
-  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/' + stagingIds.supersedes + '/dismiss', {}]]);
+  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/' + stagingIds.supersedes, { action: 'dismiss' }]]);
 });
 
 it('explains in the supersedes group why its candidates cannot be confirmed', async () => {
@@ -644,7 +644,7 @@ it('whole-list Confirm All sends no request for a supersedes candidate', async (
   const writes = await reviewCandidates('supersedes', 'references');
   fireEvent.click(screen.getAllByText('Confirm All')[0]);
   await waitFor(() => expect(screen.queryByRole('heading', { name: 'references' })).not.toBeInTheDocument());
-  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/' + stagingIds.references + '/confirm', {}]]);
+  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/' + stagingIds.references, { action: 'confirm' }]]);
   expect(screen.getAllByText('Confirm All')[0]).toBeDisabled();
 });
 
@@ -662,5 +662,5 @@ it('still confirms a references candidate', async () => {
   const writes = await reviewCandidates('references');
   fireEvent.click(screen.getByText('Confirm'));
   await screen.findByText('No edges pending review.');
-  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/' + stagingIds.references + '/confirm', {}]]);
+  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/' + stagingIds.references, { action: 'confirm' }]]);
 });

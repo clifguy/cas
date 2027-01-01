@@ -661,7 +661,7 @@ production edge table.
 **Expected:**
 - Edge removed from staging table (disappears from review)
 - Edge appears in production edge table (visible in Document Detail edge list)
-- API call to confirm_staging_edge (or equivalent) made
+- API call to update_staging_edge with action "confirm" made
 
 **Rationale:** Production edges are the single source of truth for graph
 operations. Confirmed edges must transition cleanly.
@@ -680,7 +680,7 @@ operations. Confirmed edges must transition cleanly.
 **Expected:**
 - Edge removed from staging table (disappears from review)
 - Edge does not appear in production edge table
-- API call to dismiss_staging_edge (or equivalent) made
+- API call to update_staging_edge with action "dismiss" made
 
 **Rationale:** Dismissed edges are false positives. Deleting them prevents
 re-review and keeps the staging table clean.

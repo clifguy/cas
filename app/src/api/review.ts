@@ -5,6 +5,7 @@ import type {
   StagingEdgeConfirmResponse,
   StagingEdgeDismissResponse,
   StagingEdgeListResponse,
+  StagingEdgeUpdateRequest,
 } from './types';
 
 // The largest page the queue serves.
@@ -32,16 +33,24 @@ export async function listStagingEdges(vaultId: string): Promise<StagingEdge[]> 
   return (await apiGet<StagingEdgeListResponse>(`/sage_vaults/${pathSegment(vaultId)}/staging-edges`)).items;
 }
 
+// One operation resolves a staging edge either way, so the response type
+// follows from the action sent.
+function stagingEdgePath(vaultId: string, edgeId: string): string {
+  return `/sage_vaults/${pathSegment(vaultId)}/staging-edges/${pathSegment(edgeId)}`;
+}
+
 export async function confirmStagingEdge(
   vaultId: string,
   edgeId: string,
 ): Promise<StagingEdgeConfirmResponse> {
-  return apiPost<StagingEdgeConfirmResponse>(`/sage_vaults/${pathSegment(vaultId)}/staging-edges/${pathSegment(edgeId)}/confirm`, {});
+  const body: StagingEdgeUpdateRequest = { action: 'confirm' };
+  return apiPost<StagingEdgeConfirmResponse>(stagingEdgePath(vaultId, edgeId), body);
 }
 
 export async function dismissStagingEdge(
   vaultId: string,
   edgeId: string,
 ): Promise<StagingEdgeDismissResponse> {
-  return apiPost<StagingEdgeDismissResponse>(`/sage_vaults/${pathSegment(vaultId)}/staging-edges/${pathSegment(edgeId)}/dismiss`, {});
+  const body: StagingEdgeUpdateRequest = { action: 'dismiss' };
+  return apiPost<StagingEdgeDismissResponse>(stagingEdgePath(vaultId, edgeId), body);
 }
