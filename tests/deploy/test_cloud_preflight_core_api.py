@@ -796,6 +796,17 @@ def test_core_api_document_reads_passes() -> None:
 
 
 @_NEEDS_RUNTIME
+@pytest.mark.parametrize("public", [True, False])
+def test_a_public_log_does_not_name_the_probed_document(public: bool) -> None:
+    with serve(_green) as url:
+        env = _base_env(url, PREFLIGHT_CHECKS="core_api_document_reads")
+        proc = _run({**env, "GITHUB_ACTIONS": "true"} if public else env)
+    line = next(x for x in proc.stdout.splitlines() if "core_api_document_reads" in x)
+    assert "document-scoped reads healthy" in line
+    assert (" on '" not in line) is public
+
+
+@_NEEDS_RUNTIME
 def test_core_api_document_reads_skips_on_empty_vault() -> None:
     """A deployment whose vault holds no documents must not fail the sweep: the
     catalog probe answers 200 with nothing to read, so the check SKIPs and the

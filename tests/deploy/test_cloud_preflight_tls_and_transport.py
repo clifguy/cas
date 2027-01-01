@@ -928,6 +928,27 @@ def test_asuid_txt_is_matched_as_a_whole_record(tmp_path: Path, record: str, exp
 
 
 @_NEEDS_RUNTIME
+@pytest.mark.parametrize("suffix", ["azure-api.net", "other.example"], ids=["match", "mismatch"])
+def test_a_public_log_does_not_name_the_platform_host(tmp_path: Path, suffix: str) -> None:
+    resolver = _write_stub_cmd(
+        tmp_path,
+        "resolve",
+        'case "$1" in\n  *nxdomain-control*) ;;\n  *) echo "zebra.azure-api.net." ;;\nesac\n',
+    )
+    env = _base_env(
+        "http://127.0.0.1:1",
+        PREFLIGHT_CHECKS="dns_sage_cname",
+        PREFLIGHT_RESOLVE_CMD=resolver,
+        EXPECTED_SAGE_CNAME_SUFFIX=suffix,
+    )
+    assert "zebra" in _run(env).stdout
+    public = _run({**env, "GITHUB_ACTIONS": "true"})
+    assert "zebra" not in public.stdout + public.stderr
+    expected = "PASS" if suffix == "azure-api.net" else "FAIL"
+    assert _verdicts(public.stdout).get("dns_sage_cname") == expected
+
+
+@_NEEDS_RUNTIME
 def test_cname_equal_to_the_suffix_itself_is_credited(tmp_path: Path) -> None:
     """A target that is the suffix, not a name under it, is still at the label
     boundary."""

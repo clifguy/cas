@@ -174,8 +174,8 @@ def test_infra_workflow_oidc_posture() -> None:
         "the apply job must bind the dispatch-selected tenant environment, not a literal"
     )
 
-    assert "vars.AZURE_CLIENT_ID" in raw, (
-        "Azure-touching jobs must be gated on the AZURE_CLIENT_ID variable"
+    assert "secrets.AZURE_CLIENT_ID" in raw, (
+        "Azure-touching jobs must read the AZURE_CLIENT_ID secret"
     )
 
 

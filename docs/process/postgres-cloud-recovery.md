@@ -213,9 +213,12 @@ Repeat the rehearsal if data scale, extensions, image or resources change materi
 before downtime. Preparation and these measurements do not establish application
 acceptance after cutover.
 
-The workflow uploads `postgres-rehearsal-<GitHub run id>` containing an execution
-receipt and, when available, `rehearsal-report.json`, retained for 90 days. Copy the
-report to the approved long-term operational evidence location before expiry. The
+The workflow keeps an execution receipt and, when available, `rehearsal-report.json`
+in the tenant's private registry, because a workflow artifact is public. The tag is
+`cas-release-evidence:<GitHub run id>-<attempt>-rehearsal`. Read it as the
+[deployment guide](azure-deployment.md#read-a-deployments-change-preview) describes
+for a preview. Copy the
+report to the approved long-term operational evidence location. The
 runtime emits the sanitized `CAS_REHEARSAL_REPORT` JSON record into Log Analytics;
 the collector selects the exact job, execution replica prefix and rehearsal id,
 waiting up to five minutes for ingestion. Missing, conflicting or failed reports

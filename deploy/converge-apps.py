@@ -145,7 +145,7 @@ def converge(
         for kind in ("sage", "bff")
     ]
     require(plans[0][0] != plans[1][0], "deployment names the same app twice")
-    for app, revision, active in plans:
+    for kind, (app, revision, active) in zip(("sage", "bff"), plans, strict=True):
         operation = "restart" if active else "activate"
         az(
             "containerapp",
@@ -165,7 +165,7 @@ def converge(
             [r["name"] for r in revisions if r["properties"]["active"] is True] == [revision],
             "approved revision did not become the sole active revision",
         )
-        print(f"{app}: {operation} accepted for {revision}; serving readiness requires preflight")
+        print(f"{kind}: {operation} accepted; serving readiness requires preflight")
 
 
 def main() -> int:

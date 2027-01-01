@@ -16,6 +16,7 @@ These checks read the tracked workflow YAML only; no Azure tooling.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import subprocess
 import sys
@@ -96,18 +97,6 @@ def _case_arm(run: str, label: str) -> str:
     violated) by another arm's text."""
     start = run.index(f"{label})")
     return run[start : run.index(";;", start)]
-
-
-def _all_invocations(run: str, marker: str) -> list[str]:
-    """Every shell invocation starting at an occurrence of ``marker`` — each its
-    first line plus backslash-continued lines — for commands the script issues
-    more than once."""
-    found: list[str] = []
-    cursor = 0
-    while (at := run.find(marker, cursor)) != -1:
-        found.append(_invocation(run[at:], marker))
-        cursor = at + len(marker)
-    return found
 
 
 def _job_environment(job: dict) -> str | None:
@@ -391,8 +380,9 @@ def _dispatch(
     stub.write_text(f"#!{sys.executable}\n{_AZ_STUB}", encoding="utf-8")
     stub.chmod(0o755)
     (tmp_path / "limit").write_text(str(stored), encoding="utf-8")
-    request = ("VAULT_ID", "TARGET", "TARGET_EXTRA", "CONFIRM", "CONFIRM_LENGTH")
-    request += ("APPLY", "SNAPSHOT", "REASON")
+    fields = ("vault_id", "target", "target_extra", "confirm", "confirm_length", "reason")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"inputs": dict.fromkeys(fields, "x")}), encoding="utf-8")
     result = subprocess.run(
         ["/bin/bash", "-c", script],
         env={
@@ -402,7 +392,9 @@ def _dispatch(
             "ENVIRONMENT_NAME": "env-under-test",
             "RESOURCE_GROUP_NAME": "rg-under-test",
             "COMMAND": command,
-            **{name: "x" for name in request},
+            "APPLY": "x",
+            "SNAPSHOT": "x",
+            "GITHUB_EVENT_PATH": str(event),
         },
         capture_output=True,
         text=True,
@@ -530,105 +522,6 @@ def test_replica_limit_detector_reads_each_kind_of_file() -> None:
     assert not _sets_a_replica_limit("s.py", 'az("containerapp", "job", "update", "--name", "j")')
 
 
-def test_failure_log_fetch_names_the_container() -> None:
-    """The failure-path log fetch passes ``--container maintenance`` — the
-    container name the maintenance-job module declares.
-
-    Anti-coincidental-pass: the assertion scopes to the ``az containerapp job
-    logs show`` invocation via ``_invocation``, so a comment elsewhere naming
-    the container cannot satisfy it. Without the flag the fetch errors instead
-    of resolving logs, hiding the diagnostics of a failed destructive run.
-
-    ``recompute`` and ``source_baseline`` list documents by id and end failed in
-    ordinary use, so their output is pointed to and never copied into this log.
-    """
-    run = _job_run_text(_maintenance_job(_load()))
-    assert "az containerapp job logs show" in run, "a failed run must fetch recent logs"
-    logs = _invocation(run, "az containerapp job logs show")
-    assert "--container maintenance" in logs, (
-        "the log fetch must name the deployed container explicitly"
-    )
-
-    start = run.index('if [ "$MAINTENANCE_SUCCEEDED"')
-    failure_tail = run[start:]
-    stub = """
-az() {
-  if [[ "$*" == "containerapp job logs show "* ]]; then
-    echo console-read
-  fi
-}
-"""
-    for command, reads in (
-        ("delete_vault", 1),
-        ("reabstract", 1),
-        ("recompute", 0),
-        ("source_baseline", 0),
-    ):
-        result = subprocess.run(
-            ["/bin/bash", "-ec", stub + failure_tail],
-            env={"PATH": "", "COMMAND": command, "MAINTENANCE_SUCCEEDED": "false"},
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        assert result.returncode == 1, (command, result)
-        assert result.stdout.splitlines().count("console-read") == reads, command
-        assert ("azure-deployment.md" in result.stdout) is (reads == 0), command
-
-
-def test_failure_path_dumps_the_execution_detail() -> None:
-    """On a failure the workflow dumps the execution record itself.
-
-    A pre-start failure leaves no container to stream logs from, so the log
-    fetch alone returns a not-found error and nothing else; the execution
-    record always exists once the start succeeded and carries the status and
-    timestamps.
-
-    Anti-coincidental-pass: the poll loop issues the same command with
-    ``--query properties.status``, so the assertion requires an invocation
-    carrying ``--output json`` — the loop alone cannot satisfy it.
-    """
-    run = _job_run_text(_maintenance_job(_load()))
-    shows = _all_invocations(run, "az containerapp job execution show")
-    assert any("--output json" in show for show in shows), (
-        "the failure path must dump the execution record as JSON"
-    )
-
-
-def test_failure_path_queries_system_logs_by_job_name() -> None:
-    """On a failure the workflow queries the Log Analytics system-log table —
-    the only table with rows when no container ever started — filtered on the
-    job-name column.
-
-    Anti-coincidental-pass traps, each with its own assertion: Container App
-    Jobs log with an empty container-app-name column, so filtering on it
-    returns zero rows and reads as "no logs exist"; and the workspace id must
-    compose from the deployment outputs rather than re-deriving the workspace
-    naming convention in the workflow, where drift would surface only live, on
-    a failure.
-    """
-    run = _job_run_text(_maintenance_job(_load()))
-    assert "az monitor log-analytics query" in run, (
-        "a failed run must query the workspace for the job's system logs"
-    )
-    query = _invocation(run, "az monitor log-analytics query")
-    assert "ContainerAppSystemLogs_CL" in query, (
-        "the query must read the system-log table (the only one populated on a pre-start failure)"
-    )
-    assert "JobName_s ==" in query, "the query must filter on the job-name column"
-    assert "ContainerAppName_s" not in query, (
-        "Container App Jobs log with an empty ContainerAppName_s — filtering on"
-        " it returns zero rows"
-    )
-    assert "properties.outputs.logAnalyticsCustomerId.value" in run, (
-        "the workspace id must resolve from the deployment outputs"
-    )
-    assert "log-${ENVIRONMENT_NAME}" not in run, (
-        "the workflow must not re-derive the workspace naming convention"
-    )
-
-
 def test_does_not_apply_infrastructure() -> None:
     """The maintenance workflow starts an already-deployed job; it must not run a
     Bicep apply (that stays in infra.yml). A stray apply here would couple the
@@ -639,29 +532,21 @@ def test_does_not_apply_infrastructure() -> None:
     assert "what-if" not in run, "maintenance must not run a deploy what-if"
 
 
-def test_request_threaded_through_env_not_interpolated() -> None:
-    """The dispatch inputs reach the script through env vars, not direct
-    ``${{ inputs.* }}`` interpolation — the injection-safe pattern.
-
-    Anti-coincidental-pass: assert the env block maps each request var from its input
-    *and* the run script references the shell vars (``$VAULT_ID``, ``$TARGET``), not
-    ``${{ inputs.* }}``. A script that interpolated the input directly would let a
-    crafted vault id or target inject shell.
+def test_request_reaches_the_script_without_interpolation_or_printing() -> None:
+    """No dispatch input is interpolated into the script, where a crafted value
+    could inject shell, and the operator's free text is read from the event file,
+    because the runner prints a step's environment in a public log.
     """
     job = _maintenance_job(_load())
     env = job.get("env") or {}
-    assert env.get("COMMAND") == "${{ inputs.command }}"
-    assert env.get("VAULT_ID") == "${{ inputs.vault_id }}"
-    assert env.get("TARGET") == "${{ inputs.target }}"
-    assert env.get("CONFIRM") == "${{ inputs.confirm }}"
-    assert env.get("REASON") == "${{ inputs.reason }}"
+    generic = ("COMMAND", "APPLY", "SNAPSHOT")
+    for name in generic:
+        assert env[name] == f"${{{{ inputs.{name.lower()} }}}}"
     run = _job_run_text(job)
-    assert "SAGE_DELETE_VAULT_ID=$VAULT_ID" in run, (
-        "the start must use the env var, not the raw input"
-    )
-    assert "SAGE_PURGE_DOCUMENT_ID=$TARGET" in run, (
-        "the start must use the env var, not the raw input"
-    )
+    fields = ("vault_id", "target", "target_extra", "confirm", "confirm_length", "reason")
+    for field in fields:
+        assert field.upper() not in env
+        assert f'{field.upper()}="$(request {field})"' in run
     assert "${{ inputs." not in run, "inputs must not be interpolated into the run script"
 
 
@@ -677,18 +562,6 @@ def test_case_arm_scopes_to_one_arm() -> None:
     arm = _case_arm(sample, "alpha")
     assert "FIRST=1" in arm
     assert "SECOND=2" not in arm
-
-
-def test_all_invocations_returns_each_occurrence() -> None:
-    """``_all_invocations`` must return every occurrence with its own continued
-    lines — a single-occurrence extraction would let the poll loop's invocation
-    stand in for the failure path's."""
-    sample = "az thing show \\\n  --query a\nfiller\naz thing show \\\n  --output json\n"
-    got = _all_invocations(sample, "az thing show")
-    assert len(got) == 2
-    assert "--query a" in got[0]
-    assert "--output json" not in got[0]
-    assert "--output json" in got[1]
 
 
 @pytest.mark.parametrize("name", ["infra", "maintenance"])

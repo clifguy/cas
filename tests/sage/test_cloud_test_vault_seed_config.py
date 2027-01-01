@@ -129,7 +129,7 @@ _DRIVER_DEFAULT_VAULT_RE = re.compile(
 _DRIVER_HELP_VAULT_RE = re.compile(r"help=\"[^\"]*\$SP_VALIDATE_VAULT_ID or '([^']+)'[^\"]*\"")
 
 # Every documented PREFLIGHT_EXPECTED_VAULTS value, however it is written -- as a
-# `gh variable set --body` argument or as an inline environment assignment.
+# `gh secret set --body` argument or as an inline environment assignment.
 _PREFLIGHT_EXPECTED_RE = re.compile(
     r"PREFLIGHT_EXPECTED_VAULTS(?:\s+--env\s+\"\$ENVIRONMENT\"\s+--body\s+\"([^\"]*)\"|=(\S+))"
 )
@@ -345,7 +345,7 @@ def test_documented_preflight_expectation_names_exactly_the_seeded_vault() -> No
     through the maintenance surface can extend its own live variable; the
     documented example must stay the reproducible minimum.
 
-    That argument is strongest for the ``gh variable set`` line, which an operator
+    That argument is strongest for the ``gh secret set`` line, which an operator
     copies verbatim during bring-up. It is applied to the hand-run preflight
     example too, where the value is illustrative rather than prescriptive: pinning
     both keeps one answer to "what does this repository claim a tenant has", and an

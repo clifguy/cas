@@ -255,12 +255,12 @@ def test_parameters_sourced_from_variables_not_repo() -> None:
 
 def test_no_hardcoded_identity_in_workflow() -> None:
     """No subscription/tenant/client GUID is baked into the workflow; the deploy
-    identity is read from a GitHub variable.
+    identity is read from a GitHub Environment secret.
     """
     raw = WORKFLOW.read_text(encoding="utf-8")
     assert not _GUID_RE.search(raw), "no identity GUID may be hardcoded in the deploy workflow"
-    assert "vars.AZURE_CLIENT_ID" in raw, (
-        "Azure-touching jobs must read the deploy identity from a GitHub variable"
+    assert "secrets.AZURE_CLIENT_ID" in raw, (
+        "Azure-touching jobs must read the deploy identity from a GitHub secret"
     )
 
 
@@ -283,17 +283,17 @@ def test_oidc_posture_preserved() -> None:
         )
 
 
-def test_deploy_gate_not_keyed_on_environment_scoped_var() -> None:
+def test_deploy_gate_not_keyed_on_environment_scoped_setting() -> None:
     """The deploy job's job-level ``if`` must not gate on an environment-scoped
-    variable. GitHub does not expose environment variables to a job-level ``if``
-    (only repository/org vars), so gating the apply on ``vars.AZURE_CLIENT_ID`` —
+    setting. GitHub does not expose environment variables to a job-level ``if``
+    (only repository/org vars), nor any secret, so gating the apply on the client id —
     which is environment-scoped in the per-tenant model — evaluates empty and
     skips the deploy forever. The apply is gated by the dispatch event plus the
     environment binding and the ``azure/login`` step instead.
     """
     deploy = _deploy_job(_load())
     condition = str(deploy.get("if") or "")
-    assert "vars." not in condition, (
+    assert "vars." not in condition and "secrets." not in condition, (
         "deploy job `if` must not reference an environment-scoped var (invisible at "
         f"job-level if); gate via the dispatch event + environment binding. Got: {condition!r}"
     )
@@ -422,7 +422,7 @@ def test_fresh_sign_in_check_rejects_a_missing_or_misplaced_sign_in() -> None:
     without = steps[:relogin_index] + steps[relogin_index + 1 :]
     early = without[:converge] + [relogin] + without[converge:]
     other_identity = [
-        {**s, "with": {**s["with"], "client-id": "${{ vars.OTHER_CLIENT_ID }}"}}
+        {**s, "with": {**s["with"], "client-id": "${{ secrets.OTHER_CLIENT_ID }}"}}
         if s is relogin
         else s
         for s in steps
@@ -472,9 +472,9 @@ def test_uncommented_run_text_strips_comment_lines() -> None:
 
 _REPORT_SCRIPT: Final[str] = "bash deploy/pgvector-version-report.sh"
 _REPORT_COORDINATES: Final[dict[str, str]] = {
-    "AZURE_CLIENT_ID": "${{ vars.AZURE_CLIENT_ID }}",
-    "AZURE_TENANT_ID": "${{ vars.AZURE_TENANT_ID }}",
-    "AZURE_SUBSCRIPTION_ID": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+    "AZURE_CLIENT_ID": "${{ secrets.AZURE_CLIENT_ID }}",
+    "AZURE_TENANT_ID": "${{ secrets.AZURE_TENANT_ID }}",
+    "AZURE_SUBSCRIPTION_ID": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
 }
 
 
@@ -630,6 +630,8 @@ def test_pgvector_report_check_rejects_each_break() -> None:
 
 _UPDATE_INPUT: Final[str] = "update_pgvector_extension"
 _UPDATE_ENV: Final[str] = "UPDATE_PGVECTOR_EXTENSION"
+# The wrapper that keeps both commands' output out of the log.
+_WRAPPER: Final[str] = r'python3 deploy/workflow_privacy\.py run --output "[^"]+" --\s+'
 _UPDATE_ARG: Final[str] = 'updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"'
 
 
@@ -663,7 +665,7 @@ def _update_input_problem(workflow: dict) -> str | None:
         logical = [
             line.split()
             for line in uncommented.replace("\\\n", " ").splitlines()
-            if line.strip().startswith(command)
+            if re.match(_WRAPPER + re.escape(command), line.strip())
         ]
         if len(logical) != 1 or _UPDATE_ARG not in logical[0]:
             return f"{command} must pass {_UPDATE_ARG}"

@@ -22,7 +22,7 @@ out **Stage 1 (provision + bootstrap job), Stage 3 (converge), and Stage 5
 Entra registrations, the secret/vault-source seed, and the DNS publication —
 remain the irreducible manual floor: they need directory rights or a tenant DNS
 provider, so an operator runs them and folds the coordinates they emit into the
-tenant's Environment variables.
+tenant's Environment settings.
 
 ## Why ordering is explicit
 
@@ -58,7 +58,7 @@ emitted coordinates and the remaining tenant values.
 ### Stage 1 — Infrastructure deployment
 
 `az deployment sub create` against `infra/main.bicep` with the tenant parameter
-set (supplied inline by CI from the Environment's variables). Before a new
+set (supplied inline by CI from the Environment's settings). Before a new
 tenant's first apply, [create the registry](azure-deployment.md#first-registry)
 and follow the [initial apply procedure](azure-deployment.md#initial-apply)
 to prepare the identities, seed the vault and verify the image pair.

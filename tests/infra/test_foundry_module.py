@@ -171,7 +171,8 @@ def test_the_workflow_supplies_every_parameter_to_preview_and_apply() -> None:
 
     assert len(runs) == 2
     for parameter, variable in _PARAMS.items():
-        assert f"vars.{variable}" in deploy["env"][variable]
+        source = "secrets" if variable == "FOUNDRY_ORGANIZATION_NAME" else "vars"
+        assert f"{source}.{variable}" in deploy["env"][variable]
         for tokens in runs:
             assert f'{parameter}="${variable}"' in tokens
     # An unset variable arrives empty, which these parameters do not accept.

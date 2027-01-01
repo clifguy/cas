@@ -32,6 +32,17 @@ on:
         description: Scan the images for OS-package vulnerabilities (non-push arm only).
         type: boolean
         default: true
+    secrets:
+      # The tenant's coordinates, for a caller that pushes. The job binds that
+      # tenant's Environment, whose own values are used; CI passes none.
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_SUBSCRIPTION_ID:
+        required: false
+      ACR_LOGIN_SERVER:
+        required: false
     outputs:
       sage_root:
         description: Pushed sage root digest from BuildKit.
@@ -107,7 +118,7 @@ jobs:
       contents: read
       id-token: write
     # Bind the tenant's Environment only when pushing, so the env-scoped registry
-    # and deploy-identity variables resolve; the build-only (CI) call binds none.
+    # and deploy-identity secrets resolve; the build-only (CI) call binds none.
     environment: ${{ inputs.push && inputs.environment || '' }}
     env:
       PYTHONUNBUFFERED: "1"
@@ -196,32 +207,33 @@ jobs:
       # calls out the manual exposure a hand-invoked buildx needs.
       - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
 
+      - name: Protect tenant settings
+        if: inputs.push
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          SETTINGS_LEFT_BLANK: ${{ vars.SETTINGS_LEFT_BLANK }}
+        run: python3 deploy/workflow_privacy.py protect
+
       - name: Log in to Azure (OIDC)
         # Ahead of the builds, because the registry arm now pushes from inside
         # the build rather than from a later step. Authenticates with the
-        # selected Environment's federated deploy identity; stays dormant until
-        # both the AZURE_CLIENT_ID and ACR_LOGIN_SERVER variables are
-        # configured. The condition is step-level deliberately -- a job-level
-        # `if` cannot see environment-scoped variables and would evaluate empty.
-        if: >
-          inputs.push
-          && vars.AZURE_CLIENT_ID != ''
-          && vars.ACR_LOGIN_SERVER != ''
+        # selected Environment's federated deploy identity.
+        if: inputs.push
         uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Log in to the tenant's registry
         # Exchanges the workload-identity token for a registry token, which the
         # build steps below need in place before they push.
-        if: >
-          inputs.push
-          && vars.AZURE_CLIENT_ID != ''
-          && vars.ACR_LOGIN_SERVER != ''
+        if: inputs.push
         env:
-          ACR: ${{ vars.ACR_LOGIN_SERVER }}
+          ACR: ${{ secrets.ACR_LOGIN_SERVER }}
         run: |
           set -euo pipefail
           az acr login --name "${ACR%.azurecr.io}"
@@ -231,13 +243,8 @@ jobs:
           SAGE_BUILD_VERSION: ${{ steps.ver.outputs.sage_build_version }}
           SAGE_BUILD_IDENTITY: ${{ steps.ver.outputs.sage_build_identity }}
           IMAGE_TAG: ${{ steps.ver.outputs.image_tag }}
-          ACR: ${{ vars.ACR_LOGIN_SERVER }}
-          # Both halves of the registry gate, resolved once. Step-level env: a
-          # job-level one cannot carry a `steps.` context.
-          PUSH_TO_REGISTRY: >-
-            ${{ inputs.push
-            && vars.AZURE_CLIENT_ID != ''
-            && vars.ACR_LOGIN_SERVER != '' }}
+          ACR: ${{ secrets.ACR_LOGIN_SERVER }}
+          PUSH_TO_REGISTRY: ${{ inputs.push }}
           # Write the layer cache only for a caller that asks: the scheduled
           # default-branch build. Every arm still reads it. A pull-request ref's
           # cache scope is readable by nothing else, and each default-branch
@@ -277,11 +284,8 @@ jobs:
         env:
           SAGE_BUILD_VERSION: ${{ steps.ver.outputs.sage_build_version }}
           IMAGE_TAG: ${{ steps.ver.outputs.image_tag }}
-          ACR: ${{ vars.ACR_LOGIN_SERVER }}
-          PUSH_TO_REGISTRY: >-
-            ${{ inputs.push
-            && vars.AZURE_CLIENT_ID != ''
-            && vars.ACR_LOGIN_SERVER != '' }}
+          ACR: ${{ secrets.ACR_LOGIN_SERVER }}
+          PUSH_TO_REGISTRY: ${{ inputs.push }}
           # Write the layer cache only for a caller that asks: the scheduled
           # default-branch build. Every arm still reads it. A pull-request ref's
           # cache scope is readable by nothing else, and each default-branch

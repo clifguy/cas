@@ -464,11 +464,16 @@ def test_workflow_least_privilege_permissions() -> None:
 
 def test_workflow_signs_in_as_the_catalog_identity_without_a_secret() -> None:
     """W3: the job binds the catalog environment, never a tenant's, and signs in
-    before the check runs. No stored secret is read."""
+    before the check runs. Its identifiers are hidden from the log, and no
+    stored credential is read."""
     workflow = _workflow()
     job = workflow["jobs"]["compare"]
     assert job["environment"] == CATALOG_ENVIRONMENT
-    assert "secrets." not in str(workflow)
+    assert set(re.findall(r"secrets\.(\w+)", str(workflow))) == {
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID",
+    }
 
     steps = job["steps"]
     login = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("azure/login@")]
@@ -476,12 +481,12 @@ def test_workflow_signs_in_as_the_catalog_identity_without_a_secret() -> None:
     assert len(login) == 1 and len(runs) == 1
     assert login[0] < runs[0]
     assert steps[login[0]]["with"] == {
-        "client-id": "${{ vars.AZURE_CLIENT_ID }}",
-        "tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+        "client-id": "${{ secrets.AZURE_CLIENT_ID }}",
+        "tenant-id": "${{ secrets.AZURE_TENANT_ID }}",
         "allow-no-subscriptions": True,
     }
     assert steps[runs[0]]["env"] == {
-        "CATALOG_SUBSCRIPTION_ID": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+        "CATALOG_SUBSCRIPTION_ID": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
         "CATALOG_LOCATION": "${{ vars.LOCATION }}",
     }
 

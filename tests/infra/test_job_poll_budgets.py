@@ -102,9 +102,8 @@ _ARMS: Final[tuple[PollingArm, ...]] = (
         workflow=WORKFLOWS_DIR / "maintenance.yml",
         job="maintenance",
         module=MODULES_DIR / "maintenance-job.bicep",
-        # The tail sleeps 120 s for log ingestion, then issues an execution show,
-        # a log stream, an extension install, and a Log Analytics query.
-        diagnostics_reserve_seconds=600,
+        # The tail only prints where to read the details.
+        diagnostics_reserve_seconds=0,
     ),
 )
 

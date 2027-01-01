@@ -142,6 +142,8 @@ def test_converges_exact_approved_revisions(tmp_path: Path, active: tuple[str, .
         state["apps"][f"app-{kind}"]["revisions"][0]["properties"]["active"] = True
     result, calls, after = run_step(tmp_path, state)
     assert result.returncode == 0, result.stderr
+    assert "sage: " in result.stdout and "bff: " in result.stdout
+    assert "app-" not in result.stdout, "the log is public; it names the kind, not the resource"
     assert mutations(calls) == [
         ("restart" if k in active else "activate", f"app-{k}", f"app-{k}--approved")
         for k in ("sage", "bff")

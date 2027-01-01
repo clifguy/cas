@@ -289,6 +289,20 @@ def test_vault_load_does_not_trim_whitespace_around_ids(expected: str, bash_bin:
 
 @_NEEDS_RUNTIME
 @pytest.mark.parametrize("bash_bin", _BASH_BIN_PARAMS)
+def test_a_public_log_names_a_missing_vault_by_position(bash_bin: str) -> None:
+    """A GitHub Actions log is public; the operator holds the list it indexes."""
+    with serve(_green) as url:
+        env = _base_env(
+            url, PREFLIGHT_EXPECTED_VAULTS="cas,zebra_notes", PREFLIGHT_CHECKS="vault_load"
+        )
+        proc = _run({**env, "GITHUB_ACTIONS": "true"}, bash_bin=bash_bin)
+    assert proc.returncode != 0
+    assert _detail(proc.stdout, "vault_load").endswith("missing expected id(s): #2")
+    assert "zebra_notes" not in proc.stdout + proc.stderr
+
+
+@_NEEDS_RUNTIME
+@pytest.mark.parametrize("bash_bin", _BASH_BIN_PARAMS)
 @pytest.mark.parametrize("expected", ["ca", "as", "Test"], ids=["prefix", "suffix", "name"])
 def test_vault_load_requires_a_whole_id_not_a_substring(expected: str, bash_bin: str) -> None:
     """Only a whole advertised *id* satisfies the gate.

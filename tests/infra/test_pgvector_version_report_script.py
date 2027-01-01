@@ -118,7 +118,7 @@ def test_missing_line_is_a_notice_after_bounded_polling(tmp_path: Path) -> None:
     assert len(_queries(calls)) == 2, "polls exactly the configured number of attempts"
     assert "::warning" not in proc.stdout
     notice = [line for line in proc.stdout.splitlines() if line.startswith("::notice")]
-    assert notice and "log-analytics query" in notice[0]
+    assert notice and "postgres-entra-bootstrap.md" in notice[0]
 
 
 def test_az_failure_is_reported_as_a_failed_query_not_lag(tmp_path: Path) -> None:
@@ -133,6 +133,7 @@ def test_az_failure_is_reported_as_a_failed_query_not_lag(tmp_path: Path) -> Non
     assert len(notices) == 1
     assert "query failed" in notices[0]
     assert "AuthorizationFailed" in notices[0]
+    assert "workspaces/query" not in notices[0], "the message names the workspace"
     assert "ingestion may lag" not in notices[0]
 
 
@@ -149,6 +150,14 @@ def test_each_attempt_renews_the_sign_in_and_waits_between_queries(tmp_path: Pat
     assert kinds == ["signin", "query", "sleep", "signin", "query"]
     assert "signin --if-stale" in calls
     assert "sleep 7" in calls
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_no_notice_names_the_workspace_job_or_execution(tmp_path: Path, code: int) -> None:
+    proc, calls = _run(tmp_path, "", code=code, error=f"ERROR: (X) {_WORKSPACE} {_JOB}")
+    assert _queries(calls), "the query must have run"
+    for name in (_WORKSPACE, _JOB, _EXECUTION):
+        assert name not in proc.stdout + proc.stderr
 
 
 def test_query_is_scoped_to_the_job_execution(tmp_path: Path) -> None:
