@@ -261,6 +261,29 @@ def test_scan_names_the_setting_and_never_the_value(
     assert "zebra" not in (result.stdout + result.stderr).lower()
 
 
+@pytest.mark.parametrize(
+    ("setting", "value", "leak"),
+    [
+        ("PREFLIGHT_EXPECTED_VAULTS", f"sage, {UNUSED_VAULT}", f"vault {UNUSED_VAULT} loaded"),
+        ("ACR_LOGIN_SERVER", f"{REGISTRY}.azurecr.io", f"psql-{REGISTRY[3:]}"),
+        ("SHAREPOINT_SITE_ID", f"zebra.sharepoint.com,{SITE},{CLIENT}", f"site {SITE}"),
+    ],
+)
+def test_scan_finds_a_part_of_a_setting_given_as_stored(
+    tmp_path: Path, setting: str, value: str, leak: str
+) -> None:
+    values = tmp_path / "values.json"
+    values.write_text(json.dumps({setting: value}))
+    values.chmod(0o600)
+    log = tmp_path / "log.txt"
+    log.write_text("nothing here")
+    assert _scan(values, log).returncode == 0
+    log.write_text(leak)
+    found = _scan(values, log)
+    assert found.returncode == 1, found.stdout
+    assert leak not in found.stdout
+
+
 def test_scan_reads_archives(scan_case: tuple[Path, Path], tmp_path: Path) -> None:
     values, logs = scan_case
     archive = tmp_path / "run.zip"

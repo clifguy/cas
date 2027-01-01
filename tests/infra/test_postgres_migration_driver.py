@@ -1,6 +1,10 @@
 """Exercise the actual deployment driver with an Azure command boundary."""
 
 import importlib.util
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -403,3 +407,78 @@ def test_a_failed_sign_in_renewal_stops_before_the_azure_call(
     with pytest.raises(module.subprocess.CalledProcessError):
         module.azure("group", "show", "--name", "group")
     assert len(calls) == 1
+
+
+def test_a_failed_azure_call_names_the_operation_and_no_tenant_value(tmp_path: Path) -> None:
+    """The workflow log is public, and a command line carries server, identity and
+    workspace names. The operator still learns which call failed and why."""
+    outputs = {"logAnalyticsCustomerId": {"value": "zebra-workspace"}}
+    fake = tmp_path / "az"
+    fake.write_text(
+        f"""#!{sys.executable}
+import json, sys
+if sys.argv[1:4] == ["deployment", "sub", "show"]:
+    print(json.dumps({{"properties": {{"outputs": {outputs!r}}}}}))
+    raise SystemExit
+print("ERROR: (AuthorizationFailed) zebra-client cannot read zebra-workspace", file=sys.stderr)
+raise SystemExit(3)
+"""
+    )
+    fake.chmod(0o755)
+    record = {"job": "zebra-job", "execution": "zebra-execution", "run_id": "r1"}
+    (tmp_path / "rehearsal-execution.json").write_text(json.dumps(record))
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "deploy/postgres-migration.py")],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "ENVIRONMENT_NAME": "zebra-env",
+            "RESOURCE_GROUP_NAME": "zebra-rg",
+            "GENERATION": "g17",
+            "MIGRATION_ACTION": "collect-report",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 1
+    shown = result.stdout + result.stderr
+    assert "az monitor log-analytics query" in shown and "AuthorizationFailed" in shown
+    assert "zebra" not in shown
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            subprocess.TimeoutExpired(["/x/az", "group", "show", "--name", "zebra"], 5),
+            "az group show timed out",
+        ),
+        (
+            subprocess.CalledProcessError(1, ["/bin/bash", "/zebra/signin.sh", "--if-stale"]),
+            "the Azure sign-in renewal failed",
+        ),
+        (
+            subprocess.CalledProcessError(
+                1, ["/x/az", "deployment", "group", "create", "--name", "zebra"], stderr=""
+            ),
+            "az deployment group create failed: no error code",
+        ),
+        (
+            subprocess.CalledProcessError(
+                1,
+                ["/x/az", "deployment", "group", "create", "--name", "zebra"],
+                stderr='{"code": "InvalidTemplate", "message": "zebra"}',
+            ),
+            "az deployment group create failed: InvalidTemplate",
+        ),
+        (ValueError("another database job is still active"), "another database job is"),
+        (json.JSONDecodeError("bad", "zebra", 0), "JSONDecodeError"),
+        (KeyError("zebra"), "KeyError"),
+    ],
+)
+def test_every_failure_is_described_without_its_values(error: Exception, expected: str) -> None:
+    message = driver().describe(error)
+    assert expected in message
+    assert "zebra" not in message

@@ -225,6 +225,16 @@ def texts(path: Path) -> Iterator[str]:
             yield file.name + "\n" + file.read_text(errors="replace")
 
 
+def searched(name: str, given: list[str]) -> list[str]:
+    """What to search for: each value and the parts of it that can appear alone."""
+    if name == "PREFLIGHT_EXPECTED_VAULTS":
+        # The setting holds one comma-separated string; no log shows it whole.
+        vaults = [piece.strip() for value in given for piece in value.split(",")]
+        return list(dict.fromkeys(filter(None, vaults)))
+    found = [v for value in given for v in (value, *sorted(parts(name, value)))]
+    return list(dict.fromkeys(filter(None, found)))
+
+
 def count(value: str, text: str, word: bool) -> int:
     """Occurrences in the forms a log uses: plain, in JSON, and in a URL."""
     forms = {value, json.dumps(value)[1:-1], quote(value, safe="")}
@@ -270,7 +280,7 @@ def scan(values_path: Path, paths: list[Path]) -> int:
         return 2
     loaded = json.loads(values_path.read_text())
     values = {
-        name: [v for v in (raw if isinstance(raw, list) else [raw]) if v]
+        name: searched(name, raw if isinstance(raw, list) else [raw])
         for name, raw in loaded.items()
     }
     expected = {f"{n}[{i}]" for n, entries in values.items() for i, _ in enumerate(entries, 1)}

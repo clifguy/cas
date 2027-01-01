@@ -487,8 +487,9 @@ jobs:
             --query name -o tsv)"
           echo "Started the bootstrap job"
           # The pgvector version report at the end of the job reads this
-          # execution's console output back from Log Analytics.
-          echo "execution=$EXECUTION" >> "$GITHUB_OUTPUT"
+          # execution's console output back from Log Analytics. A file, because a
+          # step output would be printed in that step's header.
+          printf '%s' "$EXECUTION" > "$RUNNER_TEMP/bootstrap-execution"
           # Mirrors infra/modules/postgres-bootstrap.bicep; the poll-budget gate
           # binds both to that module's replicaTimeout / replicaRetryLimit, so
           # neither number can move without the other.
@@ -610,7 +611,6 @@ jobs:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-          BOOTSTRAP_EXECUTION: ${{ steps.bootstrap.outputs.execution }}
         run: |
           set -uo pipefail
           bash deploy/azure-federated-signin.sh --if-stale || true
@@ -619,4 +619,5 @@ jobs:
           BOOTSTRAP_JOB="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
             --query properties.outputs.bootstrapJobName.value -o tsv || true)"
           az extension add --name log-analytics --yes --only-show-errors || true
+          BOOTSTRAP_EXECUTION="$(cat "$RUNNER_TEMP/bootstrap-execution" || true)"
           bash deploy/pgvector-version-report.sh "$LOG_CUSTOMER_ID" "$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"

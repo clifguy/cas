@@ -24,6 +24,11 @@ ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 WORKFLOWS: Final[Path] = ROOT / ".github" / "workflows"
 PROTECT: Final[str] = "python3 deploy/workflow_privacy.py protect"
 RUN: Final[str] = "python3 deploy/workflow_privacy.py run --output "
+RETAIN: Final[str] = "python3 deploy/release_images.py retain "
+# Answers that name nothing: a status, a limit, a version number.
+SAFE_QUERY: Final[re.Pattern[str]] = re.compile(
+    r"--query \S*(properties\.status|replicaRetryLimit|postgresServerMajor\.value)\b"
+)
 SIGN_IN: Final[re.Pattern[str]] = re.compile(r"\baz login\b|azure-federated-signin\.sh")
 # What a job that signs in may publish. Each was read and found to carry no
 # tenant detail: the performance archives are encrypted for the owner, the trial
@@ -54,23 +59,34 @@ def _commands(step: dict) -> list[str]:
     return [line.strip() for line in re.sub(r"\s*\\\n\s*", " ", text).splitlines() if line.strip()]
 
 
+def _uses(step: dict) -> str:
+    """The action a step runs; GitHub resolves its name without regard to case."""
+    return step.get("uses", "").lower()
+
+
 def _signs_in(step: dict) -> bool:
-    return step.get("uses", "").startswith("azure/login@") or any(
-        SIGN_IN.search(c) for c in _commands(step)
-    )
+    return _uses(step).startswith("azure/") or any(SIGN_IN.search(c) for c in _commands(step))
 
 
 def _azure_jobs(workflow: dict) -> dict[str, dict]:
+    """Jobs that sign in, and any that could by a route not recognized here: every
+    sign-in exchanges the run's identity token, which takes this permission."""
+
+    def may_sign_in(job: dict) -> bool:
+        granted = job.get("permissions", workflow.get("permissions"))
+        token = granted.get("id-token") if isinstance(granted, dict) else granted
+        return token in ("write", "write-all")
+
     return {
         name: job
         for name, job in workflow["jobs"].items()
-        if any(_signs_in(step) for step in job.get("steps", []))
+        if job.get("steps") and (may_sign_in(job) or any(_signs_in(s) for s in job["steps"]))
     }
 
 
 def _protect_problems(job: dict) -> list[str]:
     steps = job["steps"]
-    sign_in = next(i for i, s in enumerate(steps) if _signs_in(s))
+    sign_in = next((i for i, s in enumerate(steps) if _signs_in(s)), len(steps) - 1)
     found = [i for i, s in enumerate(steps) if PROTECT in _commands(s)]
     if not found:
         return ["the job signs in to Azure without protecting its settings"]
@@ -94,12 +110,14 @@ def _protect_problems(job: dict) -> list[str]:
 def _setting_problems(workflow: dict) -> list[str]:
     # Any spelling: dotted, indexed, or the whole context.
     text = json.dumps(workflow, default=str)
-    used = set(re.findall(r"\bvars\.(\w+)", text))
+    used = {name.upper() for name in re.findall(r"\bvars\.(\w+)", text, re.I)}
     problems = [f"{name} is read from a variable" for name in used & set(privacy.IDENTIFYING)]
     problems += [
         f"{name} is not classified" for name in used - privacy.VARIABLES - set(privacy.IDENTIFYING)
     ]
-    if re.search(r"\bvars\s*\[|toJSON\(\s*(vars|secrets|github\.event|inputs)\b", text, re.I):
+    # Only inside an expression: a jq filter may index a field of the same name.
+    indexed = r"\$\{\{(?:(?!\}\}).)*\b(vars|secrets|inputs)\s*\["
+    if re.search(rf"{indexed}|toJSON\(\s*(vars|secrets|github\.event|inputs)\b", text, re.I):
         problems.append("a whole context or an indexed variable can reach the log")
     return problems
 
@@ -109,27 +127,58 @@ def _request_problems(workflow: dict) -> list[str]:
     dispatch = (trigger.get("workflow_dispatch") or {}) if isinstance(trigger, dict) else {}
     if "vault_id" not in (dispatch.get("inputs") or {}):
         return []
-    text = json.dumps([workflow.get("env"), workflow["jobs"]], default=str)
+    # Everything but the trigger that declares the inputs: a run name is public too.
+    text = json.dumps([v for k, v in workflow.items() if k not in (True, "on")], default=str)
     return [
         f"the request field {name} is printed in a step header"
         for name in privacy.REQUEST_FIELDS
-        if re.search(rf"\binputs\.{name}\b", text)
+        if re.search(rf"\binputs\.{name}\b", text, re.I)
     ]
+
+
+def _captured(commands: list[str]) -> set[str]:
+    """Shell variables that hold what Azure answered, directly or by assignment.
+
+    A job's status or setting that names nothing may be printed.
+    """
+    held: set[str] = set()
+    for command in commands:
+        for name, value in re.findall(r"\b(\w+)=(\"\$\(az .*|\S+)", command):
+            if re.match(r"\"\$\(az ", value):
+                if not SAFE_QUERY.search(value):
+                    held.add(name)
+            elif any(_refers(value, other) for other in held):
+                held.add(name)
+    return held
+
+
+def _refers(text: str, name: str) -> bool:
+    return bool(re.search(rf"\$\{{?{name}\b", text))
 
 
 def _output_problems(job: dict) -> list[str]:
     problems = []
     for step in job["steps"]:
+        held = _captured(_commands(step))
         for command in _commands(step):
             if re.search(r"\baz deployment \w+ (what-if|create)\b", command):
                 if not re.match(re.escape(RUN) + r'"[^"]+" -- az deployment ', command):
                     problems.append(f"bypasses the wrapper: {command[:60]}")
-            elif re.search(r"\baz deployment \w+ show\b", command):
+            if re.search(r"\baz deployment \w+ show\b", command):
                 if not re.search(r'="\$\(az deployment ', command):
                     problems.append(f"prints deployment outputs: {command[:60]}")
-            elif any(name in command for name in PRIVATE_FILES):
-                if not command.startswith("python3 deploy/release_images.py retain "):
-                    problems.append(f"handles private output: {command[:60]}")
+            # The wrapper and the registry record are the only readers, each with
+            # nothing chained, piped or redirected after it.
+            if any(name in command for name in PRIVATE_FILES) and not (
+                command.startswith((RUN, RETAIN)) and not re.search(r"[;|&<>`]|\$\(", command)
+            ):
+                problems.append(f"handles private output: {command[:60]}")
+            if (
+                re.search(r"\b(echo|printf|cat|tee|jq)\b", command)
+                and any(_refers(command, name) for name in held)
+                and not re.search(r' > "\$RUNNER_TEMP/[\w-]+"$', command)
+            ):
+                problems.append(f"prints a captured Azure value: {command[:60]}")
             if re.search(r"\baz containerapp (job )?logs\b|\baz monitor log-analytics\b", command):
                 problems.append(f"copies cloud logs: {command[:60]}")
             if re.search(r"\baz containerapp .*--output (json|yaml|table)", command):
@@ -142,7 +191,7 @@ def _output_problems(job: dict) -> list[str]:
 def _publication_problems(name: str, job: dict) -> list[str]:
     problems = []
     for step in job["steps"]:
-        if step.get("uses", "").startswith("actions/upload-artifact@"):
+        if _uses(step).startswith("actions/upload-artifact@"):
             artifact = step["with"].get("name", "")
             if (name, artifact) not in ARTIFACTS:
                 problems.append(f"uploads an unlisted artifact: {artifact}")
@@ -271,6 +320,69 @@ VIOLATIONS: Final[dict[str, tuple[Callable[[dict], object], str]]] = {
         "cloud resource",
     ),
     "tracing": (_append("set -euxo pipefail"), "environment"),
+    "preview printed after the wrapped command": (
+        lambda w: _steps(w)[2].update(
+            run=f'{RUN}"$T/release-what-if" -- \\\n  az deployment sub what-if '
+            '&& cat "$T/release-what-if"'
+        ),
+        "private output",
+    ),
+    "private record printed as it is kept": (
+        _append('python3 deploy/release_images.py retain preview "$T/release-what-if" | tee x'),
+        "private output",
+    ),
+    "captured outputs printed": (
+        _append('OUT="$(az deployment sub show --query properties.outputs)"\necho "$OUT"'),
+        "captured",
+    ),
+    "captured outputs printed through another name": (
+        _append('A="$(az group show --query id)"\nB="${A}"\nif x; then printf %s "$B"; fi'),
+        "captured",
+    ),
+    "captured name exported to later steps": (
+        _append('A="$(az group show --query id)"\necho "A=$A" >> "$GITHUB_ENV"'),
+        "captured",
+    ),
+    "captured name passed to a later step's header": (
+        _append('A="$(az group show --query id)"\necho "a=$A" >> "$GITHUB_OUTPUT"'),
+        "captured",
+    ),
+    "sign-in action in another case": (
+        lambda w: (_steps(w).pop(0), _steps(w)[0].update(uses="Azure/Login@x")),
+        "without protecting",
+    ),
+    "sign-in by an unknown route": (
+        lambda w: (
+            _steps(w).clear(),
+            _steps(w).append({"uses": "someone/cloud-login@x"}),
+            w["jobs"]["j"].update(permissions={"id-token": "write"}),
+        ),
+        "without protecting",
+    ),
+    "sign-in permission for the whole workflow": (
+        lambda w: (
+            _steps(w).clear(),
+            _steps(w).append({"uses": "someone/cloud-login@x"}),
+            w.update(permissions="write-all"),
+        ),
+        "without protecting",
+    ),
+    "request in the run name": (
+        lambda w: w.update({"run-name": "Maintain ${{ inputs.vault_id }}"}),
+        "vault_id",
+    ),
+    "request by index": (
+        lambda w: w["jobs"]["j"]["env"].update(V="${{ inputs['vault_id'] }}"),
+        "indexed",
+    ),
+    "setting in a variable, another case": (
+        lambda w: w["jobs"]["j"]["env"].update(R="${{ VARS.resource_group_name }}"),
+        "read from a variable",
+    ),
+    "artifact action in another case": (
+        lambda w: _steps(w).append({"uses": "Actions/Upload-Artifact@x", "with": {"name": "a"}}),
+        "unlisted artifact",
+    ),
     "artifact": (
         lambda w: _steps(w).append({"uses": "actions/upload-artifact@x", "with": {"name": "a"}}),
         "unlisted artifact",

@@ -478,6 +478,7 @@ _REPORT_COORDINATES: Final[dict[str, str]] = {
 }
 
 
+_EXECUTION_FILE: Final[str] = '"$RUNNER_TEMP/bootstrap-execution"'
 _REPORT_INVOCATION = (
     "bash deploy/pgvector-version-report.sh"
     ' "$LOG_CUSTOMER_ID" "$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"'
@@ -492,8 +493,9 @@ def _pgvector_report_problem(steps: list[dict]) -> str | None:
     boot = steps[bootstrap[0]]
     if not _step_runs(boot, "az containerapp job start"):
         return "the step with id: bootstrap must start the bootstrap job"
-    if not re.search(r'echo "execution=\$EXECUTION" >> "\$GITHUB_OUTPUT"', boot.get("run", "")):
-        return "the bootstrap step must export its execution name"
+    # A file, not a step output: the reading step's header would print an output.
+    if f"printf '%s' \"$EXECUTION\" > {_EXECUTION_FILE}\n" not in boot.get("run", ""):
+        return "the bootstrap step must keep its execution name"
     reports = [i for i, s in enumerate(steps) if _step_runs(s, _REPORT_SCRIPT)]
     if len(reports) != 1:
         return f"expected exactly one step running {_REPORT_SCRIPT!r}"
@@ -510,9 +512,9 @@ def _pgvector_report_problem(steps: list[dict]) -> str | None:
     if "steps.bootstrap.outcome == 'success'" not in condition or "!cancelled()" not in condition:
         return "the report step must run whenever the bootstrap succeeded and the run is live"
     env = report.get("env") or {}
-    if env.get("BOOTSTRAP_EXECUTION") != "${{ steps.bootstrap.outputs.execution }}":
-        return "the report step must take the execution name from the bootstrap step's output"
     lines = [line.strip() for line in report.get("run", "").splitlines()]
+    if f'BOOTSTRAP_EXECUTION="$(cat {_EXECUTION_FILE} || true)"' not in lines:
+        return "the report step must take the execution name the bootstrap step kept"
     joined = "\n".join(lines)
 
     def first(pattern: str) -> int | None:
@@ -572,12 +574,6 @@ def test_pgvector_report_check_rejects_each_break() -> None:
         assert len(kept) < len(steps[idx]["run"].splitlines(True)), pattern
         return replace(idx, run="".join(kept))
 
-    def env_edit(old_key: str, new_key: str, value: str | None) -> list[dict]:
-        env = dict(steps[idx]["env"])
-        original = env.pop(old_key)
-        env[new_key] = original if value is None else value
-        return replace(idx, env=env)
-
     moved = steps[:idx] + steps[idx + 1 :]
     moved = moved[: boot + 1] + [steps[idx]] + moved[boot + 1 :]
     for label, mutated in (
@@ -587,8 +583,8 @@ def test_pgvector_report_check_rejects_each_break() -> None:
         ("gates on success()", replace(idx, **{"if": "success()"})),
         ("bootstrap id removed", replace(boot, id=None)),
         (
-            "execution not exported",
-            replace(boot, run=steps[boot]["run"].replace('"$GITHUB_OUTPUT"', '"/dev/null"')),
+            "execution not kept",
+            replace(boot, run=steps[boot]["run"].replace(_EXECUTION_FILE, '"/dev/null"')),
         ),
         ("not last", moved),
         ("coordinates missing", replace(idx, env=None)),
@@ -600,15 +596,8 @@ def test_pgvector_report_check_rejects_each_break() -> None:
                 '"$BOOTSTRAP_EXECUTION" "$BOOTSTRAP_JOB"',
             ),
         ),
-        ("execution env renamed", env_edit("BOOTSTRAP_EXECUTION", "EXECUTION", None)),
-        (
-            "execution env bound to the wrong output",
-            env_edit(
-                "BOOTSTRAP_EXECUTION",
-                "BOOTSTRAP_EXECUTION",
-                "${{ steps.bootstrap.outputs.execution_name }}",
-            ),
-        ),
+        ("execution name renamed", run_edit("BOOTSTRAP_EXECUTION=", "EXECUTION=")),
+        ("execution read from another file", run_edit("/bootstrap-execution", "/execution")),
         (
             "renewal removed",
             run_edit("bash deploy/azure-federated-signin.sh --if-stale || true\n", ""),

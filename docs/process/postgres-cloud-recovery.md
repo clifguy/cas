@@ -217,7 +217,8 @@ The workflow keeps an execution receipt and, when available, `rehearsal-report.j
 in the tenant's private registry, because a workflow artifact is public. The tag is
 `cas-release-evidence:<GitHub run id>-<attempt>-rehearsal`. Read it as the
 [deployment guide](azure-deployment.md#read-a-deployments-change-preview) describes
-for a preview. Copy the
+for a preview. A failed Azure call shows its operation and error code only; the
+full error is in the resource group's deployments or activity log. Copy the
 report to the approved long-term operational evidence location. The
 runtime emits the sanitized `CAS_REHEARSAL_REPORT` JSON record into Log Analytics;
 the collector selects the exact job, execution replica prefix and rehearsal id,

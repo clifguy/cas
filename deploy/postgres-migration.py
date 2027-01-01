@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -627,6 +628,27 @@ def collect_rehearsal_report(
     )
 
 
+def describe(error: Exception) -> str:
+    """Say what failed without the values involved.
+
+    The workflow log is public, and a command line names servers, identities and
+    databases. Azure keeps the full error with the operation itself.
+    """
+    if isinstance(error, subprocess.CalledProcessError | subprocess.TimeoutExpired):
+        command = [str(part) for part in error.cmd]
+        if Path(command[0]).name != "az":
+            return "the Azure sign-in renewal failed"
+        options = [i for i, part in enumerate(command) if part.startswith("-")]
+        operation = " ".join(["az", *command[1 : min(options, default=len(command))]])
+        if isinstance(error, subprocess.TimeoutExpired):
+            return f"{operation} timed out"
+        codes = re.findall(r'\(([A-Z][A-Za-z]+)\)|"code":\s*"([A-Za-z]+)"', error.stderr or "")
+        found = list(dict.fromkeys(a or b for a, b in codes))
+        return f"{operation} failed: {', '.join(found) or 'no error code'}"
+    # This driver's own refusals are fixed text. Anything else can quote a payload.
+    return str(error) if type(error) in (ValueError, RuntimeError) else type(error).__name__
+
+
 def main() -> None:
     environment, group, generation = (
         os.environ[key] for key in ("ENVIRONMENT_NAME", "RESOURCE_GROUP_NAME", "GENERATION")
@@ -654,4 +676,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:  # noqa: BLE001 - a traceback would print the command line
+        sys.exit(f"Database migration stopped: {describe(error)}")

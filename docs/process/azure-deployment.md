@@ -476,8 +476,8 @@ its preflight expectation too. Remove a name once the setting has a value.
 must be moved before its next run. Until then each workflow stops at the settings
 check and changes nothing.
 
-1. Set each secret above from the variable of the same name, and do the same for
-   the three Azure ids in `model-catalog`.
+1. Set each secret above, and `ACR_LOGIN_SERVER`, from the variable of the same
+   name. Do the same for the three Azure ids in `model-catalog`.
 2. Set `SETTINGS_LEFT_BLANK`.
 3. Run a preparation-only dispatch, then a deployment.
 4. Delete the variables that are now secrets. Nothing reads them.
@@ -656,7 +656,7 @@ docker rm "$cid" >/dev/null
 To confirm that a run published nothing it should not, download its complete log
 and any artifacts, then search them for the real values. Keep the values in a JSON
 file outside the repository that only you can read. It maps each setting or
-resource name to its value, or to a list of values for the vaults:
+resource name to its value, or to a list of values:
 
 ```bash
 gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/logs" > "$LOG_FOLDER/$RUN_ID.zip"
