@@ -307,7 +307,7 @@ class ExperimentCloud:
                         "parameters": {
                             "SubscriptionId": self.plan["subscription_id"],
                             "TrialGroup": "rg-ingest-perf-prior",
-                            "RunId": "prior",
+                            "RunID": "prior",
                             "ExpiresAt": proof["expires_at"],
                             "Action": "Inspect" if self.fail == "expiry" else "Expire",
                         },
@@ -345,6 +345,14 @@ class ExperimentCloud:
             return response(execution)
         if method in ("PUT", "POST"):
             self.rows[path] = copy.deepcopy(body) if raw is None else raw
+            if path.endswith("/runbooks/expire"):
+                self.base.resources[self.plan["controller_group"]] = [
+                    {
+                        "id": path,
+                        "type": "Microsoft.Automation/automationAccounts/runbooks",
+                        "tags": copy.deepcopy(body["tags"]),
+                    }
+                ]
             return response({})
         if path.endswith("/draft/content") or path.endswith("/content"):
             return httpx.Response(
@@ -354,7 +362,15 @@ class ExperimentCloud:
             return response({"properties": {"status": "Completed"}})
         if path.endswith("/runbooks/expire"):
             return response({"properties": {"state": "Published"}})
-        return response(self.rows[path])
+        row = copy.deepcopy(self.rows[path])
+        # Azure Automation keeps a schedule's start to the minute and respells RunId.
+        if "/schedules/" in path:
+            start = datetime.fromisoformat(row["properties"]["startTime"])
+            row["properties"]["startTime"] = start.replace(second=0, microsecond=0).isoformat()
+        if "/jobSchedules/" in path:
+            parameters = row["properties"]["parameters"]
+            parameters["RunID"] = parameters.pop("RunId")
+        return response(row)
 
     def blob(self, method, url, *, params=None, **kwargs):
         import httpx

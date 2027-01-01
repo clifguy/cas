@@ -629,6 +629,16 @@ def controller_path(plan, outputs):
     )
 
 
+def same_parameters(actual, expected):
+    """Compare runbook parameters as Azure does: names ignore case, values never do."""
+    return (
+        isinstance(actual, dict)
+        and len(actual) == len(expected)
+        and {name.casefold(): value for name, value in actual.items()}
+        == {name.casefold(): value for name, value in expected.items()}
+    )
+
+
 def enable_expiry(plan, outputs, rest, *, clock=time.monotonic, sleep=time.sleep):
     """Upload/read back/publish the committed script; test it before scheduling."""
     import uuid
@@ -711,7 +721,7 @@ def enable_expiry(plan, outputs, rest, *, clock=time.monotonic, sleep=time.sleep
     if (
         schedule["properties"]["isEnabled"] is not True
         or utc(schedule["properties"]["startTime"]) != utc(plan["expires_at"])
-        or linked["parameters"] != params
+        or not same_parameters(linked["parameters"], params)
         or linked["runbook"]["name"] != "expire"
     ):
         raise RuntimeError("independent expiry is not enabled with exact parameters")
@@ -755,7 +765,7 @@ def verify_expiry_rehearsal(plan, az, rest):
     }
     if (
         props.get("status") != "Completed"
-        or props.get("parameters") != expected
+        or not same_parameters(props.get("parameters"), expected)
         or props.get("runbook", {}).get("name") != "expire"
     ):
         raise ValueError("independent expiry job does not prove exact deletion")
@@ -1020,7 +1030,19 @@ def export_checkpoint(plan, az, rest, output):
                 "Microsoft.Automation/automationAccounts",
                 "Microsoft.Storage/storageAccounts",
             )
-            if any(x.get("type") not in allowed for x in resources):
+            # Arming the expiry always publishes this one runbook beside the evidence.
+            runbook = (
+                controller_path(plan, {"automationName": "aa-perf-" + plan["run_id"]})
+                + "/runbooks/expire"
+            ).casefold()
+            if any(
+                x.get("type") not in allowed
+                and not (
+                    x.get("type") == "Microsoft.Automation/automationAccounts/runbooks"
+                    and x["id"].casefold() == runbook
+                )
+                for x in resources
+            ):
                 raise ValueError("nonempty measurement foundation requires cloud evidence")
             inventories.append({"group": row, "resources": resources})
     # Local snapshot has authenticated live reads and explicit premeasurement status.
@@ -1983,7 +2005,11 @@ def load_spec(path, approved_digest, *, materialize=False):
 
         now = datetime.now(UTC)
         plan["created_at"] = now.isoformat()
-        plan["expires_at"] = (now + timedelta(seconds=plan["limits"]["window_seconds"])).isoformat()
+        # Azure Automation keeps a schedule's start only to the minute. Any finer expiry
+        # would start the one-time deletion before the script allows it. Round down so
+        # the trial stays inside its approved window.
+        expiry = now + timedelta(seconds=plan["limits"]["window_seconds"])
+        plan["expires_at"] = expiry.replace(second=0, microsecond=0).isoformat()
     return validate_plan(plan)
 
 
