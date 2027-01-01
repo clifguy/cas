@@ -142,6 +142,9 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
+
       - name: Check database migration fence
         run: bash deploy/postgres-migration-guard.sh maintenance "$RESOURCE_GROUP_NAME"
 

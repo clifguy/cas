@@ -369,10 +369,10 @@ class RecoveryRunner:
             if result.returncode:
                 return step["name"], result
             masks += re.findall(r"^::add-mask::(.+)$", result.stdout, re.M)
-            if step.get("name") == "Protect tenant settings":
+            if step.get("name") in ("Protect tenant settings", "Hide the signed-in identity"):
                 continue
             if mode == "prepare":
-                assert "zebra_notes" in masks
+                assert {"zebra_notes", "22222222-2222-4222-8222-222222222222"} <= set(masks)
                 # Recovery reads the log as the runner leaves it.
                 log = result.stdout
                 for mask in masks:

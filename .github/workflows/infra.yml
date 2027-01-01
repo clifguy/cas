@@ -235,6 +235,9 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: needs.dispatch.outputs.mode == 'prepare' && inputs.rebuild_recovery
 
@@ -340,6 +343,9 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Hide the signed-in identity
+        run: python3 deploy/workflow_privacy.py hide-identity
 
       - name: Check database migration fence
         run: bash deploy/postgres-migration-guard.sh deploy "$RESOURCE_GROUP_NAME" "$POSTGRES_GENERATION"

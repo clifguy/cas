@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -220,7 +221,6 @@ def scan_case(tmp_path: Path) -> tuple[Path, Path]:
                 "BASE_DOMAIN": "zebra.example",
                 "RESOURCE_GROUP_NAME": "zebra-rg",
                 "PREFLIGHT_EXPECTED_VAULTS": [UNUSED_VAULT, "sage"],
-                "UNUSED": "",
             }
         )
     )
@@ -282,6 +282,68 @@ def test_scan_finds_a_part_of_a_setting_given_as_stored(
     found = _scan(values, log)
     assert found.returncode == 1, found.stdout
     assert leak not in found.stdout
+
+
+@pytest.mark.parametrize("blank", ["", "  ", [], ["sage", ""]])
+def test_scan_refuses_a_setting_without_a_value(tmp_path: Path, blank: object) -> None:
+    """A secret cannot be read back, so a gap in the values file is an easy mistake,
+    and a clean result would then say nothing about that setting."""
+    values = tmp_path / "values.json"
+    values.write_text(json.dumps({"PREFLIGHT_EXPECTED_VAULTS": blank, "BASE_DOMAIN": "zebra.qa"}))
+    values.chmod(0o600)
+    log = tmp_path / "log.txt"
+    log.write_text("nothing here")
+    result = _scan(values, log)
+    assert result.returncode == 2
+    assert "PREFLIGHT_EXPECTED_VAULTS has no value" in result.stderr
+    assert "zebra" not in result.stdout + result.stderr
+
+
+OBJECT_ID = "22222222-2222-4222-8222-222222222222"
+
+
+def _token(claims: dict[str, str]) -> str:
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"head.{body}.signature"
+
+
+def _hide_identity(tmp_path: Path, script: str) -> subprocess.CompletedProcess[str]:
+    fake = tmp_path / "az"
+    fake.write_text(f"#!/bin/sh\n{script}\n")
+    fake.chmod(0o755)
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "hide-identity"],
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_the_signed_in_identity_is_hidden(tmp_path: Path) -> None:
+    """A refusal from Azure names the caller's object id, which is no setting."""
+    token = _token({"oid": OBJECT_ID})
+    result = _hide_identity(tmp_path, f"echo {token}")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == f"::add-mask::{OBJECT_ID}"
+    assert token not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "script", ["echo not-a-token", "echo a.e30.c", f"echo {_token({'oid': 'a'})}", "true"]
+)
+def test_an_unreadable_identity_stops_the_job(tmp_path: Path, script: str) -> None:
+    result = _hide_identity(tmp_path, script)
+    assert result.returncode == 1
+    assert "add-mask" not in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_a_refused_identity_request_shows_a_redacted_reason(tmp_path: Path) -> None:
+    result = _hide_identity(tmp_path, f"echo 'AADSTS700024 for {OBJECT_ID}' >&2; exit 1")
+    assert result.returncode == 1
+    assert "AADSTS700024" in result.stderr and OBJECT_ID not in result.stderr
 
 
 def test_scan_reads_archives(scan_case: tuple[Path, Path], tmp_path: Path) -> None:

@@ -228,6 +228,10 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Hide the signed-in identity
+        if: inputs.push
+        run: python3 deploy/workflow_privacy.py hide-identity
+
       - name: Log in to the tenant's registry
         # Exchanges the workload-identity token for a registry token, which the
         # build steps below need in place before they push.

@@ -7,6 +7,8 @@ the runner does not:
 
   protect                        Before the Azure sign-in: refuse a blank setting,
                                  and hide the parts that secrets are made of.
+  hide-identity                  After the Azure sign-in: hide the signed-in
+                                 identity's object id, which refusals name.
   run --output FILE -- COMMAND   Keep a command's output in FILE, and show its
                                  error text with identifiers replaced.
   scan --values FILE PATH...     Search downloaded logs for the real values,
@@ -18,6 +20,7 @@ Standard library only: it runs before any dependency is installed.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -169,6 +172,40 @@ def protect(env: Mapping[str, str]) -> int:
     return 0
 
 
+def hide_identity(env: Mapping[str, str]) -> int:
+    """Hide the object id of the identity this job signed in with.
+
+    Azure names it when it refuses a call, and no setting holds it, so it is read
+    from the sign-in's own token. The same token request serves an identity that
+    can list no subscription.
+    """
+    try:
+        token = subprocess.run(  # noqa: S603 - fixed argv
+            ["az", "account", "get-access-token"]  # noqa: S607 - the runner's CLI
+            + ["--resource", "https://management.azure.com/"]
+            + ["--query", "accessToken", "--output", "tsv"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        ).stdout.strip()
+        claims = token.split(".")[1]
+        claims += "=" * (-len(claims) % 4)
+        identity = json.loads(base64.urlsafe_b64decode(claims))["oid"]
+        if not re.fullmatch(GUID, identity):
+            raise ValueError
+    except subprocess.CalledProcessError as error:
+        sys.stderr.write(redact(error.stderr or "", env))
+        print("::error title=Azure sign-in::the identity could not be read", file=sys.stderr)
+        return 1
+    except (subprocess.TimeoutExpired, OSError, ValueError, LookupError, TypeError):
+        print("::error title=Azure sign-in::the identity could not be read", file=sys.stderr)
+        return 1
+    print(f"::add-mask::{identity}")
+    print("The signed-in identity is hidden.")
+    return 0
+
+
 def redact(text: str, env: Mapping[str, str]) -> str:
     """Error text with identifiers replaced; codes, messages and lines remain."""
     text = re.sub(
@@ -279,10 +316,15 @@ def scan(values_path: Path, paths: list[Path]) -> int:
         print("the values file must be readable only by its owner", file=sys.stderr)
         return 2
     loaded = json.loads(values_path.read_text())
-    values = {
-        name: searched(name, raw if isinstance(raw, list) else [raw])
-        for name, raw in loaded.items()
-    }
+    given = {name: raw if isinstance(raw, list) else [raw] for name, raw in loaded.items()}
+    # A secret cannot be read back, so a gap here is an easy mistake, and a clean
+    # result would say nothing about that setting.
+    blank = [n for n, raw in given.items() if not raw or not all(str(v).strip() for v in raw)]
+    if blank:
+        for name in blank:
+            print(f"{name} has no value; add it, or remove the name", file=sys.stderr)
+        return 2
+    values = {name: searched(name, raw) for name, raw in given.items()}
     expected = {f"{n}[{i}]" for n, entries in values.items() for i, _ in enumerate(entries, 1)}
     missing = [str(path) for path in paths if not path.exists()]
     if missing or not expected:
@@ -325,6 +367,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Keep tenant details out of public logs.")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("protect")
+    actions.add_parser("hide-identity")
     wrapper = actions.add_parser("run")
     wrapper.add_argument("--output", type=Path, required=True)
     wrapper.add_argument("command", nargs="+")
@@ -334,6 +377,8 @@ def main(argv: list[str]) -> int:
     options = parser.parse_args(argv)
     if options.action == "protect":
         return protect(os.environ)
+    if options.action == "hide-identity":
+        return hide_identity(os.environ)
     if options.action == "run":
         return run(options.output, options.command, os.environ)
     return scan(options.values, options.paths)

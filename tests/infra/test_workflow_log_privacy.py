@@ -24,11 +24,30 @@ ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 WORKFLOWS: Final[Path] = ROOT / ".github" / "workflows"
 PROTECT: Final[str] = "python3 deploy/workflow_privacy.py protect"
 RUN: Final[str] = "python3 deploy/workflow_privacy.py run --output "
-RETAIN: Final[str] = "python3 deploy/release_images.py retain "
+IDENTITY: Final[str] = "python3 deploy/workflow_privacy.py hide-identity"
+PRIVATE_READERS: Final[tuple[str, ...]] = (
+    RUN,
+    "python3 deploy/release_images.py retain ",
+    ".venv/bin/python -m deploy.performance_",
+)
+AZ: Final[str] = r"(?<![\w./-])az(?= |$)"
+# NAME="$(az ...)", starting the command, so that nothing prints the answer.
+CAPTURE: Final[re.Pattern[str]] = re.compile(
+    r"(?:export )?(?P<name>\w+)=(?P<quote>\"?)"
+    r"\$\((?P<call>az (?:\"(?:[^\"`$]|\$(?!\())*\"|[^()|;&<>`\"])*(?:\|\| true)?)\)(?P=quote)"
+)
 # Answers that name nothing: a status, a limit, a version number.
 SAFE_QUERY: Final[re.Pattern[str]] = re.compile(
-    r"--query \S*(properties\.status|replicaRetryLimit|postgresServerMajor\.value)\b"
+    r" --query (properties\.status|properties\.configuration\.replicaRetryLimit"
+    r"|properties\.outputs\.postgresServerMajor\.value) "
 )
+# The accepted ways to keep a value in a runner file, read it back, and list files.
+KEEP: Final[re.Pattern[str]] = re.compile(r"printf '%s' \"\$\w+\" > \"\$RUNNER_TEMP/([\w-]+)\"$")
+READ: Final[re.Pattern[str]] = re.compile(
+    r"(\w+)=\"\$\(cat \"\$RUNNER_TEMP/[\w-]+\"(?: \|\| true)?\)\""
+)
+TEST: Final[str] = r"\[ [^\]`]+ \]"
+ARRAY: Final[re.Pattern[str]] = re.compile(r"(\w+)\+?=\(([^()]*)\)")
 SIGN_IN: Final[re.Pattern[str]] = re.compile(r"\baz login\b|azure-federated-signin\.sh")
 # What a job that signs in may publish. Each was read and found to carry no
 # tenant detail: the performance archives are encrypted for the owner, the trial
@@ -44,7 +63,16 @@ ARTIFACTS: Final[set[tuple[str, str]]] = {
 SUMMARIES: Final[set[tuple[str, str]]] = {
     ("sharepoint-validate", "Record deferred least-privilege probe"),
 }
-PRIVATE_FILES: Final[tuple[str, ...]] = ("release-what-if", "release-approval")
+# Files that scripts write. The wrapper's own are found from its commands.
+PRIVATE_FILES: Final[tuple[str, ...]] = (
+    "release-what-if",
+    "release-approval",
+    "release-existing-parameters",
+    "rehearsal-execution",
+    "rehearsal-report",
+    "$PERF_OUTPUT",
+    "$RUNNER_TEMP/perf-",
+)
 
 
 def _load_all() -> dict[str, dict]:
@@ -104,6 +132,11 @@ def _protect_problems(job: dict) -> list[str]:
             problems.append(f"the protection cannot see {name}")
     if visible.get("SETTINGS_LEFT_BLANK") != "${{ vars.SETTINGS_LEFT_BLANK }}":
         problems.append("the protection cannot see which settings may be blank")
+    after = steps[sign_in + 1] if sign_in + 1 < len(steps) else {}
+    if _commands(after) != [IDENTITY] or after.get("continue-on-error"):
+        problems.append("the signed-in identity is not hidden straight after the sign-in")
+    elif after.get("if") != steps[sign_in].get("if"):
+        problems.append("hiding the identity can be skipped while the sign-in runs")
     return problems
 
 
@@ -136,56 +169,129 @@ def _request_problems(workflow: dict) -> list[str]:
     ]
 
 
-def _captured(commands: list[str]) -> set[str]:
-    """Shell variables that hold what Azure answered, directly or by assignment.
+def _plain(command: str) -> bool:
+    """Whether a command is one command: nothing chained, piped or redirected."""
+    return not re.search(r"[;|&<>`]|\$\(", command)
 
-    A job's status or setting that names nothing may be printed.
+
+def _azure_form(command: str) -> str | None:
+    """The accepted form of a command that calls Azure, or None.
+
+    The Azure CLI prints its answer unless told otherwise, so each call is kept
+    in a variable, sent nowhere, or one that answers nothing about the tenant.
     """
-    held: set[str] = set()
+    if command.startswith(RUN):
+        rest = command.removeprefix(RUN)
+        return "wrapped" if _plain(rest) and re.match(r'"[^"]+" -- az ', rest) else None
+    capture = CAPTURE.match(command)
+    if capture:
+        rest = command[capture.end() :]
+        # Alone, with a fixed fallback, or as the environment of one command.
+        fallback = re.fullmatch(r" \|\| \w+=\w+", rest)
+        return "captured" if fallback or (_plain(rest) and not re.search(AZ, rest)) else None
+    quiet = re.sub(r"( >/dev/null| \|\| true)$", "", command)
+    if re.match(r"az (bicep build|extension add|acr login) ", quiet) and _plain(quiet):
+        return "quiet"
+    silent = command.removesuffix(" --output none")
+    if silent != command and re.match(r"az (?!deployment )", silent) and _plain(silent):
+        return "silent"
+    return None
+
+
+def _holds_answer(command: str) -> str | None:
+    """The variable a command fills with an Azure answer that names something."""
+    capture = CAPTURE.match(command)
+    if capture and not SAFE_QUERY.search(capture["call"]):
+        return capture["name"]
+    return None
+
+
+def _private_names(job: dict) -> set[str]:
+    """Every way the job's steps name a file that holds tenant details."""
+    names = set(PRIVATE_FILES)
+    commands = [c for step in job["steps"] for c in _commands(step)]
     for command in commands:
-        for name, value in re.findall(r"\b(\w+)=(\"\$\(az .*|\S+)", command):
-            if re.match(r"\"\$\(az ", value):
-                if not SAFE_QUERY.search(value):
-                    held.add(name)
-            elif any(_refers(value, other) for other in held):
-                held.add(name)
-    return held
+        kept = re.match(re.escape(RUN) + r'"(?:[^"]*/)?([^"/]+)"', command) or KEEP.match(command)
+        if kept:
+            names.add(kept[1])
+    # An array of such files is another name for them.
+    for command in commands:
+        array = ARRAY.fullmatch(command)
+        if array and any(name in array[2] for name in names):
+            names.add(f"{{{array[1]}[")
+    return names
+
+
+def _private_form(command: str) -> bool:
+    """Whether a command that names a private file keeps it private."""
+    return bool(
+        (command.startswith(PRIVATE_READERS) and _plain(command.removeprefix(RUN)))
+        or ARRAY.fullmatch(command)
+        or KEEP.fullmatch(command)
+        or READ.fullmatch(command)
+        or re.fullmatch(r"(el)?if \[ -f [^\]]+ \]; then", command)
+    )
 
 
 def _refers(text: str, name: str) -> bool:
     return bool(re.search(rf"\$\{{?{name}\b", text))
 
 
+def _held_form(command: str, held: set[str]) -> bool:
+    """Whether a command that uses a captured answer keeps it out of the log."""
+    capture = CAPTURE.match(command)
+    after = command[capture.end() :] if capture else ""
+    return not any(_refers(after, name) for name in held) and bool(
+        _azure_form(command)
+        or KEEP.fullmatch(command)
+        or re.fullmatch(r"(export )?\w+=[^\s;|&`()]+", command)
+        or re.fullmatch(rf"(if |elif |while )?{TEST}( (&&|\|\|) {TEST})*; (then|do)", command)
+        or re.fullmatch(r'test -[nz] "\$\w+"', command)
+        or (command.startswith("bash deploy/pgvector-version-report.sh ") and _plain(command))
+    )
+
+
 def _output_problems(job: dict) -> list[str]:
+    """Anything that could print an Azure answer.
+
+    Each rule accepts the forms known to be safe and reports every other one, so
+    a new way to print something does not need a new rule.
+    """
     problems = []
+    private = _private_names(job)
     for step in job["steps"]:
-        held = _captured(_commands(step))
-        for command in _commands(step):
-            if re.search(r"\baz deployment \w+ (what-if|create)\b", command):
-                if not re.match(re.escape(RUN) + r'"[^"]+" -- az deployment ', command):
-                    problems.append(f"bypasses the wrapper: {command[:60]}")
-            if re.search(r"\baz deployment \w+ show\b", command):
-                if not re.search(r'="\$\(az deployment ', command):
-                    problems.append(f"prints deployment outputs: {command[:60]}")
-            # The wrapper and the registry record are the only readers, each with
-            # nothing chained, piped or redirected after it.
-            if any(name in command for name in PRIVATE_FILES) and not (
-                command.startswith((RUN, RETAIN)) and not re.search(r"[;|&<>`]|\$\(", command)
-            ):
-                problems.append(f"handles private output: {command[:60]}")
+        commands = _commands(step)
+        held = {name for c in commands if (name := _holds_answer(c) or _reads(c))}
+        for command in commands:  # assignments run in order
+            copy_of = re.match(r"(?:export )?(\w+)=", command)
             if (
-                re.search(r"\b(echo|printf|cat|tee|jq)\b", command)
-                and any(_refers(command, name) for name in held)
-                and not re.search(r' > "\$RUNNER_TEMP/[\w-]+"$', command)
+                copy_of
+                and not CAPTURE.match(command)
+                and any(_refers(command[copy_of.end() :], name) for name in held)
             ):
-                problems.append(f"prints a captured Azure value: {command[:60]}")
+                held.add(copy_of[1])
+        for command in commands:
+            shown = command[:60]
+            form = _azure_form(command)
+            if re.search(AZ, command) and not form:
+                problems.append(f"calls Azure in a form that can print the answer: {shown}")
+            if re.search(r"\baz deployment \w+ (what-if|create)\b", command) and form != "wrapped":
+                problems.append(f"bypasses the wrapper: {shown}")
+            if any(name in command for name in private) and not _private_form(command):
+                problems.append(f"handles private output: {shown}")
+            if any(_refers(command, name) for name in held) and not _held_form(command, held):
+                problems.append(f"uses a captured Azure value where it could be printed: {shown}")
             if re.search(r"\baz containerapp (job )?logs\b|\baz monitor log-analytics\b", command):
-                problems.append(f"copies cloud logs: {command[:60]}")
-            if re.search(r"\baz containerapp .*--output (json|yaml|table)", command):
-                problems.append(f"prints a cloud resource: {command[:60]}")
+                problems.append(f"copies cloud logs: {shown}")
             if re.match(r"(set -\w*x\w*|env|printenv)\b", command):
-                problems.append(f"prints the environment: {command[:60]}")
+                problems.append(f"prints the environment: {shown}")
     return problems
+
+
+def _reads(command: str) -> str | None:
+    """The variable a command fills from a private file."""
+    read = READ.fullmatch(command)
+    return read[1] if read else None
 
 
 def _publication_problems(name: str, job: dict) -> list[str]:
@@ -249,6 +355,7 @@ def _clean() -> dict:
                         "uses": "azure/login@x",
                         "with": {"client-id": "${{ secrets.AZURE_CLIENT_ID }}"},
                     },
+                    {"run": IDENTITY},
                     {
                         "run": f'{RUN}"$T/release-what-if" -- \\\n  az deployment sub what-if\n'
                         'NAME="$(az deployment sub show --query x)"\n'
@@ -312,16 +419,16 @@ VIOLATIONS: Final[dict[str, tuple[Callable[[dict], object], str]]] = {
     "outputs file printed": (_append('jq . "$T/release-approval.json"'), "private output"),
     "preview unwrapped": (_append("az deployment sub what-if \\\n  --x y"), "bypasses"),
     "apply unwrapped": (_append("az deployment sub create --x y > f"), "bypasses"),
-    "outputs printed": (_append("az deployment sub show --name x"), "deployment outputs"),
+    "outputs printed": (_append("az deployment sub show --name x"), "can print the answer"),
     "container logs": (_append("az containerapp job logs show --name x"), "cloud logs"),
     "log query": (_append("az monitor log-analytics query --workspace x"), "cloud logs"),
     "execution record": (
         _append("az containerapp job execution show \\\n  --name x --output json || true"),
-        "cloud resource",
+        "can print the answer",
     ),
     "tracing": (_append("set -euxo pipefail"), "environment"),
     "preview printed after the wrapped command": (
-        lambda w: _steps(w)[2].update(
+        lambda w: _steps(w)[3].update(
             run=f'{RUN}"$T/release-what-if" -- \\\n  az deployment sub what-if '
             '&& cat "$T/release-what-if"'
         ),
@@ -346,6 +453,88 @@ VIOLATIONS: Final[dict[str, tuple[Callable[[dict], object], str]]] = {
     "captured name passed to a later step's header": (
         _append('A="$(az group show --query id)"\necho "a=$A" >> "$GITHUB_OUTPUT"'),
         "captured",
+    ),
+    "captured without quotes, then printed": (
+        _append('X=$(az group show --query id)\necho "$X"'),
+        "captured",
+    ),
+    "captured with a nested command in its query": (
+        _append('X="$(az group show --query "$(tee /dev/stderr <<< "$Y")")"'),
+        "can print the answer",
+    ),
+    "captured value printed after a condition": (
+        _append('X="$(az group show)"\nif [ -n "$X" ] && echo "$X"; then true; fi'),
+        "captured",
+    ),
+    "captured and printed on one line": (
+        _append('X="$(az group show --query id)"; echo "$X"'),
+        "can print the answer",
+    ),
+    "captured value printed beside another capture": (
+        _append('X="$(az group show)"\nY="$(az group show)" echo "$X"'),
+        "captured",
+    ),
+    "captured value piped to a filter": (
+        _append('X="$(az group show --query id)"\nsed s/a/b/ <<< "$X"'),
+        "captured",
+    ),
+    "kept value read back and printed": (
+        lambda w: _steps(w).extend(
+            [
+                {"run": 'A="$(az group show)"\nprintf \'%s\' "$A" > "$RUNNER_TEMP/kept"'},
+                {"run": 'B="$(cat "$RUNNER_TEMP/kept")"\necho "$B"'},
+            ]
+        ),
+        "captured",
+    ),
+    "kept value printed from its file": (
+        lambda w: _steps(w).extend(
+            [
+                {"run": 'A="$(az group show)"\nprintf \'%s\' "$A" > "$RUNNER_TEMP/kept"'},
+                {"run": 'head "$RUNNER_TEMP/kept"'},
+            ]
+        ),
+        "private output",
+    ),
+    "answer printed in place": (
+        _append('echo "id=$(az group show --query id -o tsv)" >> "$GITHUB_OUTPUT"'),
+        "can print the answer",
+    ),
+    "answer printed as an argument": (
+        _append('echo outputs="$(az deployment sub show -o json)" >> "$GITHUB_OUTPUT"'),
+        "can print the answer",
+    ),
+    "answer printed by default": (_append("az containerapp show --name x"), "can print the answer"),
+    "answer printed in a condition": (
+        _append("if az group show --name x; then true; fi"),
+        "can print the answer",
+    ),
+    "answer printed after a silent call": (
+        _append("az tag update --tags a --output none && az group show"),
+        "can print the answer",
+    ),
+    "answer printed before a silent call": (
+        _append("az group show && az tag update --tags a --output none"),
+        "can print the answer",
+    ),
+    "safe query widened": (
+        _append('S="$(az x show --query "{a:id,b:properties.status}" -o tsv)"\necho "$S"'),
+        "captured",
+    ),
+    "wrapped output under another name": (
+        _append(f'{RUN}"$T/other" -- az deployment sub what-if --x\nsed -n 1,9p "$T/other"'),
+        "private output",
+    ),
+    "rehearsal evidence printed": (_append("cat rehearsal-report.json"), "private output"),
+    "private files printed from an array": (
+        _append('files=(rehearsal-report.json)\ncat "${files[@]}"'),
+        "private output",
+    ),
+    "trial evidence printed": (_append('cat "$PERF_OUTPUT/report.json"'), "private output"),
+    "identity left visible": (lambda w: _steps(w).pop(2), "identity is not hidden"),
+    "identity hidden only sometimes": (
+        lambda w: _steps(w)[2].update({"if": "failure()"}),
+        "can be skipped",
     ),
     "sign-in action in another case": (
         lambda w: (_steps(w).pop(0), _steps(w)[0].update(uses="Azure/Login@x")),

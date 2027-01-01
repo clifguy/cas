@@ -477,7 +477,9 @@ must be moved before its next run. Until then each workflow stops at the setting
 check and changes nothing.
 
 1. Set each secret above, and `ACR_LOGIN_SERVER`, from the variable of the same
-   name. Do the same for the three Azure ids in `model-catalog`.
+   name. Do the same for the three Azure ids in `model-catalog`, and in the
+   separate [performance environment](azure-ingest-performance-stack.md#scoped-operator-bootstrap-and-handoff)
+   if the tenant has one.
 2. Set `SETTINGS_LEFT_BLANK`.
 3. Run a preparation-only dispatch, then a deployment.
 4. Delete the variables that are now secrets. Nothing reads them.
@@ -665,8 +667,9 @@ python3 deploy/workflow_privacy.py scan --values "$VALUES_FILE" "$LOG_FOLDER"
 
 It prints names and counts, never a value. It first plants each value in a control
 file and stops if it cannot find one. Exit status 0 is clean, 1 means a value was
-found and 2 means the search could not run. Status 3 means the only matches are a
-vault whose name is also an ordinary word in this repository. Read those yourself.
+found and 2 means the search could not run, for example because a name in the
+file has no value. Status 3 means the only matches are a vault whose name is also
+an ordinary word in this repository. Read those yourself.
 
 ### Initial apply
 

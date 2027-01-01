@@ -1,5 +1,6 @@
 """External command fixtures for the offline release workflow exercise."""
 
+import base64
 import io
 import json
 import os
@@ -272,6 +273,10 @@ def azure():
         )
     elif prefix == ("containerapp", "job", "start"):
         print("test-execution")
+    elif args[:2] == ["account", "get-access-token"]:
+        assert option("--query") == "accessToken" and option("--output") == "tsv"
+        claims = json.dumps({"oid": "22222222-2222-4222-8222-222222222222"}).encode()
+        print(f"head.{base64.urlsafe_b64encode(claims).decode().rstrip('=')}.signature")
     elif args[0] == "login":
         pass
     else:
