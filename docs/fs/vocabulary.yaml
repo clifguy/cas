@@ -2,18 +2,25 @@
 # and one name means one concept. CAS-ADR-029 states the rule, and this file holds
 # the nouns it applies to. Verbs are governed by CAS-ADR-033.
 #
-# It lists the names v4 renames, moves, removes or introduces, and keeps one state
-# for each place where a v3 name is published. tests/test_vocabulary.py compares it
-# with the two API specifications, the MCP catalog and the v4 rename list.
+# It lists the names v4 renames, moves or removes, and keeps one state for each place
+# where a v3 name is published. It also lists the new names that the v4 ingest schema,
+# the examples and the other changed operations use. Some new `detail` fields of
+# refusals appear in none of these and have no row.
+#
+# tests/test_vocabulary.py compares it with the two API specifications, the MCP
+# catalog and the v4 rename list. What that cannot show is listed at the top of
+# tests/helpers/vocabulary.py.
 #
 # How to read a row
 #   name        the v4 name of a noun; under `retire` and in other sections, the v3 name
+#   names       v3 names that go only from the schemas or tools the row gives
 #   means       the one concept it stands for, in v4
 #   not         a similar name that is a different concept, and why
 #   retire      v3 names of the concept, each with its locations
 #   use         the v4 name, where it is not the name of the row
 #   at          every location where v3 has the name, with the state of each
-#   keep        locations where the same word means something else and stays
+#   keep        locations where the word is not renamed: it means something else there,
+#               it has its state in another section, or it goes with its schema
 #   listed_as, listed_at, listed_use
 #               the words of the rename list, where it has a phrase and not a name
 #
@@ -750,6 +757,7 @@ nouns:
           "core:UnknownParameterErrorDetail.tool": pending
           "app:UnknownParameterErrorDetail.tool": pending
           "mcp:UnknownParameterErrorDetail.tool": pending
+        # The same meaning, but v4 no longer returns this refusal.
         keep:
           - "core:AmbiguousDocumentIdentifierErrorDetail.tool"
           - "app:AmbiguousDocumentIdentifierErrorDetail.tool"
@@ -879,7 +887,8 @@ operations:
     use: update_staging_edge
     at:
       "core:dismiss_staging_edge": pending
-  - listed_as: "`infer_edges` argument of bulk ingest"
+  - name: infer_edges
+    listed_as: "`infer_edges` argument of bulk ingest"
     listed_use: "Split: `succession: infer` on each file, and `infer_filename_edges` for the call"
     at:
       "core:BatchIngestUploadMetadata.infer_edges": pending
@@ -1320,6 +1329,16 @@ removed:
       "core:IngestPreview.duplicate_of": pending
       "app:IngestPreview.duplicate_of": pending
   - listed_as: The other counts in the batch ingest summary
+    names:
+      - abstracts_generated
+      - documents_created
+      - edges_created
+      - edges_dropped
+      - edges_removed
+      - edges_staged
+      - edge_warnings
+      - pipeline_failures
+      - previews
     listed_use: "`results`, `success_count`, `error_count`"
     at:
       "core:SummaryEvent.abstracts_generated": pending
@@ -1341,11 +1360,13 @@ removed:
       "core:SummaryEvent.previews": pending
       "app:SummaryEvent.previews": pending
   - listed_as: "`errors[]` in the batch ingest summary"
+    names: [errors]
     listed_use: "`results[].error`"
     at:
       "core:SummaryEvent.errors": pending
       "app:SummaryEvent.errors": pending
   - listed_as: "`predecessor_id`, `would_supersede` and `dry_run` in an ingest preview"
+    names: [predecessor_id, would_supersede, dry_run]
     listed_use: "`predecessor_id` on the result, `dry_run` on the response"
     at:
       "core:IngestPreview.predecessor_id": pending
@@ -1355,10 +1376,12 @@ removed:
       "core:IngestPreview.dry_run": pending
       "app:IngestPreview.dry_run": pending
   - listed_as: "Top-level `pipeline_status` from single ingest"
+    names: [pipeline_status]
     listed_use: "`results[0].document.pipeline_status`"
     at:
       "core:IngestResponse.pipeline_status": pending
   - listed_as: "`status`, `vault_id` from MCP `list_staging_edges` and `list_pending_metadata`"
+    names: [status, vault_id]
     listed_use: "`count` or `total_available`"
     at:
       "mcp:list_staging_edges>status":
@@ -1373,12 +1396,14 @@ removed:
       "mcp:list_pending_metadata>vault_id":
         state: pending
         unpublished: "tests/app/test_mcp_app_tools.py::TestSagePendingMetadata::test_mcp_013_returns_pending"
-  - listed_as: "`stage` and the text in `error`, in ingest progress events"
+  - name: stage
+    listed_as: "`stage` and the text in `error`, in ingest progress events"
     listed_use: "`status`, and the refusal object in `error`"
     at:
       "core:ProgressEvent.stage": pending
       "app:ProgressEvent.stage": pending
   - listed_as: "`storage_root`, `config` from MCP `create_vault`"
+    names: [storage_root, config]
     listed_use: "`get_vault_config`"
     at:
       "mcp:create_vault>storage_root":
@@ -1387,7 +1412,8 @@ removed:
       "mcp:create_vault>config":
         state: pending
         unpublished: "tests/app/test_mcp_vault_management.py::TestSageCreateVault::test_mcp_030_default_config_creates_vault"
-  - listed_as: "`cleanup_older_than_days` from `optimize_vault_content_store`"
+  - name: cleanup_older_than_days
+    listed_as: "`cleanup_older_than_days` from `optimize_vault_content_store`"
     listed_use: Nothing. It had no effect
     at:
       "core:OptimizeContentStoreRequest.cleanup_older_than_days": pending
@@ -1522,7 +1548,7 @@ values:
         unpublished: "tests/sage/test_graph_ops.py::test_synced_from_version_inapplicable_on_supersedes"
 
 # ---------------------------------------------------------------------------
-# Names v4 introduces. Its new arguments and fields are rows under `nouns`.
+# New names in v4. New arguments and fields are rows under `nouns`.
 # ---------------------------------------------------------------------------
 
 new:

@@ -1,12 +1,22 @@
 """The vocabulary table, read against the names the published contract shows.
 
-``docs/fs/vocabulary.yaml`` lists the names v4 renames, moves, removes or
-introduces, and keeps one state for each place a v3 name is published. This module loads that
-table, indexes the two API specifications and the MCP catalog, and reports where
-the two disagree. It also gives the table's renames in the form in which
+``docs/fs/vocabulary.yaml`` lists the names v4 renames, moves or removes, and most
+of its new ones, and keeps one state for each place a v3 name is published. This
+module loads that table, indexes the two API specifications and the MCP catalog,
+and reports where the two disagree. It also gives the table's renames in the form in which
 ``tests/fixtures/v4_contract/renames.md`` lists them.
 
 The header of the table explains its rows, its locations and its states.
+
+What a clean report does not show:
+
+- that a location is missing once its name is no longer published there. Only the
+  comparison with the rename list still covers it, and that ignores the surface.
+- that the code key of a refused item is missing from one of its three REST
+  locations, ``core:Bulk...ItemResult.error.error``. No file shows that key.
+- that a row with ``names`` gives the wrong schema or tool, when the one it gives
+  publishes a field of that name.
+- that a place under ``keep`` belongs there, when it is kept on every surface.
 """
 
 from __future__ import annotations
@@ -43,6 +53,11 @@ _RENAMING = ("nouns", "operations", "routes", "schemas", "values")
 #: of it needs a state. The names in ``moves`` and ``removed`` stay in use
 #: elsewhere.
 _WHOLE_NAMES = ("operations", "schemas", "schemas_replaced", "schemas_unused")
+#: What the paths in the table abbreviate.
+_PATH_PARTS = {
+    "{d}": "{v}/documents/{document_id}",
+    "{v}": "/sage_vaults/{vault_id}",
+}
 #: Every section that retires names, apart from ``nouns``, which nests them.
 _SECTIONS = (*_WHOLE_NAMES, "routes", "moves", "removed", "values")
 
@@ -275,6 +290,7 @@ def published() -> Published:
     return Published(frozenset(index.names), frozenset(index.values))
 
 
+@lru_cache(maxsize=None)
 def last_name(location: str) -> str | None:
     """The argument or field a location ends in, or None when it names neither."""
     parts = re.split(r"[.?>]", location.split(":", 1)[1])
@@ -317,6 +333,8 @@ def problems(
     return [
         *_state_problems(table, names, values, renamed),
         *_double_names(table),
+        *_wrong_places(table, names, renamed),
+        *_missing_companions(table, names, renamed),
         *_places_without_a_state(table, names, values, renamed),
         *_wrong_returns(table),
     ]
@@ -330,7 +348,7 @@ def _state_problems(
 ) -> Iterator[str]:
     for section, _, row in _rows(table):
         # A moved argument whose name also changes has its state under the noun.
-        if not row.get("at") and section != "moves":
+        if not row.get("at") and not (section == "moves" and _moved_under_a_noun(table, row)):
             label = row.get("name") or row.get("listed_as")
             yield f"{section}: {label}: has no location and so no state"
     returned = _returned(table)
@@ -370,6 +388,89 @@ def _double_names(table: Mapping[str, Any]) -> Iterator[str]:
                 yield f"{location}: {name} becomes both {first} and {use}"
 
 
+def _moved_places(name: str) -> tuple[str, str]:
+    """Where v3 published an argument of its single ingest."""
+    return f"core:IngestRequest.{name}", f"mcp:ingest_document.{name}"
+
+
+def _moved_under_a_noun(table: Mapping[str, Any], row: Mapping[str, Any]) -> set[str]:
+    """The places of a moved argument that have their state under a noun."""
+    return {
+        entry.location
+        for entry in entries(table)
+        if entry.section == "nouns" and entry.name == row["name"]
+    } & set(_moved_places(row["name"]))
+
+
+def _is_field(section: str, row: Mapping[str, Any]) -> bool:
+    """Whether the row's ``name`` is an argument or field that goes everywhere."""
+    if section == "operations":
+        return "name" in row and "listed_as" in row
+    return section in ("nouns", "removed") and "name" in row
+
+
+def _wrong_places(
+    table: Mapping[str, Any], names: AbstractSet[str], renamed: Mapping[str, str]
+) -> Iterator[str]:
+    """Locations that cannot be a place of their row's name."""
+    for section, _, row in _rows(table):
+        name = row.get("name")
+        for location in row.get("at") or ():
+            surface, place = location.split(":", 1)
+            if section == "moves":
+                fits = location in _moved_places(row["name"])
+            elif section == "routes":
+                path = row["name"]
+                for short, full in _PATH_PARTS.items():
+                    path = path.replace(short, full)
+                fits = place == path
+            elif "names" in row:
+                fits = last_name(location) in row["names"]
+            elif _is_field(section, row):
+                fits = last_name(location) == name
+            elif section in _WHOLE_NAMES and name:
+                fits = place == name
+            else:
+                fits = True
+            if not fits:
+                yield f"{location}: is not a place of {name or ', '.join(row.get('names', ()))}"
+    for section, name, _, location, state, unpublished in entries(table):
+        if unpublished is None or state != "pending" or section in _WHOLE_NAMES:
+            continue
+        # The file shows what holds the key, or the field that takes the value.
+        holder = location if section == "values" else re.sub(r"(>.*|\.\w+)$", "", location)
+        if _resolve(holder, renamed) not in names:
+            yield f"{location}: {holder} is not published, so {name} cannot be there"
+
+
+def _missing_companions(
+    table: Mapping[str, Any], names: AbstractSet[str], renamed: Mapping[str, str]
+) -> Iterator[str]:
+    """Places that follow from the rest of a row and have no state."""
+    for section, _, row in _rows(table):
+        at = set(row.get("at") or ())
+        expected: set[str] = set()
+        if section == "moves":
+            expected = set(_moved_places(row["name"])) - _moved_under_a_noun(table, row)
+        elif "names" in row:
+            # Each name, in each schema or tool the row gives, on each surface.
+            holders = {re.sub(r"\w+$", "", location.split(":", 1)[1]) for location in at}
+            expected = {
+                f"{s}:{holder}{n}" for s in SURFACES for holder in holders for n in row["names"]
+            }
+        elif section == "values":
+            marked = {place for place in at if isinstance(row["at"], Mapping)}
+            marked = {place for place in marked if isinstance(row["at"][place], Mapping)}
+            expected = {f"{s}:{place.split(':', 1)[1]}" for s in SURFACES for place in marked}
+        for place in sorted(expected - at):
+            if _resolve(place, renamed) in names or (place.startswith("mcp:") and ">" in place):
+                yield f"{place}: belongs to a row that gives no state for it"
+        if section == "nouns":
+            for tool in re.findall(r"\w+", row.get("listed_at", "")):
+                if f"mcp:{tool}" in names and not any(p.startswith(f"mcp:{tool}>") for p in at):
+                    yield f"mcp:{tool}>: {row['name']} is listed for this tool but has no state"
+
+
 def _places_without_a_state(
     table: Mapping[str, Any],
     names: AbstractSet[str],
@@ -381,7 +482,7 @@ def _places_without_a_state(
     whole: dict[str | None, set[str]] = {}
     for section, _, row in _rows(table):
         places = {_resolve(location, renamed) for location in row.get("at") or ()}
-        if section in ("nouns", "values"):
+        if section == "values" or _is_field(section, row):
             key = (section == "values", row.get("name"))
             stated.setdefault(key, set()).update(places)
             keep = {_resolve(location, renamed) for location in row.get("keep") or ()}
@@ -389,13 +490,15 @@ def _places_without_a_state(
         elif section in _WHOLE_NAMES and row.get("name"):
             whole.setdefault(row["name"], set()).update(row.get("at") or ())
     for key in stated:
-        for place in sorted(stated[key] & kept[key]):
-            yield f"{place}: {key[1]} is both retired and kept there"
+        kept_anywhere = _without_surface(kept[key])
+        for place in sorted(stated[key]):
+            if place.split(":", 1)[1] in kept_anywhere:
+                yield f"{place}: {key[1]} is retired there, and kept there or on another surface"
     shown = {((False, last_name(place)), place) for place in names}
     shown |= {((True, value), place) for value, place in values}
-    for key, place in sorted(shown, key=str):
-        if key in stated and place not in stated[key] | kept[key]:
-            yield f"{place}: {key[1]} is published there, but the table gives no state for it"
+    known = {(key, place) for key in stated for place in stated[key] | kept[key]}
+    for key, place in sorted((pair for pair in shown - known if pair[0] in stated), key=str):
+        yield f"{place}: {key[1]} is published there, but the table gives no state for it"
     for name, places in whole.items():
         for surface in SURFACES:
             place = f"{surface}:{name}"

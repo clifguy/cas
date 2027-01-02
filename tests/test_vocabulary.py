@@ -1,7 +1,8 @@
 """The vocabulary table agrees with the published contract and with the v4 fixtures.
 
-``docs/fs/vocabulary.yaml`` lists the names v4 renames, moves, removes or
-introduces, with a state for each place a v3 name is published. These tests hold it to three things:
+``docs/fs/vocabulary.yaml`` lists the names v4 renames, moves or removes, and most
+of its new ones, with a state for each place a v3 name is published. These tests
+hold it to three things:
 
 - the two API specifications and the MCP catalog, which show what is published
 - the rename list in ``tests/fixtures/v4_contract/renames.md``, pair by pair
@@ -23,6 +24,7 @@ from typing import Any
 import pytest
 import yaml
 
+from sage._tool_naming import TOOL_ALIASES
 from tests.helpers import vocabulary
 from tests.helpers.spec_loading import load_yaml
 from tests.helpers.vocabulary import (
@@ -31,6 +33,7 @@ from tests.helpers.vocabulary import (
     ROOT,
     SEND,
     Rename,
+    entries,
     last_name,
     load_table,
     problems,
@@ -61,7 +64,7 @@ def _check(table: Table) -> list[str]:
 
 
 def test_table_has_no_problems(table: Table) -> None:
-    """Every location has a valid state that matches what is published, and no place is missing."""
+    """The check has nothing to report. The helper's docstring says what it cannot show."""
     assert _check(table) == []
 
 
@@ -77,8 +80,11 @@ def test_table_refuses_a_repeated_key(tmp_path: Path) -> None:
 
 
 def _plant(location: str, state: Any) -> Callable[[Table], None]:
-    """Add a removed name that no other rule looks at."""
-    return lambda table: table["removed"].append({"name": "planted", "at": {location: state}})
+    """Add a name removed from one schema or tool, pending on any other surface with it."""
+    surface, place = location.split(":", 1)
+    others = {f"{other}:{place}" for other in vocabulary.SURFACES if other != surface}
+    at = {location: state} | dict.fromkeys(sorted(others & published().names), "pending")
+    return lambda table: table["removed"].append({"names": [last_name(location)], "at": at})
 
 
 def _plant_nouns(*nouns: Table) -> Callable[[Table], None]:
@@ -124,7 +130,7 @@ _FAULTS: list[Any] = [
         id="unknown-state",
     ),
     pytest.param(
-        lambda table: table["removed"].append({"name": "planted", "at": ["core:Document.title"]}),
+        lambda table: table["removed"].append({"names": ["title"], "at": ["core:Document.title"]}),
         "core:Document.title: has state None, not one of pending, done, removed",
         id="locations-without-states",
     ),
@@ -132,6 +138,16 @@ _FAULTS: list[Any] = [
         lambda table: table["removed"].append({"name": "planted"}),
         "removed: planted: has no location and so no state",
         id="no-location",
+    ),
+    pytest.param(
+        _plant_nouns({"name": "v4", "means": "Planted.", "retire": [{"name": "planted"}]}),
+        "nouns: planted: has no location and so no state",
+        id="no-location-under-a-noun",
+    ),
+    pytest.param(
+        lambda table: table["moves"].append({"name": "planted", "to": "files[].planted"}),
+        "moves: planted: has no location and so no state",
+        id="no-location-and-no-noun",
     ),
     pytest.param(
         _plant("core:Planted.field", "pending"),
@@ -144,8 +160,8 @@ _FAULTS: list[Any] = [
         id="marked-unpublished-but-published",
     ),
     pytest.param(
-        _plant("mcp:planted>key", {"state": "pending", "unpublished": f"{_TEST}_at_all"}),
-        f"mcp:planted>key: names a test that does not exist: {_TEST}_at_all",
+        _plant("mcp:traverse>key", {"state": "pending", "unpublished": f"{_TEST}_at_all"}),
+        f"mcp:traverse>key: names a test that does not exist: {_TEST}_at_all",
         id="no-such-test",
     ),
     pytest.param(
@@ -157,15 +173,17 @@ _FAULTS: list[Any] = [
         id="two-names-by-meaning",
     ),
     pytest.param(
-        _plant_nouns(_retires("planted_a", "core:Gone.x"), _retires("planted_b", "app:Gone.x")),
-        "app:Gone.x: planted becomes both planted_a and planted_b",
+        _plant_nouns(
+            _retires("planted_a", "core:Gone.planted"), _retires("planted_b", "app:Gone.planted")
+        ),
+        "app:Gone.planted: planted becomes both planted_a and planted_b",
         id="two-names-by-location",
     ),
     pytest.param(
         lambda table: table["removed"].extend(
-            {"name": "planted", "at": {"core:Gone.x": state}} for state in ("done", "removed")
+            {"name": "planted", "at": {"core:Gone.planted": state}} for state in ("done", "removed")
         ),
-        "core:Gone.x: is listed twice for planted",
+        "core:Gone.planted: is listed twice for planted",
         id="listed-twice",
     ),
 ]
@@ -213,13 +231,31 @@ def test_references_in_tool_arguments_are_followed() -> None:
     assert index.values == {("a", "mcp:planted.items.old")}
 
 
+def test_objects_written_inside_a_path_are_indexed() -> None:
+    """A property of an inline request or response is indexed under its operation."""
+
+    def body(name: str) -> Table:
+        return {"content": {"application/json": {"schema": {"properties": {name: {}}}}}}
+
+    operation = {
+        "operationId": "act",
+        "requestBody": body("sent"),
+        "responses": {"200": body("read")},
+    }
+    index = vocabulary._Index()
+    index.add_specification(
+        "core", {"components": {"schemas": {}}, "paths": {"/act": {"post": operation}}}
+    )
+    assert index.names == {"core:/act", "core:act", "core:act.sent", "core:act.read"}
+
+
 def test_a_marked_location_passes_only_with_its_marker(table: Table) -> None:
     """What no file shows is accepted with a covering test, and reported without one."""
-    _plant("mcp:planted>key", {"state": "pending", "unpublished": _TEST})(table)
+    _plant("mcp:traverse>key", {"state": "pending", "unpublished": _TEST})(table)
     assert _check(table) == []
-    table["removed"][-1]["at"] = {"mcp:planted>key": "pending"}
+    table["removed"][-1]["at"] = {"mcp:traverse>key": "pending"}
     assert _check(table) == [
-        "mcp:planted>key: is pending but is not published, and is not marked unpublished"
+        "mcp:traverse>key: is pending but is not published, and is not marked unpublished"
     ]
 
 
@@ -284,7 +320,126 @@ def test_a_kept_place_needs_no_state_and_may_not_have_one() -> None:
     names = {"core:A.old", "core:B.old"}
     assert problems(table, names, set()) == []
     old["keep"].append("core:A.old")
-    assert problems(table, names, set()) == ["core:A.old: old is both retired and kept there"]
+    both = "core:A.old: old is retired there, and kept there or on another surface"
+    assert problems(table, names, set()) == [both]
+    old["keep"][-1] = "app:A.old"
+    assert problems(table, names | {"app:A.old"}, set()) == [both]
+
+
+def _places_nothing_else_shows() -> set[str]:
+    """The locations the helper's docstring says can be dropped without a report."""
+    return {f"core:Bulk{part}ItemResult.error.error" for part in ("Lifecycle", "Link", "Metadata")}
+
+
+def test_dropping_any_other_location_is_reported(table: Table, listed: set[Rename]) -> None:
+    """Each pending location is missed, by the check, the rename list or the alias table."""
+    unreported = set()
+    for _, _, row in list(vocabulary._rows(table)):
+        for place, state in list((row.get("at") or {}).items()):
+            if (state["state"] if isinstance(state, dict) else state) != "pending":
+                continue
+            del row["at"][place]
+            if not _check(table) and rename_pairs(table) == listed and _aliases_match(table):
+                unreported.add(place)
+            row["at"][place] = state
+    assert unreported <= _places_nothing_else_shows()
+
+
+def _aliases_match(table: Table) -> bool:
+    """Whether the retired tool names still pending are exactly the ones still accepted."""
+    row = next(row for row in table["operations"] if row.get("listed_as") == "`maint_*` names")
+    pending = {
+        entry.location for entry in entries({"operations": [row]}) if entry.state == "pending"
+    }
+    return pending == {f"mcp:{alias}" for alias in TOOL_ALIASES}
+
+
+def test_retired_tool_names_match_the_alias_table(table: Table) -> None:
+    """No file shows the accepted old tool names, so they are compared with the alias table."""
+    assert _aliases_match(table)
+
+
+_MARKED = {"state": "pending", "unpublished": _TEST}
+
+
+@pytest.mark.parametrize(
+    ("section", "row", "expected"),
+    [
+        (
+            "removed",
+            {"names": ["source_path"], "at": {"core:Document.title": "pending"}},
+            [
+                "core:Document.title: is not a place of source_path",
+                "core:Document.source_path: belongs to a row that gives no state for it",
+            ],
+        ),
+        (
+            "moves",
+            {"name": "needs_review", "to": "x", "at": {"core:IngestRequest.agent": "pending"}},
+            [
+                "core:IngestRequest.agent: is not a place of needs_review",
+                "core:IngestRequest.needs_review: belongs to a row that gives no state for it",
+                "mcp:ingest_document.needs_review: belongs to a row that gives no state for it",
+            ],
+        ),
+        (
+            "routes",
+            {
+                "operation": "chain",
+                "name": "{d}/chain",
+                "use": "{d}/chains",
+                "at": {"core:/sage_vaults/{vault_id}/documents": "pending"},
+            },
+            ["core:/sage_vaults/{vault_id}/documents: is not a place of {d}/chain"],
+        ),
+        (
+            "schemas",
+            {"name": "Absent", "use": "New", "at": {"core:Document": "pending"}},
+            ["core:Document: is not a place of Absent"],
+        ),
+        (
+            "nouns",
+            {"name": "absent", "at": {"core:Document.title": "pending"}},
+            ["core:Document.title: is not a place of absent"],
+        ),
+        (
+            "nouns",
+            {"name": "absent", "at": {"mcp:travers>absent": _MARKED}},
+            ["mcp:travers>absent: mcp:travers is not published, so absent cannot be there"],
+        ),
+        (
+            "nouns",
+            {"name": "absent", "listed_at": "`traverse`", "at": {"mcp:chain>absent": _MARKED}},
+            ["mcp:traverse>: absent is listed for this tool but has no state"],
+        ),
+        (
+            "removed",
+            {"names": ["a", "b"], "at": {"mcp:chain>a": _MARKED}},
+            ["mcp:chain>b: belongs to a row that gives no state for it"],
+        ),
+        (
+            "values",
+            {"name": "absent", "at": {"core:VaultNotFoundErrorDetail.vault_id": _MARKED}},
+            [
+                f"{surface}:VaultNotFoundErrorDetail.vault_id: belongs to a row that gives no "
+                "state for it"
+                for surface in ("app", "mcp")
+            ],
+        ),
+        (
+            "values",
+            {"name": "absent", "at": {"core:Absent.field": _MARKED}},
+            ["core:Absent.field: core:Absent.field is not published, so absent cannot be there"],
+        ),
+    ],
+)
+def test_wrong_and_missing_places_are_reported(
+    section: str, row: Table, expected: list[str]
+) -> None:
+    """A place that cannot hold the row's name is reported, and so is one the row implies."""
+    if section == "nouns":
+        row = {"name": "v4", "means": "Planted.", "retire": [row]}
+    assert _check({section: [row]}) == expected
 
 
 def test_the_committed_table_misses_no_place_of_a_name(table: Table) -> None:
@@ -380,6 +535,33 @@ def test_a_schema_is_followed_on_its_own_surface_only() -> None:
     assert resolve("app:Old.field", table) == "app:Old.field"
     assert resolve("core:Older.field", table) == "core:Older.field"
     assert resolve("core:/Old/{id}", table) == "core:/Old/{id}"
+
+
+def test_values_follow_a_renamed_schema() -> None:
+    """A value still pending is looked for under the v4 name of its schema."""
+    table = {
+        "schemas": [{"name": "Old", "use": "New", "at": {"core:Old": "done"}}],
+        "values": [{"name": "was", "use": "is", "at": {"core:Old.status": "pending"}}],
+    }
+    names = {"core:New", "core:New.status"}
+    assert problems(table, names, {("was", "core:New.status")}) == []
+    table["values"][0]["at"] = {"core:Old.status": "done"}
+    assert problems(table, names, {("was", "core:New.status")}) == [
+        "core:Old.status: is marked done but is still published"
+    ]
+
+
+def test_a_name_returns_only_on_the_surface_that_was_renamed() -> None:
+    """A rename done in one API does not let a removed name return in the other."""
+    served = {"name": "BulkMetadataRequest", "use": "UpdateMetadataRequest"}
+    unused = {"name": "UpdateMetadataRequest", "reused_for": "BulkMetadataRequest"}
+    table = {
+        "schemas": [served | {"at": {"app:BulkMetadataRequest": "done"}}],
+        "schemas_unused": [unused | {"at": {"core:UpdateMetadataRequest": "removed"}}],
+    }
+    assert problems(table, {"core:UpdateMetadataRequest"}, set()) == [
+        "core:UpdateMetadataRequest: is marked removed but is still published"
+    ]
 
 
 def test_only_two_removed_names_may_return(table: Table) -> None:
@@ -584,7 +766,7 @@ def test_comparison_shows_each_difference(
 
 
 # ---------------------------------------------------------------------------
-# Names v4 introduces
+# New names in v4
 # ---------------------------------------------------------------------------
 
 #: Arguments, fields and values of the operations other than ingest. The fixtures
@@ -717,7 +899,7 @@ def _without_a_row(table: Table) -> dict[str, set[str]]:
 
 
 def test_every_introduced_name_has_a_row(table: Table) -> None:
-    """A name that v4 introduces is in the table, with what it means."""
+    """A new name in the ingest schema, an example or another changed operation has a row."""
     assert _without_a_row(table) == {}
 
 
