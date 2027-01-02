@@ -17,7 +17,7 @@ from typing import Any, Final
 import psycopg
 from psycopg import sql
 
-from tests.replay.comparison import Finding, Names
+from tests.replay.comparison import Finding, Names, walk
 
 #: Documents come first, because the names of everything else contain theirs.
 _ORDER: Final = ("documents", "edges", "staging_edges", "vault_config")
@@ -38,21 +38,6 @@ class Store:
     documents: dict[str, str] = field(default_factory=dict)
 
 
-def _walk(value: Any, at: str = "") -> Iterator[tuple[str, str]]:
-    """Every text in a stored value or a request, object keys included."""
-    if isinstance(value, dict):
-        for key in sorted(value):
-            yield from _walk(key, f"{at}/key")
-            yield from _walk(value[key], f"{at}/{key}")
-    elif isinstance(value, list):
-        for i, item in enumerate(value):
-            yield from _walk(item, f"{at}/{i}")
-    elif isinstance(value, datetime):
-        yield at, value.astimezone(UTC).isoformat()
-    elif isinstance(value, str):
-        yield at, value
-
-
 def _unused(names: Names, kind: str, label: str) -> str:
     if f"<{kind} {label}>" not in names.by_name:
         return label
@@ -71,13 +56,16 @@ def name_files(names: Names, folder: Path) -> None:
         names.bind("time", f"file {path.name}", changed.isoformat(), given=True)
 
 
-def name_request(names: Names, request: Mapping[str, Any], call: str) -> None:
-    """Name the values of a replaced kind that a request itself carries."""
-    for _, text in _walk(request):
+def name_request(names: Names, request: Mapping[str, Any]) -> None:
+    """Name the values of a replaced kind that a request itself carries.
+
+    The value is its own name. It stands in the recorded request anyway, and the name
+    is then the same whichever call sends the value first.
+    """
+    for _, text in walk(request):
         for kind, value in names.split(text):
             if kind is not None and value not in names.by_value:
-                label = _unused(names, kind, f"sent in {call}")
-                names.bind(kind, label, value, given=True)
+                names.bind(kind, f"sent {value}", value, given=True)
 
 
 def _tables(store: Store) -> list[str]:
@@ -126,13 +114,13 @@ def order_faults(row: Mapping[str, Any]) -> list[str]:
     A document is created, projected, indexed and updated, in that order, and equal
     times are in order. Version 3 keeps this once a document has its final status,
     with one exception, which is left out here: a document that failed before its
-    passages were indexed again still holds the time of its earlier indexing.
+    passages were indexed again still holds the time of its earlier indexing, or none.
     """
     times = {c: datetime.fromisoformat(row[c]) if row[c] else None for c in _STAGES}
     indexed = (
         row["pipeline_status"] in _SUCCEEDED or row["processing_resume_stage"] == "abstraction"
     )
-    required = _STAGES if indexed else ("created_at", "updated_at")
+    required = _STAGES if indexed else ("created_at", "projected_at", "updated_at")
     faults = [f"no {c}" for c in required if times[c] is None]
     pairs = [("created_at", "projected_at"), ("projected_at", "updated_at")]
     pairs += [("created_at", "indexed_at"), ("indexed_at", "updated_at")]
@@ -167,7 +155,8 @@ def _name_documents(
     if new and call is None:
         raise AssertionError(f"{len(new)} documents were stored by no named step")
     for i, document_id in enumerate(new, 1):
-        store.documents[document_id] = f"{call} item {i}" if len(new) > 1 else str(call)
+        label = f"{call} item {i}" if len(new) > 1 else str(call)
+        store.documents[document_id] = _unused(names, "document", label)
     for row in rows:
         names.bind("document", store.documents[row["id"]], row["id"][:8])
 
@@ -204,7 +193,7 @@ def name_store(names: Names, store: Store, call: str | None = None) -> list[Find
                     for fault in order_faults(row)
                 ]
             for column, value in row.items():
-                for at, text in _walk(value):
+                for at, text in walk(value):
                     place = f"{holder}.{column}{at}"
                     for kind, part in names.split(text):
                         if kind is None or part in names.given:
@@ -239,3 +228,92 @@ def split_whole_seconds(findings: Iterable[Finding]) -> tuple[list[Finding], lis
         [f for f in found if f.message != _NO_FRACTION],
         [f for f in found if f.message == _NO_FRACTION],
     )
+
+
+#: What one object of a later answer must show of a row, so that it counts as read back.
+_SHOWN: Final = {
+    "documents": ("id", "title"),
+    "edges": ("id", "source_id", "target_id", "edge_type"),
+    "staging_edges": ("id", "source_id", "target_id", "edge_type"),
+}
+
+
+def _objects(value: Any) -> Iterator[tuple[bool, set[str]]]:
+    """The texts directly in each object of an answer, without the zone of a time.
+
+    Also whether the object is a link. A link names two documents but shows neither.
+    """
+    if isinstance(value, dict):
+        link = {"source_id", "target_id"} <= set(value)
+        yield link, {_bare(v) for v in value.values() if isinstance(v, str)}
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _objects(item)
+
+
+def _bare(text: str) -> str:
+    return text.removesuffix("Z").removesuffix("+00:00")
+
+
+class ReadBack:
+    """Follows whether what a sequence stored is shown by a later call.
+
+    An answer to a write shows only what that write says of itself. So once a call
+    has changed the stored data, later calls must list every document, link and staged
+    link as they then are, or a wrong effect of the write would go unnoticed. A list
+    leaves out most fields of a document, so each document that changed must also be
+    read by itself, which shows its ``updated_at``.
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._rows = self._read()
+        self._changed_by = ""
+        #: What is still to be shown: its description to the texts that show it.
+        self._unlisted: dict[str, set[str]] = {}
+        self._unread: dict[str, set[str]] = {}
+
+    def _read(self) -> dict[str, list[dict[str, Any]]]:
+        return {table: _rows(self._store, table) for table in _tables(self._store)}
+
+    def after(self, call: str, body: Any) -> None:
+        """Take in one call, when the server is at rest again."""
+        rows = self._read()
+        if rows == self._rows:
+            shown = list(_objects(body))
+            for left in (self._unlisted, self._unread):
+                for what, texts in list(left.items()):
+                    about_document = what.startswith("documents ")
+                    if any(texts <= o for link, o in shown if link is not about_document):
+                        del left[what]
+            return
+        self._changed_by = call
+        self._unlisted = {}
+        for table, columns in _SHOWN.items():
+            if self._rows.get(table) and not rows.get(table):
+                # Nothing an answer shows could prove that the list is rightly empty.
+                self._unlisted[f"{table}, which is now empty: keep one row in it"] = {"\0"}
+            seen: dict[str, int] = {}
+            for row in rows.get(table, []):
+                holder = _holder(self._store, table, row, seen)
+                self._unlisted[f"{table} {holder}"] = {_bare(str(row[c])) for c in columns}
+        before = {row["id"]: row for row in self._rows["documents"]}
+        for row in rows["documents"]:
+            if row != before.get(row["id"]):
+                holder = self._store.documents[row["id"]]
+                self._unread[f"documents {holder}, by itself"] = {
+                    row["id"],
+                    _bare(row["updated_at"]),
+                }
+        gone = {f"documents {self._store.documents[i]}, by itself" for i in before} - {
+            f"documents {self._store.documents[row['id']]}, by itself" for row in rows["documents"]
+        }
+        for what in gone:
+            self._unread.pop(what, None)
+        self._rows = rows
+
+    def faults(self) -> list[Finding]:
+        """What no call showed after the last change."""
+        message = f"was not read back after {self._changed_by} changed the stored data"
+        return [Finding(f"stored {what}", message) for what in (*self._unlisted, *self._unread)]

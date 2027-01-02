@@ -112,6 +112,11 @@ def test_file_is_read_as_bytes(built: tuple[Server, Names]) -> None:
     path = names.fill(f"{ROOT}/documents/<document opening1>_opening_hours/content")
     answer = send(server, {"method": "GET", "path": path})
     assert answer.body["text"] == (server.files / "opening-hours-v1.md").read_text()
+    assert answer.headers == {
+        "content-disposition": 'attachment; filename="opening-hours-v1.md"',
+        "content-security-policy": "sandbox",
+        "x-content-type-options": "nosniff",
+    }
 
 
 def test_extra_configuration_reaches_the_server(built: tuple[Server, Names]) -> None:
@@ -143,6 +148,16 @@ def test_event_stream_line_is_not_dropped(line: str) -> None:
     assert read('data: {"a": 1}\n\n').body["events"] == [{"a": 1}]
     with pytest.raises(UnreadableAnswer, match="event-stream line"):
         read(f'{line}\ndata: {{"a": 1}}\n\n')
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['data: {"a": 1}\ndata: {"a": 2}\n\n', 'data: {"a": 1}\n', 'data: {"a": 1}'],
+    ids=["two events in one", "no blank line", "no end of line"],
+)
+def test_event_must_end_with_a_blank_line(text: str) -> None:
+    with pytest.raises(UnreadableAnswer, match="blank line|in the middle of an event"):
+        read_response(httpx.Response(200, headers={"content-type": EVENTS}, content=text.encode()))
 
 
 def test_unread_part_of_an_answer_is_refused() -> None:

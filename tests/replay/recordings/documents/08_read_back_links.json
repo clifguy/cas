@@ -1,0 +1,94 @@
+{
+  "body": {
+    "mode": "catalog",
+    "read_meta": {
+      "body_present": false,
+      "server_build": "<build full>",
+      "success": true,
+      "vault_config_fingerprint": "sha256:<hash vault settings>"
+    },
+    "results": [
+      {
+        "created_at": "<time opening3.updated_at after store_version_rest>Z",
+        "created_by": "Librarian",
+        "edge_id": "<edge store_version_rest supersedes opening3.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document store_version_rest>_opening_hours",
+        "target_id": "<document opening3>_opening_hours"
+      },
+      {
+        "created_at": "<time closure1.updated_at>Z",
+        "created_by": "librarian",
+        "edge_id": "<edge closure2 supersedes closure1.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document closure2>_closure_notice",
+        "target_id": "<document closure1>_closure_notice"
+      },
+      {
+        "created_at": "<time drill2 supersedes drill1.created_at>Z",
+        "created_by": "librarian",
+        "edge_id": "<edge drill2 supersedes drill1.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document drill2>_fire_drill",
+        "target_id": "<document drill1>_fire_drill"
+      },
+      {
+        "created_at": "<time lending3 supersedes lending1.created_at>Z",
+        "created_by": "Librarian",
+        "edge_id": "<edge lending3 supersedes lending1.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document lending3>_lending_rules",
+        "target_id": "<document lending1>_lending_rules"
+      },
+      {
+        "created_at": "<time lending1.updated_at>Z",
+        "created_by": "librarian",
+        "edge_id": "<edge lending2 supersedes lending1.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document lending2>_lending_rules",
+        "target_id": "<document lending1>_lending_rules"
+      },
+      {
+        "created_at": "<time opening2.updated_at>Z",
+        "created_by": "librarian",
+        "edge_id": "<edge opening3 supersedes opening2.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document opening3>_opening_hours",
+        "target_id": "<document opening2>_opening_hours"
+      },
+      {
+        "created_at": "<time opening1.updated_at>Z",
+        "created_by": "librarian",
+        "edge_id": "<edge opening2 supersedes opening1.id>",
+        "edge_type": "supersedes",
+        "rationale_kind": "manual",
+        "source_id": "<document opening2>_opening_hours",
+        "target_id": "<document opening1>_opening_hours"
+      }
+    ],
+    "target": "edges",
+    "total_available": 7
+  },
+  "expect": {
+    "succeeded": true
+  },
+  "operation": "search",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "json": {
+      "limit": 100,
+      "mode": "catalog",
+      "response_mode": "full",
+      "target": "edges"
+    },
+    "method": "POST",
+    "path": "/sage_vaults/harbour_library/discover"
+  },
+  "status": 200
+}

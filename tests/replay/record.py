@@ -26,6 +26,7 @@ from tests.replay.known_values import split_whole_seconds
 from tests.replay.replay import (
     CALL_LIST,
     RECORDINGS,
+    call_name,
     folder_faults,
     listed_calls,
     play,
@@ -62,10 +63,14 @@ def record(
     """
     recordings = read_sequence(sequence, root)
     faults = [f"{sequence}: {f}" for f in folder_faults(root)]
+    if not recordings:
+        faults.append(f"there is no sequence called {sequence}")
+    # By name: a call put in the middle gives the later ones another number.
+    present = {call_name(call) for call in recordings}
     faults += [
         f"{call}: is listed but has no file"
         for call in listed_calls()
-        if call.startswith(f"{sequence}/") and call not in recordings
+        if call.startswith(f"{sequence}/") and call_name(call) not in present
     ]
     for call, recording in recordings.items():
         answered = "status" in recording or "body" in recording
@@ -73,11 +78,13 @@ def record(
     if faults:
         raise NotRecorded("; ".join(faults))
     complete: dict[str, dict[str, Any]] = {}
+    renamed: Mapping[str, str] = {}
     before: list[Finding] = []
     findings: list[Finding] = []
     with running_server(checkout, **extra) as server:
         for one in play(server, recordings, before):
             recording = dict(recordings[one.call])
+            answered = "status" in recording
             found = split_whole_seconds(one.stored)[0]
             if one.answer is None:
                 findings += [replace(f, call=one.call) for f in found]
@@ -86,9 +93,12 @@ def record(
             if happened != recording["expect"]:
                 message = "did not end as expected"
                 found.append(Finding("call", message, recording["expect"], happened))
-            elif "status" in recording and not afresh:
+            elif answered and not afresh:
                 found += compare_answer(recording, one.answer, one.names)
             else:
+                if answered:
+                    # Only to take over the names it gives to values never stored.
+                    compare_answer(recording, one.answer, one.names)
                 body = one.names.render(one.answer.body, mint=True)
                 numbers = RULES.number_paths(recording["operation"])
                 recording |= {
@@ -96,12 +106,26 @@ def record(
                     "status": one.answer.status,
                     "body": mark_numbers(body, numbers),
                 }
+                recording.pop("headers", None)
+                if one.answer.headers:
+                    recording["headers"] = one.names.render(dict(one.answer.headers), mint=True)
             findings += [replace(f, call=one.call) for f in found]
             complete[one.call] = recording
+            renamed = one.names.renamed
     findings += split_whole_seconds(before)[0]
     if findings:
         raise NotRecorded("\n".join(map(str, findings)))
-    return complete
+    return {call: _rename(recording, renamed) for call, recording in complete.items()}
+
+
+def _rename(value: Any, renamed: Mapping[str, str]) -> Any:
+    if isinstance(value, dict):
+        return {_rename(k, renamed): _rename(v, renamed) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rename(item, renamed) for item in value]
+    if isinstance(value, str):
+        return RULES.mark.sub(lambda m: renamed.get(m[0], m[0]), value)
+    return value
 
 
 def write(recordings: Mapping[str, Mapping[str, Any]], root: Path) -> None:
@@ -119,13 +143,14 @@ def main() -> None:
     parser.add_argument("--out", type=Path, help="record the whole sequence here instead")
     arguments = parser.parse_args()
     with version_3() as checkout:
-        made = record(arguments.sequence, checkout, afresh=arguments.out is not None)
+        made = record(arguments.sequence, checkout, RECORDINGS, afresh=arguments.out is not None)
     if arguments.out is not None:
         write(made, arguments.out)
     else:
         write(made, RECORDINGS)
-        # A call is never taken off the list here, so a lost recording stays noticed.
-        listed = sorted({*listed_calls(), *made})
+        # A lost recording was refused above, so no call is taken off the list here.
+        others = [c for c in listed_calls() if not c.startswith(f"{arguments.sequence}/")]
+        listed = sorted([*others, *made])
         CALL_LIST.write_text("".join(f"{call}\n" for call in listed), encoding="utf-8")
     print(f"recorded {len(made)} calls of {arguments.sequence}")
 

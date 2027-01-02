@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -27,7 +27,9 @@ class Rules:
     """The contents of ``placeholders.yaml``."""
 
     patterns: tuple[tuple[str, re.Pattern[str]], ...]
-    fields: Mapping[str, str]
+    #: Field name to the kind of its value and the form that value must have.
+    fields: Mapping[str, tuple[str, re.Pattern[str]]]
+    ignored_headers: frozenset[str]
     future_times: frozenset[str]
     varying_numbers: tuple[dict[str, str], ...]
     unordered: tuple[dict[str, str], ...]
@@ -49,16 +51,16 @@ class Rules:
 
 def read_rules(data: Mapping[str, Any]) -> Rules:
     """Build the rules from the parsed file, refusing anything not understood."""
-    expected = {"kinds", "future_times", "varying_numbers", "unordered"}
+    expected = {"kinds", "future_times", "ignored_headers", "varying_numbers", "unordered"}
     if set(data) != expected:
         raise ValueError(f"placeholders.yaml must have exactly {sorted(expected)}")
     patterns: list[tuple[str, re.Pattern[str]]] = []
-    fields: dict[str, str] = {}
+    fields: dict[str, tuple[str, re.Pattern[str]]] = {}
     for kind, rule in data["kinds"].items():
         if unknown := set(rule) - {"replaces", "patterns", "fields", "example", "near_miss"}:
             raise ValueError(f"kind {kind} has unknown keys {sorted(unknown)}")
         patterns += [(kind, re.compile(p)) for p in rule["patterns"]]
-        fields |= dict.fromkeys(rule.get("fields", []), kind)
+        fields |= {n: (kind, re.compile(form)) for n, form in rule.get("fields", {}).items()}
     for name in ("varying_numbers", "unordered"):
         for entry in data[name]:
             if set(entry) != {"operation", "path", "reason"} or not all(entry.values()):
@@ -69,6 +71,7 @@ def read_rules(data: Mapping[str, Any]) -> Rules:
         patterns=tuple(patterns),
         fields=fields,
         future_times=frozenset(data["future_times"]),
+        ignored_headers=frozenset(data["ignored_headers"]),
         varying_numbers=tuple(data["varying_numbers"]),
         unordered=tuple(data["unordered"]),
         kinds=data["kinds"],
@@ -87,6 +90,8 @@ class Finding:
     recorded: Any = None
     found: Any = None
     call: str = ""
+    #: The value found, as the server sent it. Never shown, because it is the run's own.
+    value: Any = field(default=None, repr=False, compare=False)
 
     def __str__(self) -> str:
         shown = f"{self.call} {self.path}: {self.message}"
@@ -119,7 +124,11 @@ class Names:
     _whole: list[tuple[str, str]] = field(default_factory=list)
     #: Field name to the placeholder and value it may hold.
     _in_field: dict[str, tuple[str, str]] = field(default_factory=dict)
-    _minted: dict[str, int] = field(default_factory=dict)
+    #: The call being answered. A value first seen in its answer is named after it.
+    call: str = ""
+    #: Names given while recording this run, and those since changed to a recorded one.
+    minted: set[str] = field(default_factory=set)
+    renamed: dict[str, str] = field(default_factory=dict)
 
     def copy(self) -> Names:
         """An independent copy, as the names stand now."""
@@ -152,7 +161,8 @@ class Names:
         """Cut ``text`` into fixed parts (kind ``None``) and values of a replaced kind."""
         if name is not None and text:
             if name in self.rules.fields:
-                return [(self.rules.fields[name], text)]
+                kind, form = self.rules.fields[name]
+                return [(kind if form.fullmatch(text) else None, text)]
             if name in self._in_field and self._in_field[name][1] == text:
                 return [("place", text)]
         spots: list[tuple[int, int, str]] = []
@@ -190,9 +200,27 @@ class Names:
             return self.by_value[value]
         if not mint:
             return f"<{kind}>"
-        self._minted[kind] = self._minted.get(kind, 0) + 1
-        self.bind(kind, f"new {self._minted[kind]}", value)
+        first = f"new {self.call}".strip()
+        n = 1
+        while f"<{kind} {first} {n}>" in self.by_name:
+            n += 1
+        self.bind(kind, f"{first} {n}", value)
+        self.minted.add(self.by_value[value])
         return self.by_value[value]
+
+    def _prefer(self, label: str, value: str) -> None:
+        """Give a value the name a recording has for it, if its own is from this run.
+
+        A call recorded before a later one may be the first to show a value that the
+        later recording names. That recording must not change, so the new one does.
+        """
+        own = self.by_value.get(value)
+        if own in self.minted and label not in self.by_name:
+            self.minted.discard(own)
+            self.renamed[own] = label
+            del self.by_name[own]
+            self.by_name[label] = value
+            self.by_value[value] = label
 
     def render(self, value: Any, *, mint: bool = False, name: str | None = None) -> Any:
         """Replace values by placeholders.
@@ -266,6 +294,8 @@ class Names:
         for (kind, label), (_, value) in zip(wanted, parts, strict=True):
             if kind is None:
                 continue
+            if label.startswith(f"<{kind} new "):
+                self._prefer(label, value)
             if label in self.by_name or value in self.by_value:
                 if self.by_name.get(label) != value:
                     return _differs(kind)
@@ -286,6 +316,21 @@ class Names:
 
 def _differs(kind: str) -> str:
     return "id differs" if kind in ("document", "edge") else f"{kind} differs"
+
+
+def walk(value: Any, at: str = "") -> Iterator[tuple[str, str]]:
+    """Every text in a stored value, a request or an answer, object keys included."""
+    if isinstance(value, dict):
+        for key in sorted(value):
+            yield from walk(key, f"{at}/key")
+            yield from walk(value[key], f"{at}/{key}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from walk(item, f"{at}/{i}")
+    elif isinstance(value, datetime):
+        yield at, value.astimezone(UTC).isoformat()
+    elif isinstance(value, str):
+        yield at, value
 
 
 def _text(value: Any) -> str:
@@ -337,7 +382,7 @@ def compare(
                     "null where the recording has no field" if added is None else "field added"
                 )
                 shown = names.render(added, name=key)
-                out.append(Finding(f"{at}/{names.render(key)}", message, None, shown))
+                out.append(Finding(f"{at}/{names.render(key)}", message, None, shown, value=added))
         return out
     if isinstance(recorded, list) and isinstance(found, list):
         want_text = [_text(item) for item in recorded]
@@ -347,14 +392,15 @@ def compare(
             order = sorted(order, key=lambda i: found_text[i])
             recorded = sorted(recorded, key=_text)
         elif want_text != found_text and sorted(want_text) == sorted(found_text):
-            return [Finding(at, "list order changed", want_text, found_text)]
+            return [Finding(at, "list order changed", want_text, found_text, value=found)]
         got_items = [found[i] for i in order]
         for i in range(max(len(recorded), len(got_items))):
             path = f"{at}/{i}"
             if i >= len(got_items):
                 out.append(Finding(path, "item missing", recorded[i]))
             elif i >= len(recorded):
-                out.append(Finding(path, "item added", None, names.render(got_items[i])))
+                extra = got_items[i]
+                out.append(Finding(path, "item added", None, names.render(extra), value=extra))
             else:
                 out += compare(recorded[i], got_items[i], names, unordered=unordered, at=path)
         return out
@@ -362,14 +408,15 @@ def compare(
         if type(found) is NUMBER_MARKS[recorded] and found >= 0:
             return []
         message = "varying number has the wrong type or is negative"
-        return [Finding(at, message, recorded, names.render(found))]
+        return [Finding(at, message, recorded, names.render(found), value=found)]
     if isinstance(recorded, str) and isinstance(found, str):
         shown = names.render(found, name=name)
         fault = names.match(recorded, found, name)
-        return [] if fault is None else [Finding(at, fault, recorded, shown)]
+        return [] if fault is None else [Finding(at, fault, recorded, shown, value=found)]
     if type(recorded) is type(found) and recorded == found:
         return []
-    return [Finding(at, "value changed", recorded, names.render(found, name=name))]
+    shown = names.render(found, name=name)
+    return [Finding(at, "value changed", recorded, shown, value=found)]
 
 
 @dataclass(frozen=True)
@@ -378,6 +425,8 @@ class Answer:
 
     status: int | str
     body: Any
+    #: The response headers, except those ``placeholders.yaml`` lists as ignored.
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 def compare_answer(recording: Mapping[str, Any], answer: Answer, names: Names) -> list[Finding]:
@@ -385,7 +434,10 @@ def compare_answer(recording: Mapping[str, Any], answer: Answer, names: Names) -
     found: list[Finding] = []
     want = recording["status"]
     if type(want) is not type(answer.status) or want != answer.status:
-        found.append(Finding("status", "status changed", want, answer.status))
+        status = answer.status
+        found.append(Finding("status", "status changed", want, status, value=status))
+    headers = dict(answer.headers)
+    found += compare(recording.get("headers", {}), headers, names, at="headers")
     found += compare(
         recording["body"],
         answer.body,
@@ -393,7 +445,7 @@ def compare_answer(recording: Mapping[str, Any], answer: Answer, names: Names) -
         unordered=RULES.unordered_paths(recording["operation"]),
     )
     return [
-        Finding(f.path, "error code changed", f.recorded, f.found)
+        replace(f, message="error code changed")
         if f.path in ("/code", "/error") and f.message == "value changed"
         else f
         for f in found
@@ -511,7 +563,32 @@ _PRIVATE: Final = re.compile(
 _LONGEST_TEXT: Final = 200
 
 
-def entry_faults(entry: Any, calls: Iterable[str]) -> list[str]:
+def _vague(value: Any, held: Iterable[str]) -> bool:
+    """Whether an accepted value would let more than one value pass.
+
+    A bare kind, such as ``<time>``, names no value. One named ``new`` takes whatever
+    it meets first, so it is allowed only where a recording of the same sequence has
+    it: then it is a value version 3 showed too, in another place.
+    """
+    texts = [text for _, text in walk(value)]
+    bare = re.compile(rf"<({'|'.join(RULES.kinds)})>")
+    named = {m[0] for text in texts for m in RULES.mark.finditer(text) if m[2].startswith("new ")}
+    return any(bare.search(t) or t in NUMBER_MARKS for t in texts) or not named <= set(held)
+
+
+def held_names(recordings: Mapping[str, Mapping[str, Any]], call: str) -> set[str]:
+    """Every placeholder in the recordings of the sequence ``call`` belongs to."""
+    sequence = call.partition("/")[0]
+    return {
+        m[0]
+        for other, recording in recordings.items()
+        if other.partition("/")[0] == sequence
+        for _, text in walk([recording.get("headers"), recording.get("body")])
+        for m in RULES.mark.finditer(text)
+    }
+
+
+def entry_faults(entry: Any, recordings: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """Everything wrong with one entry of ``differences.yaml``."""
     keys = {"call", "at", "becomes", "required_by"}
     if not isinstance(entry, dict) or set(entry) != keys:
@@ -520,14 +597,16 @@ def entry_faults(entry: Any, calls: Iterable[str]) -> list[str]:
     call, at, becomes, cited = (entry[k] for k in ("call", "at", "becomes", "required_by"))
     if "*" in f"{call}{at}":
         faults.append("wildcard")
-    elif call not in set(calls):
+    elif call not in recordings:
         faults.append("no such call")
-    if not isinstance(at, str) or not (at == "status" or at.startswith("/")):
-        faults.append("at is neither a path nor status")
+    if not isinstance(at, str) or not (at == "status" or at.startswith(("/", "headers/"))):
+        faults.append("at is neither a path, a header nor status")
     if not isinstance(becomes, dict) or not (
         set(becomes) == {"value"} or (set(becomes) == {"absent"} and becomes["absent"] is True)
     ):
         faults.append("becomes is neither a value nor absent")
+    elif "value" in becomes and _vague(becomes["value"], held_names(recordings, str(call))):
+        faults.append("becomes lets more than one value pass")
     if not isinstance(cited, dict) or set(cited) != {"source", "section", "text"}:
         return [*faults, "required_by has exactly the keys source, section and text"]
     source, section, text = (str(cited[k] or "").strip() for k in ("source", "section", "text"))
@@ -544,18 +623,17 @@ def entry_faults(entry: Any, calls: Iterable[str]) -> list[str]:
     return faults
 
 
-def difference_faults(data: Any, calls: Iterable[str]) -> list[str]:
+def difference_faults(data: Any, recordings: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """Everything wrong with the contents of ``differences.yaml``."""
     if not isinstance(data, dict) or set(data) != {"differences"}:
         return ["the file has exactly the key differences"]
     entries = data["differences"]
     if not isinstance(entries, list):
         return ["differences is a list"]
-    calls = list(calls)
     faults: list[str] = []
     seen: set[tuple[str, str]] = set()
     for i, entry in enumerate(entries):
-        wrong = entry_faults(entry, calls)
+        wrong = entry_faults(entry, recordings)
         if not wrong:
             if (entry["call"], entry["at"]) in seen:
                 wrong = ["repeated"]
@@ -564,16 +642,27 @@ def difference_faults(data: Any, calls: Iterable[str]) -> list[str]:
     return faults
 
 
-def read_differences(path: Path, calls: Iterable[str]) -> list[dict[str, Any]]:
+def read_differences(
+    path: Path, recordings: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
     """The accepted differences. Raises when any entry breaks a rule."""
     data = yaml.safe_load(path.read_text())
-    if faults := difference_faults(data, calls):
+    if faults := difference_faults(data, recordings):
         raise ValueError(f"{path.name}: {'; '.join(faults)}")
     return data["differences"]
 
 
+def _becomes(value: Any, finding: Finding, names: Names) -> bool:
+    """Whether what was found is exactly ``value``, its placeholders included."""
+    field_name = finding.path.rpartition("/")[2]
+    if compare(value, finding.value, names.copy(), name=field_name):
+        return False
+    compare(value, finding.value, names, name=field_name)
+    return True
+
+
 def apply_differences(
-    entries: Sequence[Mapping[str, Any]], findings: Sequence[Finding]
+    entries: Sequence[Mapping[str, Any]], findings: Sequence[Finding], names: Names
 ) -> list[Finding]:
     """The findings no entry excuses, and a finding for each entry nothing used."""
     left = list(findings)
@@ -587,7 +676,7 @@ def apply_differences(
             if (
                 missing
                 if "absent" in becomes
-                else not missing and _text(finding.found) == _text(becomes["value"])
+                else not missing and _becomes(becomes["value"], finding, names)
             ):
                 left.remove(finding)
                 break

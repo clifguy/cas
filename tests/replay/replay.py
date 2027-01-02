@@ -20,7 +20,13 @@ from tests.replay.comparison import (
     read_differences,
     surface_of,
 )
-from tests.replay.known_values import Store, name_request, name_store, split_whole_seconds
+from tests.replay.known_values import (
+    ReadBack,
+    Store,
+    name_request,
+    name_store,
+    split_whole_seconds,
+)
 from tests.replay.server import VERSION_3, Checkout, Server, running_server
 from tests.replay.vault import VAULT, build_vault, copy_files, name_run
 
@@ -82,6 +88,9 @@ def listed_calls() -> list[str]:
 def recording_faults(recording: Mapping[str, Any], *, answered: bool = True) -> list[str]:
     """What is wrong with one recording file."""
     expected = _ALL_KEYS if answered else _REQUEST_KEYS
+    if answered and recording.get("headers"):
+        # Only an answer that has headers worth comparing holds them.
+        expected |= {"headers"}
     if set(recording) != expected:
         return [f"has the keys {sorted(recording)}, not {sorted(expected)}"]
     request = recording["request"]
@@ -126,7 +135,8 @@ def play(
     """Build the vault, then send each request in turn.
 
     After each answer the server comes to rest and the stored values are named again,
-    before the answer is compared. ``before`` receives what was wrong with the stored
+    before the answer is compared. The last call also carries what was stored and never
+    read back. ``before`` receives what was wrong with the stored
     values before the first call.
     """
     copy_files(server.files)
@@ -134,6 +144,8 @@ def play(
     store: Store = build_vault(server, names)
     names.bind("hash", "vault settings", server.fingerprint(VAULT))
     before += name_store(names, store)
+    read_back = ReadBack(store)
+    last = list(recordings)[-1]
     for call, recording in recordings.items():
         name = call_name(call)
         try:
@@ -141,15 +153,25 @@ def play(
         except ValueError as exc:
             yield Played(call, None, names, [Finding("request", str(exc))])
             continue
-        name_request(names, request, name)
+        name_request(names, request)
         answer = send(server, request)
         server.settle()
         names.bind("hash", f"vault settings after {name}", server.fingerprint(VAULT))
-        yield Played(call, answer, names, name_store(names, store, name))
+        stored = name_store(names, store, name)
+        read_back.after(name, answer.body)
+        names.call = name
+        yield Played(call, answer, names, stored + (read_back.faults() if call == last else []))
 
 
-def check(recordings: Mapping[str, Mapping[str, Any]], played: Iterable[Played]) -> list[Finding]:
-    """Compare each call with its recording. A recording without an answer is a finding."""
+def check(
+    recordings: Mapping[str, Mapping[str, Any]],
+    played: Iterable[Played],
+    entries: Sequence[Mapping[str, Any]] = (),
+) -> list[Finding]:
+    """Compare each call with its recording. Returns every difference no entry allows.
+
+    A recording without an answer is a finding.
+    """
     findings: list[Finding] = []
     compared: list[str] = []
     for one in played:
@@ -159,7 +181,10 @@ def check(recordings: Mapping[str, Mapping[str, Any]], played: Iterable[Played])
         elif one.call in compared:
             found.append(Finding("call", "replayed twice"))
         elif one.answer is not None:
-            found += compare_answer(recordings[one.call], one.answer, one.names)
+            different = compare_answer(recordings[one.call], one.answer, one.names)
+            different = [replace(f, call=one.call) for f in different]
+            own = [e for e in entries if e["call"] == one.call]
+            found += apply_differences(own, different, one.names)
             compared.append(one.call)
         findings += [replace(f, call=one.call) for f in found]
     missed = [call for call in recordings if call not in compared]
@@ -171,10 +196,11 @@ def _run_once(
     recordings: Mapping[str, Mapping[str, Any]],
     checkout: Checkout,
     extra: Mapping[str, Any],
+    entries: Sequence[Mapping[str, Any]],
 ) -> tuple[list[Finding], list[Finding]]:
     before: list[Finding] = []
     with running_server(checkout, **extra) as server:
-        findings = check(recordings, play(server, recordings, before))
+        findings = check(recordings, play(server, recordings, before), entries)
     findings = [replace(f, call=f"{sequence}/before the first call") for f in before] + findings
     return split_whole_seconds(findings)
 
@@ -195,11 +221,10 @@ def replay(
     place where it happens again counts.
     """
     recordings = read_sequence(sequence, root)
-    findings, whole_seconds = _run_once(sequence, recordings, checkout, extra)
+    entries = read_differences(DIFFERENCES, read_all(root)) if root == RECORDINGS else []
+    findings, whole_seconds = _run_once(sequence, recordings, checkout, extra, entries)
     if whole_seconds:
-        again, whole_again = _run_once(sequence, recordings, checkout, extra)
+        again, whole_again = _run_once(sequence, recordings, checkout, extra, entries)
         findings += [f for f in again if f not in findings]
         findings += repeated(whole_seconds, whole_again)
-    entries = read_differences(DIFFERENCES, read_all(root)) if root == RECORDINGS else []
-    own = [e for e in entries if e["call"].startswith(f"{sequence}/")]
-    return apply_differences(own, findings)
+    return findings

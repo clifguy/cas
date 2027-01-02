@@ -7,7 +7,6 @@ recorded call without starting a server.
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -50,7 +49,7 @@ def invented_play(recordings: Mapping[str, Mapping[str, Any]]) -> list[Played]:
     for recording in recordings.values():
         for kind, label in sorted(_placeholders(recording["body"])):
             values.bind(kind, label, invented_value(kind, label))
-            if not re.match(r"new \d", label):
+            if not label.startswith("new "):
                 known.bind(kind, label, invented_value(kind, label))
     return [
         Played(call, Answer(r["status"], values.fill(r["body"])), known)
@@ -80,6 +79,18 @@ async def forgetful(self, document_id, status, *args, **kwargs):
         return None
     return await stamp(self, document_id, status, *args, **kwargs)
 IngestionService._stamp_pipeline_status = forgetful
+"""
+
+#: Storing the fourth edition deletes every link between versions.
+LINKS_DELETED: Final = """
+from sage.services.ingestion import IngestionService
+stamp = IngestionService._stamp_pipeline_status
+async def destroy(self, document_id, status, *args, **kwargs):
+    document = await self._store.get_document(document_id)
+    if document.version_label == "v4":
+        await self._store._execute("DELETE FROM edges WHERE edge_type = 'supersedes'", ())
+    return await stamp(self, document_id, status, *args, **kwargs)
+IngestionService._stamp_pipeline_status = destroy
 """
 
 #: The server loads another build than the checkout it runs.
@@ -140,4 +151,12 @@ async def once(self, work, *args, **kwargs):
     seen.add(work.document_id)
     return await index(self, work, *args, **kwargs)
 IngestionService._embed_chunks = once
+"""
+
+#: Listing the staged links crashes, so the answer holds the reference of an error.
+LISTING_CRASHES: Final = """
+from sage.services.staging_edges import StagingEdgesService
+async def crash(self, *args, **kwargs):
+    raise RuntimeError("planted: no list")
+StagingEdgesService.list_staging_edges = crash
 """

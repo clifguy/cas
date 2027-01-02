@@ -1,0 +1,241 @@
+{
+  "body": {
+    "adapter_version": "0.8.0",
+    "body_form": "text",
+    "created_at": "<time store_version_rest.created_at>Z",
+    "created_by": "Librarian",
+    "doc_type": "policy",
+    "document_date": "2001-04-04",
+    "id": "<document store_version_rest>_opening_hours",
+    "indexed_at": "<time store_version_rest.indexed_at>Z",
+    "last_modified_by": "Librarian",
+    "lifecycle_status": "active",
+    "metadata_confirmed": true,
+    "pipeline_status": "abstraction_complete",
+    "processing_coverage": {
+      "abstraction_evidence": {
+        "configuration_ref": "sha256:<hash configuration 1 of store_version_rest>",
+        "counts": [
+          {
+            "observed": 40,
+            "represented": 40,
+            "total": 40,
+            "unit": "tokens"
+          }
+        ],
+        "generation": 1,
+        "identity": {
+          "adapter": "MarkdownAdapter:0.8.0",
+          "policy": "bounded-discovery:1",
+          "source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "tokenization": "utf8-byte-tokens:1"
+        },
+        "scope": "complete",
+        "unknown_remainder": false
+      },
+      "attempt": 1,
+      "configurations": {
+        "sha256:<hash configuration 1 of store_version_rest>": {
+          "adapter": {
+            "dialect": null
+          },
+          "facts": {
+            "max_columns": 256,
+            "max_depth": 64,
+            "max_parse_nodes": 400000,
+            "max_rows": 100000,
+            "max_source_bytes": 67108864,
+            "narrative_input_bytes": 8192
+          },
+          "inspected_source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "selection": {
+            "max_association_runs": 16384,
+            "max_candidate_characters": 32768,
+            "max_candidates": 8192,
+            "max_characters": 16777216,
+            "max_excerpts": 1024,
+            "max_fields": 1024,
+            "max_in_flight": 8,
+            "max_keyword_characters": null,
+            "max_regions": 256,
+            "max_retained_bytes": 16777216,
+            "max_tokens": 8192,
+            "max_values": 100000
+          }
+        },
+        "sha256:<hash configuration 3 of store_version_rest>": {
+          "adapter": {
+            "dialect": null
+          },
+          "facts": {
+            "max_columns": 256,
+            "max_depth": 64,
+            "max_parse_nodes": 400000,
+            "max_rows": 100000,
+            "max_source_bytes": 67108864
+          },
+          "inspected_source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "selection": {
+            "max_association_runs": 16384,
+            "max_candidate_characters": 32768,
+            "max_candidates": 8192,
+            "max_characters": 16777216,
+            "max_excerpts": 1024,
+            "max_fields": 1024,
+            "max_in_flight": 8,
+            "max_keyword_characters": null,
+            "max_regions": 256,
+            "max_retained_bytes": 16777216,
+            "max_tokens": 8192,
+            "max_values": 100000
+          }
+        },
+        "sha256:<hash configuration 6 of opening1>": {}
+      },
+      "inspection": {
+        "configuration_ref": "sha256:<hash configuration 1 of store_version_rest>",
+        "counts": [
+          {
+            "observed": 1,
+            "represented": 1,
+            "total": 1,
+            "unit": "occurrences"
+          },
+          {
+            "observed": 25,
+            "represented": 25,
+            "total": 25,
+            "unit": "characters"
+          }
+        ],
+        "generation": 1,
+        "identity": {
+          "adapter": "MarkdownAdapter:0.8.0",
+          "policy": "bounded-discovery:1",
+          "source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "tokenization": "utf8-byte-tokens:1"
+        },
+        "scope": "complete",
+        "selection_summary": {
+          "associations_complete": true,
+          "boundary": "Opening hours:char:0",
+          "established_occurrences": 1,
+          "outcome": "complete",
+          "selected_inputs": 1,
+          "selected_tokens": 40
+        },
+        "unknown_remainder": false
+      },
+      "keyword_indexing": {
+        "configuration_ref": "sha256:<hash configuration 3 of store_version_rest>",
+        "counts": [
+          {
+            "observed": 1,
+            "represented": 1,
+            "total": 1,
+            "unit": "passages"
+          }
+        ],
+        "generation": 1,
+        "identity": {
+          "adapter": "0.8.0",
+          "policy": "bounded-discovery:1",
+          "source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "tokenization": "StubEmbeddingProvider:exact:2048"
+        },
+        "scope": "complete",
+        "unknown_remainder": false
+      },
+      "passage_embeddings": {
+        "configuration_ref": "sha256:<hash configuration 3 of store_version_rest>",
+        "counts": [
+          {
+            "observed": 1,
+            "represented": 1,
+            "total": 1,
+            "unit": "passages"
+          }
+        ],
+        "generation": 1,
+        "identity": {
+          "adapter": "0.8.0",
+          "policy": "bounded-discovery:1",
+          "source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "tokenization": "StubEmbeddingProvider:exact:2048"
+        },
+        "scope": "complete",
+        "unknown_remainder": false
+      },
+      "projection": {
+        "configuration_ref": "sha256:<hash configuration 3 of store_version_rest>",
+        "counts": [
+          {
+            "observed": 1,
+            "represented": 1,
+            "total": 1,
+            "unit": "passages"
+          }
+        ],
+        "generation": 1,
+        "identity": {
+          "adapter": "0.8.0",
+          "policy": "bounded-discovery:1",
+          "source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "tokenization": "StubEmbeddingProvider:exact:2048"
+        },
+        "scope": "complete",
+        "unknown_remainder": false
+      },
+      "served_abstraction_generation": 1,
+      "source_retention": {
+        "configuration_ref": "sha256:<hash configuration 6 of opening1>",
+        "counts": [
+          {
+            "observed": 43,
+            "represented": 43,
+            "total": 43,
+            "unit": "bytes"
+          }
+        ],
+        "generation": 1,
+        "identity": {
+          "adapter": "markdown:0.8.0",
+          "policy": "coverage-v1",
+          "source_hash": "sha256:<hash file opening-hours-v4.md>",
+          "tokenization": "unknown"
+        },
+        "scope": "complete",
+        "unknown_remainder": false
+      }
+    },
+    "project": "Reading room",
+    "projected_at": "<time store_version_rest.created_at>Z",
+    "read_meta": {
+      "body_present": false,
+      "server_build": "<build full>",
+      "success": true,
+      "vault_config_fingerprint": "sha256:<hash vault settings>"
+    },
+    "semantic_abstract": "Stub abstract for 88 chars of input.",
+    "source_content_hash": "sha256:<hash file opening-hours-v4.md>",
+    "source_modified_at": "<time file opening-hours-v4.md>Z",
+    "source_path": "imports/opening-hours-v4.md",
+    "source_type": "markdown",
+    "stored_content_hash": "sha256:<hash file opening-hours-v4.md>",
+    "tags": [],
+    "title": "Opening hours",
+    "updated_at": "<time store_version_rest.updated_at>Z",
+    "version_label": "v4",
+    "version_token": "1"
+  },
+  "expect": {
+    "succeeded": true
+  },
+  "operation": "get_document",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "method": "GET",
+    "path": "/sage_vaults/harbour_library/documents/<document store_version_rest>_opening_hours"
+  },
+  "status": 200
+}

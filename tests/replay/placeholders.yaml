@@ -16,6 +16,12 @@
 #   server generates. They are checked for their kind and for agreement with every
 #   later use. A time must also fall within the run, or, in a field listed under
 #   future_times, at most one day after it.
+# - What a write did beyond the documents, links and staged links. A sequence that
+#   changes them must afterwards read every one of them back, or the check fails. Other
+#   stored data, such as passages and settings, is checked only as far as a call shows
+#   it. In a sequence that changes nothing, so is everything.
+# - Response headers listed under ignored_headers, and the framing of an event stream
+#   beyond "one data line, one blank line".
 # - The fingerprint of the vault's settings. It is read from the server under test,
 #   so a server that always gives the same wrong fingerprint passes.
 # - A stored time that is wrong but plausible. Stored times must fall within the run,
@@ -32,7 +38,7 @@ kinds:
       - '(?<![A-Za-z0-9_.-])([A-Za-z0-9_-]{11})(?=\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))'
       - '(?<=\.)([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])'
       - '(?<=/download/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])'
-    fields: [transfer_id]
+    fields: {transfer_id: '[A-Za-z0-9_-]{11}'}
     example: 'AbCdEfGhIjK.0123456789012345678901234567890123456789abc'
     near_miss: 'AbCdEfGhIjK.0123456789012345678901234567890123456789ab'
   hash:
@@ -72,6 +78,10 @@ kinds:
 
 # Fields that may hold a time after the end of the run.
 future_times: [expires_at]
+
+# Response headers that are not compared. They say when and how the answer was sent, and
+# its length, which the comparison of the body covers.
+ignored_headers: [date, server, content-length, transfer-encoding, connection]
 
 # Numbers that differ between two runs of the same code. Each entry has an operation,
 # the exact path and the reason. The recording then holds <integer> or <number>, and

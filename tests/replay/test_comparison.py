@@ -108,6 +108,18 @@ def _null_scope(body: Any) -> None:
             [("/chain", "list order changed")],
             id="order",
         ),
+        pytest.param(
+            CHAIN_REST,
+            lambda b: b["chain"].append(b["chain"][0]),
+            [("/chain/3", "item added")],
+            id="item added",
+        ),
+        pytest.param(
+            CHAIN_REST,
+            lambda b: b["chain"].pop() and None,
+            [("/chain/2", "item missing")],
+            id="item missing",
+        ),
     ],
 )
 def test_planted_fault_is_named(
@@ -120,7 +132,7 @@ def test_call_that_was_not_replayed_is_named() -> None:
     recordings = read_sequence("documents")
     played = [p for p in invented_play(recordings) if p.call != CHAIN_MCP]
     assert [(f.call, f.message) for f in check(recordings, played)] == [(CHAIN_MCP, "not replayed")]
-    assert len(check(recordings, [])) == len(recordings) == 6
+    assert len(check(recordings, [])) == len(recordings) >= 6
 
 
 def test_call_without_a_recording_or_sent_twice_is_named() -> None:
@@ -168,6 +180,9 @@ def test_one_value_cannot_stand_for_two_placeholders() -> None:
     assert compare(recorded, [a, b, a], invented_names()) == []
     assert compare(recorded, [a, a, a], invented_names()) != []
     assert compare(recorded, [a, b, b], invented_names()) != []
+    both = "<document new 1>_x <document new 2>_x"
+    assert compare(both, f"{a} {b}", invented_names()) == []
+    assert compare(both, f"{a} {a}", invented_names()) != []
 
 
 def test_known_placeholder_is_not_bound_by_an_answer() -> None:
@@ -230,6 +245,28 @@ def test_each_kind_matches_its_example_only(kind: str) -> None:
     assert invented_names().render(rule["near_miss"]) == rule["near_miss"]
 
 
+def test_transfer_id_must_have_its_form() -> None:
+    """Its field says what it is, but not every text in that field is one."""
+    names = invented_names()
+    for wrong in ("x", "AbCdEfGhIjKl", "AbCdEfGhIj!", ""):
+        found = compare({"transfer_id": "<token new 1>"}, {"transfer_id": wrong}, names)
+        assert [f.message for f in found] == ["value changed"]
+    good = {"transfer_id": "AbCdEfGhIjK"}
+    assert compare({"transfer_id": "<token new 1>"}, good, names) == []
+
+
+def test_headers_are_compared() -> None:
+    recording = _recording({}) | {"headers": {"retry-after": "5"}}
+    for headers, expected in (
+        ({"retry-after": "5"}, []),
+        ({"retry-after": "6"}, [("headers/retry-after", "value changed")]),
+        ({}, [("headers/retry-after", "field missing")]),
+        ({"retry-after": "5", "x-new": "1"}, [("headers/x-new", "field added")]),
+    ):
+        found = compare_answer(recording, Answer(200, {}, headers), invented_names())
+        assert [(f.path, f.message) for f in found] == expected
+
+
 def test_build_inside_a_longer_number_is_not_replaced() -> None:
     names = invented_names()
     names.bind("build", "release", "3.20.1")
@@ -269,6 +306,7 @@ def _rules(**lists: list[dict[str, str]]) -> Any:
     data = {
         "kinds": dict(RULES.kinds),
         "future_times": [],
+        "ignored_headers": [],
         "varying_numbers": [],
         "unordered": [],
     }

@@ -10,7 +10,7 @@ from typing import Any, Final
 
 import httpx
 
-from tests.replay.comparison import Answer, UnreadableAnswer
+from tests.replay.comparison import RULES, Answer, UnreadableAnswer
 from tests.replay.server import Server
 
 _TOOL_KEYS: Final = frozenset({"mount", "tool", "arguments"})
@@ -74,6 +74,12 @@ def send(server: Server, request: Mapping[str, Any]) -> Answer:
     return read_response(response)
 
 
+def read_headers(response: httpx.Response) -> dict[str, str]:
+    """The headers that are compared. The content type is part of the body instead."""
+    unread = RULES.ignored_headers | {"content-type"}
+    return {name: value for name, value in response.headers.items() if name not in unread}
+
+
 def read_tool_result(response: httpx.Response) -> Answer:
     """Read a tool's answer. A part this check does not compare raises."""
     kind = response.headers.get("content-type")
@@ -92,25 +98,34 @@ def read_tool_result(response: httpx.Response) -> Answer:
         body = json.loads(items[0]["text"])
     except ValueError:
         body = {"text": items[0]["text"]}
-    return Answer("error" if result["isError"] else "ok", body)
+    return Answer("error" if result["isError"] else "ok", body, read_headers(response))
 
 
 def read_response(response: httpx.Response) -> Answer:
     """Read a REST or web-app answer, with its content type unless it is plain JSON."""
+    headers = read_headers(response)
     kind = response.headers.get("content-type", "")
     if kind == "application/json":
-        return Answer(response.status_code, response.json())
+        return Answer(response.status_code, response.json(), headers)
     if kind.startswith("text/event-stream"):
         events: list[Any] = []
-        for line in response.text.replace("\r\n", "\n").split("\n"):
+        ended = True
+        *lines, rest = response.text.replace("\r\n", "\n").split("\n")
+        for line in lines:
             if not line:
+                ended = True
                 continue
             if not line.startswith("data: "):
                 raise UnreadableAnswer(f"an event-stream line is not compared: {line[:80]!r}")
+            if not ended:
+                raise UnreadableAnswer("no blank line between two events of the stream")
             events.append(json.loads(line.removeprefix("data: ")))
-        return Answer(response.status_code, {"content_type": kind, "events": events})
+            ended = False
+        if rest or not ended:
+            raise UnreadableAnswer("the event stream stops in the middle of an event")
+        return Answer(response.status_code, {"content_type": kind, "events": events}, headers)
     if kind.startswith("text/"):
-        return Answer(response.status_code, {"content_type": kind, "text": response.text})
+        return Answer(response.status_code, {"content_type": kind, "text": response.text}, headers)
     content = response.content
     return Answer(
         response.status_code,
@@ -119,4 +134,5 @@ def read_response(response: httpx.Response) -> Answer:
             "bytes": len(content),
             "sha256": hashlib.sha256(content).hexdigest(),
         },
+        headers,
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -15,9 +16,16 @@ from psycopg import sql
 from tests.replay import replay as replay_module
 from tests.replay.client import send
 from tests.replay.comparison import Answer, Finding, Names, compare_answer, outcome
-from tests.replay.known_values import Store, name_store, order_faults, split_whole_seconds
+from tests.replay.known_values import (
+    ReadBack,
+    Store,
+    name_store,
+    order_faults,
+    split_whole_seconds,
+)
 from tests.replay.planted import (
     INDEXED_TOO_EARLY,
+    LINKS_DELETED,
     NEVER_FINAL,
     OTHER_BUILD,
     OTHER_BUILD_IN_ANSWERS,
@@ -25,7 +33,7 @@ from tests.replay.planted import (
     TIMES_AHEAD,
     TIMES_IN_WHOLE_SECONDS,
 )
-from tests.replay.replay import play, replay
+from tests.replay.replay import play, read_sequence, replay
 from tests.replay.server import Server, ServerFault, running_server, this_checkout, version_3
 from tests.replay.vault import VAULT, build_vault, copy_files, name_run
 
@@ -66,6 +74,11 @@ class Captured:
     names: Names
 
 
+def _certain(findings: list[Finding]) -> list[Finding]:
+    """Without times on a whole second, one of which a faultless run may have."""
+    return split_whole_seconds(findings)[0]
+
+
 @pytest.fixture(scope="module")
 def captured() -> Iterator[dict[str, Captured]]:
     """Answers of this checkout, each recorded against the values the run stored."""
@@ -78,13 +91,14 @@ def captured() -> Iterator[dict[str, Captured]]:
     with running_server(this_checkout()) as server:
         for one in play(server, calls, before):
             assert one.answer is not None
-            assert one.stored == []
+            # The writes here are not read back; what they stored is compared directly.
+            assert [f for f in _certain(one.stored) if "read back" not in f.message] == []
             assert outcome("rest", one.answer) == {"succeeded": True}, one.answer
             body = one.names.copy().render(one.answer.body, mint=True)
             name = one.call.partition("_")[2]
             recording = {"operation": name, "status": one.answer.status, "body": body}
             out[name] = Captured(recording, one.answer, one.names.copy())
-    assert before == []
+    assert _certain(before) == []
     yield out
 
 
@@ -134,7 +148,8 @@ WRONG: dict[str, tuple[str, Callable[[Any, Names], None], set[str]]] = {
     ),
     "stored time cut to seconds": (
         "document",
-        _set("indexed_at", to=lambda t: t[:19] + "Z"),
+        # A time that is on a whole second already gets a fraction instead.
+        _set("indexed_at", to=lambda t: t[:19] + ("Z" if "." in t else ".5Z")),
         {"/indexed_at"},
     ),
     "two times swapped": (
@@ -210,7 +225,9 @@ def at_rest() -> Iterator[Server]:
         yield server
 
 
-def _stored_findings(server: Server, statement: str) -> list[tuple[str, str]]:
+def _stored_findings(
+    server: Server, statement: str, *, whole_seconds: bool = False
+) -> list[tuple[str, str]]:
     """Change the run's own database, read what the check says, and change it back."""
     with psycopg.connect(server.dsn) as conn:
         conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(VAULT)))
@@ -222,7 +239,10 @@ def _stored_findings(server: Server, statement: str) -> list[tuple[str, str]]:
         store.documents = {r[0]: f"{r[1]} {r[2] or r[0][:8]}" for r in rows}
         found = name_store(names, store)
         conn.rollback()
-    return [(f.path, f.message) for f in found]
+    return [(f.path, f.message) for f in (found if whole_seconds else _certain(found))]
+
+
+WHOLE_SECOND = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS') || '+00:00'"
 
 
 def _update(column: str, value: str) -> str:
@@ -232,6 +252,19 @@ def _update(column: str, value: str) -> str:
 
 def test_undamaged_store_has_no_finding(at_rest: Server) -> None:
     assert _stored_findings(at_rest, "") == []
+
+
+def test_faultless_time_on_a_whole_second_fails_no_test(at_rest: Server) -> None:
+    """The tests here read one run, so they leave out what only a second run could settle."""
+    next_second = (
+        "to_char(date_trunc('second', updated_at::timestamptz AT TIME ZONE 'UTC') "
+        "+ interval '1 second', 'YYYY-MM-DD\"T\"HH24:MI:SS') || '+00:00'"
+    )
+    time.sleep(1)
+    change = _update("updated_at", next_second)
+    [(_, message)] = _stored_findings(at_rest, change, whole_seconds=True)
+    assert message == "stored time has no fraction of a second"
+    assert _stored_findings(at_rest, change) == []
 
 
 @pytest.mark.parametrize(
@@ -246,8 +279,7 @@ def test_undamaged_store_has_no_finding(at_rest: Server) -> None:
         ),
         (
             "updated_at",
-            "to_char(now() AT TIME ZONE 'UTC' - interval '0 s', 'YYYY-MM-DD\"T\"HH24:MI:SS')"
-            " || '+00:00'",
+            WHOLE_SECOND,
             "stored time has no fraction of a second",
         ),
     ],
@@ -256,7 +288,7 @@ def test_undamaged_store_has_no_finding(at_rest: Server) -> None:
 def test_impossible_stored_time_is_reported(
     column: str, value: str, message: str, at_rest: Server
 ) -> None:
-    found = _stored_findings(at_rest, _update(column, value))
+    found = _stored_findings(at_rest, _update(column, value), whole_seconds=True)
     assert (f"stored documents Opening hours v3.{column}", message) in found
 
 
@@ -302,6 +334,84 @@ def test_database_cannot_confirm_a_wrong_file_hash(at_rest: Server) -> None:
     assert "source_content_hash" in names.by_value[WRONG_HASH.removeprefix("sha256:")]
 
 
+# --- reading back what was stored -------------------------------------------------
+
+
+@pytest.fixture
+def following(at_rest: Server) -> Iterator[tuple[psycopg.Connection[Any], ReadBack, Any]]:
+    """A store to change, what follows it, and the three lists of a vault."""
+    with psycopg.connect(at_rest.dsn) as conn:
+        conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(VAULT)))
+        store = Store(conn, VAULT)
+        store.documents = {r[0]: r[0] for r in conn.execute("SELECT id FROM documents")}
+
+        def lists() -> Any:
+            def rows(query: str) -> list[dict[str, Any]]:
+                cursor = conn.execute(query)  # type: ignore[call-overload]
+                keys = [c.name for c in cursor.description]
+                return [dict(zip(keys, row, strict=True)) for row in cursor]
+
+            return {
+                "documents": rows("SELECT id, title FROM documents"),
+                "links": rows("SELECT id, source_id, target_id, edge_type FROM edges"),
+                "staged": rows("SELECT id, source_id, target_id, edge_type FROM staging_edges"),
+            }
+
+        yield conn, ReadBack(store), lists
+        conn.rollback()
+
+
+def _opening3(conn: psycopg.Connection[Any]) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT id, updated_at FROM documents WHERE title = 'Opening hours' "
+        "AND version_label = 'v3'"
+    ).fetchone()
+    assert row is not None
+    # Spelled as an answer spells it.
+    return {"id": row[0], "updated_at": row[1].replace("+00:00", "Z")}
+
+
+def test_read_back_is_needed_only_after_a_change(following: Any) -> None:
+    _, read_back, _ = following
+    read_back.after("look", {})
+    assert read_back.faults() == []
+
+
+def test_everything_must_be_read_back_after_a_change(following: Any) -> None:
+    conn, read_back, lists = following
+    one = _opening3(conn)
+    conn.execute(_update("title", "'Opening times'"))
+    shown = lists()
+    # A link made when a document changed holds its id and that time, but does not show it.
+    for link in shown["links"]:
+        link["created_at"] = one["updated_at"]
+    everything = [*shown["documents"], *shown["links"], *shown["staged"]]
+    # The changing call's own answer does not count, whatever it shows.
+    read_back.after("rename", [*everything, one])
+    assert len(read_back.faults()) == len(everything) + 1
+    assert all("after rename" in f.message for f in read_back.faults())
+    # An end of a link is not the document.
+    read_back.after("list links", shown["links"])
+    assert len(read_back.faults()) == len(everything) + 1 - len(shown["links"])
+    read_back.after("list staged", shown["staged"])
+    read_back.after("list documents", shown["documents"])
+    assert [f.path for f in read_back.faults()] == [f"stored documents {one['id']}, by itself"]
+    read_back.after("read an old state", one | {"updated_at": "2001-01-01T00:00:00.5Z"})
+    assert len(read_back.faults()) == 1
+    read_back.after("read", one)
+    assert read_back.faults() == []
+    # Another change asks for all of it again.
+    conn.execute("DELETE FROM edges WHERE edge_type = 'supersedes'")
+    conn.execute("DELETE FROM staging_edges")
+    read_back.after("unlink", {})
+    read_back.after("list links", {"edges": [], "note": ""})
+    assert {f.path for f in read_back.faults()} == {
+        *(f"stored documents {d['id']}" for d in shown["documents"]),
+        "stored edges, which is now empty: keep one row in it",
+        "stored staging_edges, which is now empty: keep one row in it",
+    }
+
+
 # --- the order of stored times in version 3 ---------------------------------------
 
 
@@ -325,6 +435,8 @@ def test_document_that_failed_before_indexing_may_keep_its_earlier_time() -> Non
     failed = {"pipeline_status": "failed", "processing_resume_stage": "indexing"}
     assert order_faults(_row(projected_at=late, **failed)) == []
     assert order_faults(_row(indexed_at=None, **failed)) == []
+    # Version 3 sets this one with the first row it writes, and never clears it.
+    assert order_faults(_row(projected_at=None, **failed)) == ["no projected_at"]
     late_indexed = _row(indexed_at="2001-01-01T00:00:09.5+00:00", **failed)
     assert order_faults(late_indexed) == ["indexed_at is later than updated_at"]
 
@@ -412,11 +524,9 @@ def test_server_of_another_build_is_refused() -> None:
 
 def test_answer_naming_another_build_is_reported() -> None:
     found = replay("documents", this_checkout(), planted_fault=OTHER_BUILD_IN_ANSWERS)
-    assert {(f.call, f.path) for f in found} == {
-        ("documents/01_read_chain_rest", "/read_meta/server_build"),
-        ("documents/02_read_chain_mcp", "/read_meta/server_build"),
-        ("documents/05_refuse_duplicate_rest", "/read_meta/server_build"),
-    }
+    named = {c for c, r in read_sequence("documents").items() if "read_meta" in r["body"]}
+    assert {(f.call, f.path) for f in found} == {(c, "/read_meta/server_build") for c in named}
+    assert len(named) >= 3
 
 
 @pytest.mark.parametrize(
@@ -431,6 +541,14 @@ def test_answer_naming_another_build_is_reported() -> None:
 def test_server_that_stores_wrong_times_is_reported(fault: str, message: str) -> None:
     found = replay("documents", this_checkout(), planted_fault=fault)
     assert message in {f.message for f in found}
+
+
+def test_links_deleted_by_a_write_are_reported() -> None:
+    """The write's own answer does not show it; the calls that read back do."""
+    found = replay("documents", this_checkout(), planted_fault=LINKS_DELETED)
+    assert "documents/08_read_back_links" in {f.call for f in found}
+    writes = {"documents/03_store_version_rest", "documents/04_store_request_mcp"}
+    assert not writes & {f.call for f in found}
 
 
 def test_one_time_on_a_whole_second_is_not_a_fault(monkeypatch: pytest.MonkeyPatch) -> None:

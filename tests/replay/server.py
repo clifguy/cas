@@ -190,7 +190,12 @@ class Server:
     def http(self) -> httpx.Client:
         """A client for this server only."""
         if self._http is None:
-            self._http = httpx.Client(base_url=self.address, timeout=90, trust_env=False)
+            # A connection for each request: the server closes one after an internal error,
+            # and the next request must not be sent into it.
+            limits = httpx.Limits(max_keepalive_connections=0)
+            self._http = httpx.Client(
+                base_url=self.address, timeout=90, trust_env=False, limits=limits
+            )
         return self._http
 
     @property

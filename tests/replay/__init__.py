@@ -13,6 +13,16 @@ To add a call:
 2. Run ``python -m tests.replay.record <sequence>``. It runs version 3 and fills in
    the answer. It refuses an outcome other than the one ``expect`` states, and it
    never overwrites an answer.
+3. If the call changes stored data, later calls of the sequence must read it back:
+   every document, link and staged link in a list, and each document that changed by
+   itself. Both the recorder and the check refuse a sequence that does not.
+
+A call that only reads may also go in the middle: give the later files the next
+number and change the same numbers in ``differences.yaml``. No recorded answer
+changes. The recorder refuses an added call that changes what a later one sees.
+
+A value first seen in an answer is named after that call, for example
+``<token new upload 1>``, and a later request may use that name.
 
 ``expect`` is ``{"succeeded": true}``, with ``item_errors`` where single items of a
 successful call fail, or ``{"refused": "<code>"}``.
