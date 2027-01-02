@@ -10,6 +10,7 @@ told something read ``published_text`` instead.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import cache
 from typing import Any
 
@@ -58,6 +59,31 @@ def tool_name_of(fn: object) -> str:
             if registered is fn:
                 return name
     raise LookupError(f"{getattr(fn, '__name__', fn)!r} is not a registered MCP tool")
+
+
+def _arms(schema: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """The alternatives ``schema`` offers, or ``schema`` itself when it offers none."""
+    alternatives = schema.get("anyOf") or schema.get("oneOf")
+    if not alternatives:
+        yield schema
+    for alternative in alternatives or ():
+        yield from _arms(alternative)
+
+
+def _types(schema: dict[str, Any]) -> list[str]:
+    """The JSON types ``schema`` names; ``type`` may be one name or a list of them."""
+    declared = schema.get("type", [])
+    return [declared] if isinstance(declared, str) else declared
+
+
+def list_items(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """The element schema of each alternative of ``schema`` that is a list."""
+    return [arm.get("items", {}) for arm in _arms(schema) if "array" in _types(arm)]
+
+
+def admits(schema: dict[str, Any], json_type: str) -> bool:
+    """Whether a value of ``json_type`` fits ``schema``; one that names no type fits all."""
+    return any(json_type in (_types(arm) or [json_type]) for arm in _arms(schema))
 
 
 def parameter_descriptions(schema: dict[str, Any], prefix: str = "") -> dict[str, str]:

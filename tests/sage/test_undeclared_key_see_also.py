@@ -13,13 +13,12 @@ caller receives, and the REST arm asserts the two surfaces agree.
 
 from __future__ import annotations
 
-import ast
 import json
-from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from mcp.types import TextContent
+from pydantic import create_model
 
 from sage._tool_naming import SERVER_ASSIGNMENT
 from sage.adapters.stubs import (
@@ -31,17 +30,24 @@ from sage.api.errors import key_owners
 from sage.app import create_app
 from sage.config import VaultConfig
 from sage.mcp_server import _vaults as _mcp_vaults
-from sage.mcp_server import mcp
+from sage.mcp_server import build_partitioned_server, mcp
 from sage.models.schemas import (
     BATCH_ITEM_MODELS,
     BulkLinkItem,
     BulkMetadataItem,
     canonical_fields,
 )
+from tests.helpers.loaded_imports import first_arguments_to, functions_in, strings_in
+from tests.helpers.published_tool import admits, list_items, published_tools
+from tests.helpers.tool_calls import (
+    TOOL_MODULES,
+    UNREGISTERED_OBJECT_LISTS,
+    models_named_by,
+    tools_running,
+)
 from tests.sage.conftest import initialize_services_for_test
 
 VAULT_ID = "test_vault"
-ROOT = Path(__file__).resolve().parents[2]
 _DOC = "00000000_absent_document"
 
 
@@ -188,27 +194,73 @@ def test_redirect_never_names_the_refusing_operation():
     ]
 
 
-def test_registry_binds_every_items_tool():
-    """Every batch-item validation in the tool module reads its model from the registry."""
-    tree = ast.parse((ROOT / "sage" / "sage_api_tools.py").read_text())
-    bound = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "_validated_items"
-        ):
-            model = node.args[0]
-            assert (
-                isinstance(model, ast.Subscript)
-                and isinstance(model.value, ast.Name)
-                and model.value.id == "BATCH_ITEM_MODELS"
-                and isinstance(model.slice, ast.Constant)
-            ), ast.unparse(model)
-            bound.append(model.slice.value)
-    assert sorted(bound) == sorted(BATCH_ITEM_MODELS)
+def _object_list_arguments() -> set[tuple[str, str]]:
+    """``(tool, argument)`` for every list-of-objects argument the servers publish."""
+    return {
+        (name, argument)
+        for name, tool in published_tools().items()
+        for argument, schema in tool.parameters.get("properties", {}).items()
+        if any(admits(item, "object") and "enum" not in item for item in list_items(schema))
+    }
+
+
+def test_every_object_list_argument_is_registered_or_named():
+    """A batch tool the registry does not know would refuse without a redirect."""
+    registered = {(operation, "items") for operation in BATCH_ITEM_MODELS}
+    assert _object_list_arguments() == registered | set(UNREGISTERED_OBJECT_LISTS)
     for operation in BATCH_ITEM_MODELS:
         assert operation in SERVER_ASSIGNMENT
+
+
+@pytest.mark.parametrize("operation", sorted(BATCH_ITEM_MODELS))
+async def test_registry_binds_every_items_tool(monkeypatch, operation):
+    """Each batch tool validates its items against the model the registry holds.
+
+    The registry's entry is swapped for one that declares a field of its own.
+    A tool that names the original model directly never lists that field.
+    """
+    marked = create_model(
+        "Marked", __base__=BATCH_ITEM_MODELS[operation], registry_marker=(int | None, None)
+    )
+    monkeypatch.setitem(BATCH_ITEM_MODELS, operation, marked)
+    server = build_partitioned_server(SERVER_ASSIGNMENT[operation])
+    result = await server.call_tool(operation, {"vault_id": VAULT_ID, "items": [{"bogus_key": 1}]})
+    envelope = json.loads(result[0].text)
+    assert envelope["error"] == "undeclared_key", envelope
+    assert "registry_marker" in envelope["detail"]["recognized"], envelope
+
+
+def test_no_tool_code_reaches_past_the_registry():
+    """The registry is the only way to an item model, in every branch.
+
+    A call proves the branch it takes. This reads the rest from loaded code: no
+    function names a registered item model, none hands ``_validated_items``
+    anything but a registry row, and none names a row of a tool other than the
+    one it runs for. A function that several tools share may therefore name no
+    row at all: it looks the row up by the name of the tool it is running for.
+
+    A row looked up by a name that exists only at run time is not judged here,
+    since a builder shared by several tools looks rows up that way. The test
+    above covers such a row in the branch a call takes.
+    """
+    item_models = set(BATCH_ITEM_MODELS.values())
+    named, not_from_registry, foreign = set(), set(), set()
+    for module in TOOL_MODULES:
+        for code in functions_in(module):
+            where = code.co_qualname
+            named |= {(where, m.__name__) for m in models_named_by(code, module) & item_models}
+            not_from_registry |= {
+                (where, str(given.argval))
+                for given in first_arguments_to(code, "_validated_items")
+                if given.argval != "BATCH_ITEM_MODELS"
+            }
+            if "BATCH_ITEM_MODELS" in code.co_names:
+                rows = strings_in(code) & set(BATCH_ITEM_MODELS)
+                runs_for = tools_running().get(code, {None})
+                foreign |= {(where, tool, row) for row in rows for tool in runs_for - {row}}
+    assert named == set()
+    assert not_from_registry == set()
+    assert foreign == set()
 
 
 def test_an_alias_redirects_to_its_canonical_location():

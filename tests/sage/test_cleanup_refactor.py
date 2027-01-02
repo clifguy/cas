@@ -14,6 +14,8 @@ from sage.config import VaultConfig
 from sage.mcp_server import bulk_ingest_document
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
+from tests.helpers.loaded_imports import functions_in, names_imported_by
+from tests.helpers.tool_calls import TOOL_MODULES
 from tests.sage.conftest import initialize_services_for_test
 
 # ---------------------------------------------------------------------------
@@ -235,15 +237,19 @@ class TestModuleLevelImports:
         # If we get here, no ImportError occurred
 
     def test_cln_003_error_classes_at_module_level(self):
-        """Error classes are importable from sage.mcp_server's namespace."""
-        # These should be in the module's import section, not local
-        # We verify by checking the module's source for local imports
-        import inspect
+        """No function in a module that holds tool code imports an error class.
 
-        import sage.mcp_server as m
-
-        source = inspect.getsource(m.get_document)
-        assert "from sage.api.errors import" not in source
+        Read from loaded code, so an import in a branch or a helper counts.
+        """
+        functions = [code for module in TOOL_MODULES for code in functions_in(module)]
+        assert "get_document" in {code.co_name for code in functions}
+        local = {
+            (code.co_qualname, imported.name)
+            for code in functions
+            for imported in names_imported_by(code, "sage")
+            if imported.module == "sage.api.errors"
+        }
+        assert local == set()
 
 
 # ---------------------------------------------------------------------------
