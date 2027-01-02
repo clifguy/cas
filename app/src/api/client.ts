@@ -1,14 +1,20 @@
 // Base fetch helpers for SAGE Core API and application backend.
 // All paths are relative; Vite proxy routes them to the FastAPI backend.
 
+import type { AppErrorResponse, ErrorCode, ErrorResponse } from './types';
+
+// A published code, or one this module gives an answer that carries none.
+type ApiErrorCode = ErrorCode | 'NO_BODY' | `HTTP_${number}`;
+
 export class ApiError extends Error {
-  code: string;
+  // A newer server can send a code outside the type. It matches no comparison.
+  code: ApiErrorCode;
   detail: unknown;
 
   constructor(code: string, message: string, detail?: unknown) {
     super(message);
     this.name = 'ApiError';
-    this.code = code;
+    this.code = code as ApiErrorCode;
     this.detail = detail;
   }
 }
@@ -25,7 +31,7 @@ export class ApiError extends Error {
  */
 export function refusedBeforeStream(err: unknown): boolean {
   if (!(err instanceof ApiError)) return false;
-  const unclear = ['NO_BODY', 'sage_upstream_timeout', 'sage_upstream_unavailable'];
+  const unclear: ApiErrorCode[] = ['NO_BODY', 'sage_upstream_timeout', 'sage_upstream_unavailable'];
   return !unclear.includes(err.code) && !err.code.startsWith('HTTP_5');
 }
 
@@ -38,6 +44,13 @@ export function refusedBeforeStream(err: unknown): boolean {
  */
 export function pathSegment(value: string): string {
   return encodeURIComponent(value);
+}
+
+/** Query parameters as a URL carries them, in the order given. */
+export function queryString(parameters: object): string {
+  return Object.entries(parameters)
+    .map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
+    .join('&');
 }
 
 // --- Session-expiry signal ---------------------------------------------------
@@ -79,7 +92,7 @@ export function notifyAuthRequired(): void {
  * auth_required so an expired session re-gates instead of erroring opaquely.
  */
 async function errorFromResponse(response: Response): Promise<ApiError> {
-  let body: { code?: string; message?: string; detail?: unknown } | undefined;
+  let body: Partial<ErrorResponse | AppErrorResponse> | undefined;
   try {
     body = await response.json();
   } catch {

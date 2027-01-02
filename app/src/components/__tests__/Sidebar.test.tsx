@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import Sidebar from '../Sidebar';
 import { createVault, getDefaultVaultConfig } from '../../api/vaults';
-import type { DefaultVaultConfig, VaultSummary } from '../../api/types';
+import type { VaultSummary } from '../../api/types';
+import type { DefaultVaultConfig } from '../../api/appTypes';
 
 vi.mock('../../api/vaults', () => ({
   createVault: vi.fn(),

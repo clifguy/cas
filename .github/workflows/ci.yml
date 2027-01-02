@@ -87,6 +87,8 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'tests/fixtures/ci_cas_vault_config.yaml'
               - 'docs/fs/sage/examples/edge_vocabulary.example.json'
+              - 'scripts/generate_app_types.py'
+              - 'tests/app/test_app_types_build.py'
             server:
               - 'sage/**'
               - 'docs/fs/**'
@@ -747,6 +749,14 @@ jobs:
       - name: Install app dependencies
         working-directory: app
         run: npm ci
+
+      - name: Check that a renamed contract field fails the client's build
+        # Here because it needs both toolchains: the types are regenerated in
+        # Python and the client is built with Node. The suite's shards have no
+        # Node packages and skip it.
+        env:
+          SAGE_TEST_APP_BUILD: "1"
+        run: .venv/bin/pytest -n 0 tests/app/test_app_types_build.py
 
       # The browsers Playwright downloads depend on the playwright-core version
       # alone, so the cache is keyed on that rather than on the whole lockfile:

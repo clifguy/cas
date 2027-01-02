@@ -59,7 +59,7 @@ The following CI jobs from [`.github/workflows/ci.yml`](../../.github/workflows/
 | `gitleaks` | Secret-scanning over the commits the event introduced. |
 | `eslint` | Frontend eslint (`npm run lint` = `eslint . --max-warnings 0`) over `app/`. |
 | `vitest` | Frontend type-check, production build and unit tests over `app/`. |
-| `playwright-e2e` | Browser tests of the client against a running server. |
+| `playwright-e2e` | Browser tests of the client against a running server, and a check that renaming a published field fails the client's build. |
 | `paths-filter` | The job that decides whether the three `app/` checks run. Required because they are skipped if it fails, and a skipped required check counts as satisfied. |
 | `versions` | The prelude job that reads `versions.json`, and the uv release from `Dockerfile`, and exposes each declared version as a job output. Required because checks above declare `needs: versions`, and a job skipped for a failed dependency counts as satisfied. |
 

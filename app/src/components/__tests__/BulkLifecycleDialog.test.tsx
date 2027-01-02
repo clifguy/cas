@@ -12,7 +12,8 @@ vi.mock('../../api/bulk', () => ({
 import { BulkLifecycleDialog } from '../BulkLifecycleDialog';
 import { getVaultConfig } from '../../api/vaults';
 import { bulkSetLifecycle } from '../../api/bulk';
-import type { BulkLifecycleResponse, VaultConfig } from '../../api/types';
+import type { BulkLifecycleResponse } from '../../api/types';
+import type { VaultConfig } from '../../api/appTypes';
 
 type TransitionSpec = string | { action: string; doc_types: string[] };
 

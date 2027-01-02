@@ -1,22 +1,18 @@
 import { apiGet, pathSegment } from './client';
-import type { ResolutionPolicy } from './types';
+import type { EdgeDefinition, EdgeVocabulary, ResolutionPolicy } from './types';
+
+export type { EdgeDefinition };
 
 // A description is blank when it holds no character outside Unicode
 // White_Space. That is the server's rule; String.prototype.trim() also
 // strips U+FEFF, which the server accepts.
 const NOT_BLANK = /\P{White_Space}/u;
 
-export interface EdgeDefinition {
-  edge_type: string;
-  origin: string;
-  description: string;
-  resolution_policy: ResolutionPolicy;
-  writable: boolean;
-}
+// The policies a new edge can be given anchors for.
+const CREATABLE: ResolutionPolicy[] = ['none', 'transitive_source', 'transitive_target', 'transitive_both'];
 
 export function canCreate(entry?: EdgeDefinition): entry is EdgeDefinition {
-  return entry?.writable === true &&
-    ['none', 'transitive_source', 'transitive_target', 'transitive_both'].includes(entry.resolution_policy);
+  return entry?.writable === true && CREATABLE.includes(entry.resolution_policy);
 }
 
 export function canConfirm(entry?: EdgeDefinition): boolean {
@@ -24,7 +20,7 @@ export function canConfirm(entry?: EdgeDefinition): boolean {
 }
 
 export async function discoverEdges(vaultId: string): Promise<Map<string, EdgeDefinition>> {
-  const { entries } = await apiGet<{ entries: EdgeDefinition[] }>(
+  const { entries } = await apiGet<EdgeVocabulary>(
     `/sage_vaults/${pathSegment(vaultId)}/edge-types`,
   );
   const definitions = new Map<string, EdgeDefinition>();

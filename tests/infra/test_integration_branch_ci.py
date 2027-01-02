@@ -40,6 +40,8 @@ BROWSER_INPUTS: Final[tuple[str, ...]] = (
     ".github/workflows/ci.yml",
     "tests/fixtures/ci_cas_vault_config.yaml",
     "docs/fs/sage/examples/edge_vocabulary.example.json",
+    "scripts/generate_app_types.py",
+    "tests/app/test_app_types_build.py",
 )
 
 _TOKEN: Final[re.Pattern[str]] = re.compile(r"'[^']*'|[A-Za-z_][\w-]*(?:\.[\w-]+)*(?:\(\))?")

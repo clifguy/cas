@@ -15,7 +15,7 @@ import type {
   ReabstractProgressEvent,
   ReabstractSummaryEvent,
 } from '../api/types';
-import { REABSTRACT_FAILURE_OUTCOMES } from '../api/types';
+import { REABSTRACT_FAILURE_OUTCOMES } from '../api/appTypes';
 import { formatBytes } from '../utils/format';
 import {
   startReabstract,

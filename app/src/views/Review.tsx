@@ -5,7 +5,7 @@ import { canConfirm } from '../api/edgeVocabulary';
 import { useState, useEffect, useCallback } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 import type { VaultContext } from '../App';
-import type { PendingMetadata, StagingEdge, UpdateMetadataRequest } from '../api/types';
+import type { BulkMetadataItem, ExtractedField, InvalidParameterErrorDetail, PendingMetadata, StagingEdge } from '../api/types';
 import { listPendingMetadata, listStagingEdges, confirmStagingEdge, dismissStagingEdge } from '../api/review';
 import { updateMetadata } from '../api/documents';
 import { BulkActionBar } from '../components/BulkActionBar';
@@ -177,7 +177,7 @@ function ReviewContent() {
   );
 }
 
-// Tier-1 scalar fields on UpdateMetadataRequest (CAS-ADR-028). Any other key
+// Tier-1 scalar fields on BulkMetadataItem (CAS-ADR-028). Any other key
 // surfaced by the metadata extractor is treated as tier3_metadata.
 const TIER1_SCALAR_FIELDS: ReadonlySet<string> = new Set([
   'title',
@@ -186,7 +186,7 @@ const TIER1_SCALAR_FIELDS: ReadonlySet<string> = new Set([
   'doc_type',
   'authority_scope',
   'document_date',
-]);
+] satisfies (keyof BulkMetadataItem)[]);
 
 // -- Metadata Review --
 
@@ -244,7 +244,7 @@ export function MetadataReview({
       // body root, `tags` becomes a ListFieldPatch.add, anything else becomes
       // a Tier3Patch.set entry. Empty patches are omitted because the backend
       // rejects ListFieldPatch / Tier3Patch carrying no actionable operation.
-      const body: UpdateMetadataRequest = {};
+      const body: Omit<BulkMetadataItem, 'document_id'> = {};
       const tier3Set: Record<string, unknown> = {};
       for (const [field, value] of Object.entries(merged)) {
         if (TIER1_SCALAR_FIELDS.has(field)) {
@@ -404,12 +404,13 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
       setStaging(s => s.filter(e => e.id !== id));
     } catch (err) {
       vocabulary.refresh();
-      const detail = err instanceof ApiError ? err.detail : null;
+      const detail = err instanceof ApiError
+        ? err.detail as Partial<InvalidParameterErrorDetail> | null | undefined
+        : null;
       let msg = err instanceof Error ? err.message : 'Confirm failed';
-      if (detail && typeof detail === 'object' && 'constraint' in detail &&
-          typeof detail.constraint === 'string') {
+      if (typeof detail?.constraint === 'string') {
         msg = detail.constraint;
-        if ('hint' in detail && typeof detail.hint === 'string' && detail.hint.trim()) {
+        if (typeof detail.hint === 'string' && detail.hint.trim()) {
           msg += (/[.!?]$/.test(msg) ? ' ' : '. ') + detail.hint;
         }
       }
@@ -528,7 +529,9 @@ function TabButton({ label, active, onClick }: { label: string; active: boolean;
 }
 
 function SourceBadge({ source }: { source: string }) {
-  const colors: Record<string, string> = { filename: '#1565c0', content: '#2e7d32', default: '#999' };
+  const colors: Record<string, string> = {
+    filename: '#1565c0', content: '#2e7d32', default: '#999',
+  } satisfies Partial<Record<ExtractedField['source'], string>>;
   return (
     <span style={{
       padding: '1px 6px',
