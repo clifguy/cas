@@ -49,9 +49,10 @@ MAY_RETURN = ("UpdateMetadataRequest", "UpdateMetadataResponse")
 
 #: Sections whose rows say under which v4 name a v3 name goes on.
 _RENAMING = ("nouns", "operations", "routes", "schemas", "values")
-#: Sections whose rows are about a name everywhere, so that every published use
-#: of it needs a state. The names in ``moves`` and ``removed`` stay in use
-#: elsewhere.
+#: Sections whose ``name`` is an operation or a schema, which needs a state on
+#: every surface that publishes it. ``_is_field`` tells which rows name an argument
+#: or field instead: it needs a state everywhere too. Only the names in ``moves``,
+#: and those a row lists under ``names``, stay in use elsewhere.
 _WHOLE_NAMES = ("operations", "schemas", "schemas_replaced", "schemas_unused")
 #: What the paths in the table abbreviate.
 _PATH_PARTS = {

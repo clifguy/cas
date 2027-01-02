@@ -442,6 +442,33 @@ def test_wrong_and_missing_places_are_reported(
     assert _check({section: [row]}) == expected
 
 
+def test_implied_places_follow_a_renamed_schema() -> None:
+    """A place that a row implies is looked for under the v4 name of its schema."""
+    at = {"core:Old.gone": "pending", "app:Old.gone": "pending"}
+    table = {
+        "schemas": [{"name": "Old", "use": "New", "at": {"core:Old": "done", "app:Old": "done"}}],
+        "removed": [{"names": ["gone"], "at": at}],
+    }
+    names = {"core:New", "core:New.gone", "app:New", "app:New.gone"}
+    assert problems(table, names, set()) == []
+    del at["app:Old.gone"]
+    assert problems(table, names, set()) == [
+        "app:Old.gone: belongs to a row that gives no state for it"
+    ]
+
+
+@pytest.mark.parametrize("state", ["done", "removed"])
+def test_a_finished_location_may_outlive_what_held_it(state: str) -> None:
+    """The tool around an unpublished key has to be published only while the key is pending."""
+    marked = {"state": "pending", "unpublished": _TEST}
+    table = {"removed": [{"name": "key", "at": {"mcp:old_tool>key": marked}}]}
+    assert problems(table, set(), set()) == [
+        "mcp:old_tool>key: mcp:old_tool is not published, so key cannot be there"
+    ]
+    marked["state"] = state
+    assert problems(table, set(), set()) == []
+
+
 def test_the_committed_table_misses_no_place_of_a_name(table: Table) -> None:
     """Dropping any one place of a name that has several is reported by its location."""
     row = next(
