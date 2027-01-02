@@ -179,6 +179,33 @@ class ExperimentCloud:
                 self.base.assignments.append(copy.deepcopy(self.runtime_grant))
             if access and self.fail == "access-after-create":
                 raise RuntimeError("uncertain access create after actual effect")
+            if phase == "foundation":
+                run = self.plan["run_id"]
+                for key, kind, name in (
+                    (
+                        "resource_group",
+                        "Microsoft.ManagedIdentity/userAssignedIdentities",
+                        "id-perf-" + run,
+                    ),
+                    (
+                        "controller_group",
+                        "Microsoft.Automation/automationAccounts",
+                        self.outputs["automationName"],
+                    ),
+                    (
+                        "controller_group",
+                        "Microsoft.Storage/storageAccounts",
+                        "stperf1234567890123",
+                    ),
+                ):
+                    group = self.base.groups[self.plan[key]]
+                    self.base.resources.setdefault(self.plan[key], []).append(
+                        {
+                            "id": group["id"] + "/providers/" + kind + "/" + name,
+                            "type": kind,
+                            "tags": {"benchmarkRun": run, "expiresAt": self.plan["expires_at"]},
+                        }
+                    )
             if stack:
                 run = self.plan["run_id"]
                 name = "bench-" + run
@@ -222,13 +249,13 @@ class ExperimentCloud:
                     "benchmarkJobName": name,
                     "environmentId": "environment",
                 }
-                self.base.resources[self.plan["resource_group"]] = [
+                self.base.resources[self.plan["resource_group"]].append(
                     {
                         "id": rid,
                         "type": "Microsoft.App/jobs",
                         "tags": {"benchmarkRun": run, "expiresAt": self.plan["expires_at"]},
                     }
-                ]
+                )
             return {"properties": {"outputs": {k: {"value": v} for k, v in self.outputs.items()}}}
         if args[:3] == ("containerapp", "job", "show"):
             return copy.deepcopy(self.job)
@@ -307,7 +334,7 @@ class ExperimentCloud:
                         "parameters": {
                             "SubscriptionId": self.plan["subscription_id"],
                             "TrialGroup": "rg-ingest-perf-prior",
-                            "RunId": "prior",
+                            "RunID": "prior",
                             "ExpiresAt": proof["expires_at"],
                             "Action": "Inspect" if self.fail == "expiry" else "Expire",
                         },
@@ -345,6 +372,14 @@ class ExperimentCloud:
             return response(execution)
         if method in ("PUT", "POST"):
             self.rows[path] = copy.deepcopy(body) if raw is None else raw
+            if path.endswith("/runbooks/expire"):
+                self.base.resources[self.plan["controller_group"]].append(
+                    {
+                        "id": path,
+                        "type": "Microsoft.Automation/automationAccounts/runbooks",
+                        "tags": copy.deepcopy(body["tags"]),
+                    }
+                )
             return response({})
         if path.endswith("/draft/content") or path.endswith("/content"):
             return httpx.Response(
@@ -354,7 +389,15 @@ class ExperimentCloud:
             return response({"properties": {"status": "Completed"}})
         if path.endswith("/runbooks/expire"):
             return response({"properties": {"state": "Published"}})
-        return response(self.rows[path])
+        row = copy.deepcopy(self.rows[path])
+        # Azure Automation keeps a schedule's start to the minute and respells RunId.
+        if "/schedules/" in path:
+            start = datetime.fromisoformat(row["properties"]["startTime"])
+            row["properties"]["startTime"] = start.replace(second=0, microsecond=0).isoformat()
+        if "/jobSchedules/" in path:
+            parameters = row["properties"]["parameters"]
+            parameters["RunID"] = parameters.pop("RunId")
+        return response(row)
 
     def blob(self, method, url, *, params=None, **kwargs):
         import httpx

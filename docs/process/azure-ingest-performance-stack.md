@@ -22,7 +22,10 @@ The workflow retains the controller and does not perform immediate cleanup for
 this rehearsal. Wait for the independent schedule to delete the trial group.
 
 Read back the completed Automation job, its exact `Expire` parameters, published
-script bytes, actual `deleted` output and trial-group absence. A successful
+script bytes, output and trial-group absence. The output must be `deleted` or
+`deletion_accepted_access_ended`. The second means that Azure accepted the deletion
+and then refused the script's next read, because its access ended with the group.
+Only the separate absence check shows that the group is gone. A successful
 `Inspect` job is insufficient. Retain that private evidence before approving the
 next specification. Keep the rehearsal controller until the embedding run has
 verified this evidence; then finish its separately authorized cleanup.
@@ -83,7 +86,9 @@ Use JSON with `schema_version: 1`, `phase: embedding_canary`, a fresh lowercase
   the private `expiry_proof` described above.
 
 Do not provide runtime timestamps. The bootstrap derives them once, and handoff
-preserves the original clock. The one-hour/$5 values are source/runtime ceilings
+preserves the original clock. The expiry is rounded down to a whole minute, because
+Azure Automation keeps a schedule's start only to the minute and the cleanup script
+refuses to delete before the expiry. The one-hour/$5 values are source/runtime ceilings
 and conservative planning allowances, **not live spending authorization or a hard
 Azure budget**. Read current regional quota and retail rates before dispatch;
 the estimate includes bounded controller/storage/probe allowance. Unknown quota,
@@ -160,9 +165,11 @@ results are partial/unknown. Later service/source acceptance remains unresolved.
 
 For an authenticated premeasurement foundation with no dispatched job and no
 compute resource, export may retain a live ownership/inventory snapshot. It does
-not demand nonexistent model evidence. A partial compute deployment or any
-dispatch requires durable cloud export; denied/interrupted export cannot be
-relabelled empty. Empty-foundation cleanup checks its live inventory again.
+not demand nonexistent model evidence. The snapshot may include the run's own
+published cleanup runbook; any other unexpected resource is refused. A partial
+compute deployment or any dispatch requires durable cloud export;
+denied/interrupted export cannot be relabelled empty. Empty-foundation cleanup
+checks its live inventory again.
 
 Every running experiment requires a fresh complete export, encrypted archive and
 its exact export-receipt SHA-256 before immediate cleanup. Starting a later export

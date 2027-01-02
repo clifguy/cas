@@ -42,7 +42,11 @@ $deadline=[DateTimeOffset]::UtcNow.AddMinutes(45)
 while ([DateTimeOffset]::UtcNow -lt $deadline) {
     try { $null=Invoke-Arm "$($root)?api-version=2024-03-01" }
     catch {
-        if ([int]$_.Exception.Response.StatusCode -eq 404) { Write-Output '{"kind":"expiry","outcome":"deleted"}'; return }
+        $status=[int]$_.Exception.Response.StatusCode
+        if ($status -eq 404) { Write-Output '{"kind":"expiry","outcome":"deleted"}'; return }
+        # Access ends with the group that granted it, so Azure may refuse this read
+        # instead. That is not proof of absence; the controller confirms it separately.
+        if ($status -eq 403) { Write-Output '{"kind":"expiry","outcome":"deletion_accepted_access_ended"}'; return }
         throw
     }
     Start-Sleep -Seconds 15
