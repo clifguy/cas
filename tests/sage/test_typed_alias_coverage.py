@@ -124,20 +124,24 @@ from sage.models.schemas import (
     VaultIdStr,
 )
 from tests.helpers.docstring_blocks import error_modes_block as _error_modes_block
+from tests.helpers.docstring_blocks import error_modes_in
 from tests.helpers.loaded_imports import functions_in
-from tests.helpers.published_tool import published_tools
+from tests.helpers.published_tool import admits, list_items, published_tools
 from tests.helpers.tool_calls import (
     ANSWER_MODELS,
     NAMED_NOT_BUILT,
+    OPENS_STORAGE,
     REQUEST_MODELS,
     SAMPLE_CALLS,
     SUPPORT_MODULES,
     SUPPORT_PACKAGES,
     TOOL_MODULES,
+    UNREGISTERED_OBJECT_LISTS,
     built_by,
     call,
     models_named_by,
     models_validated_by,
+    tools_running,
 )
 
 # Modules whose ``BaseModel`` subclasses are governed by this gate.
@@ -580,13 +584,7 @@ def _provoke(validator: Callable) -> str | None:
 
 def _admits_string(schema: dict) -> bool:
     """Whether a published argument takes a string, or a list of them."""
-    arms = schema.get("anyOf") or schema.get("oneOf")
-    if arms:
-        return any(_admits_string(arm) for arm in arms)
-    declared = schema.get("type", "string")
-    if declared == "array":
-        return _admits_string(schema.get("items", {}))
-    return declared == "string"
+    return admits(schema, "string") or any(_admits_string(item) for item in list_items(schema))
 
 
 def _discover_fastmcp_tool_params() -> list[tuple[str, str, type]]:
@@ -612,8 +610,7 @@ def _answer_to_malformed(tool: str, argument: str) -> dict:
     """
     sample = next((c for c in SAMPLE_CALLS[tool] if argument in c), SAMPLE_CALLS[tool][0])
     schema = published_tools()[tool].parameters["properties"][argument]
-    takes_list = any(arm.get("type") == "array" for arm in (schema, *schema.get("anyOf", ())))
-    malformed = ["!!"] if takes_list else "!!"
+    malformed = ["!!"] if list_items(schema) else "!!"
     return call(tool, {**sample, argument: malformed}, vault_exists=False)
 
 
@@ -831,19 +828,22 @@ def test_each_tool_builds_the_request_models_declared_for_it():
 def test_every_model_tool_code_names_is_built_by_a_sample_call():
     """No branch hides a request model from the sample calls.
 
-    Read from loaded code, where every branch is present, and matched with the
-    code that was running when each model was built.
+    Read from loaded code, where every branch that can run is present, and
+    matched with the code that was running when each model was built. A function
+    that several tools share is asked about each of them in turn, so a model one
+    tool builds there does not excuse a branch that builds it for another.
     """
-    built: dict[CodeType, set[type]] = {}
+    built: dict[tuple[CodeType, str | None], set[type]] = {}
     for tool in SAMPLE_CALLS:
         for seen in built_by(tool):
             for code in seen.within:
-                built.setdefault(code, set()).add(seen.model)
+                built.setdefault((code, tool), set()).add(seen.model)
     unbuilt = {
-        (code.co_qualname, model.__name__)
+        (code.co_qualname, tool, model.__name__)
         for module in TOOL_MODULES
         for code in functions_in(module)
-        for model in models_named_by(code, module) - built.get(code, set())
+        for tool in tools_running().get(code, {None})
+        for model in models_named_by(code, module) - built.get((code, tool), set())
     }
     assert unbuilt == set(NAMED_NOT_BUILT)
 
@@ -866,7 +866,15 @@ def test_every_request_model_is_built_by_a_declared_tool_module():
 
 def test_the_declared_tables_excuse_only_what_exists_and_say_why():
     """An exception carries its reason, and names something there is to excuse."""
-    for table in (SUPPORT_MODULES, SUPPORT_PACKAGES, NAMED_NOT_BUILT, ANSWER_MODELS):
+    for table in (
+        SUPPORT_MODULES,
+        SUPPORT_PACKAGES,
+        OPENS_STORAGE,
+        NAMED_NOT_BUILT,
+        ANSWER_MODELS,
+        UNREGISTERED_OBJECT_LISTS,
+        KNOWN_FASTMCP_VIOLATIONS,
+    ):
         assert all(reason.strip() for reason in table.values()), table
     assert set(TOOL_MODULES) & set(SUPPORT_MODULES) == set()
     assert not [m for m in TOOL_MODULES if m.startswith(tuple(SUPPORT_PACKAGES))]
@@ -1226,16 +1234,20 @@ MIN_FASTMCP_TOOL_CODES: int = 60
 def test_fastmcp_tool_docstrings_declare_their_400(tool: str, code: str) -> None:
     """The docstring contract, asserted as a property rather than per tool.
 
+    Read from the description the tool publishes, which is what a caller
+    receives. A tool registered with a description of its own may publish
+    something other than its function's docstring.
+
     The steering document states it for the MCP surface and the sibling gate in
     ``tests/sage/test_openapi_conformance.py`` asserts the same rule for the
     published operations. Both surfaces refuse the same value with the same
     code, and a tool docstring is the only contract an agent choosing that tool
     reads, so a refusal it omits is one the caller learns by provoking it.
     """
-    block = _error_modes_block(published_tools()[tool].fn)
+    block = error_modes_in(published_tools()[tool].description or "")
     assert f"``{code}``" in block, (
         f"{tool} validates a parameter through the alias that "
-        f"raises {code}, but its Error modes: block does not declare it"
+        f"raises {code}, but the Error modes: block it publishes does not declare it"
     )
 
 

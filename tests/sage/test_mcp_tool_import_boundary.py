@@ -8,8 +8,8 @@ The import-linter contract for these modules is module-granular: it sees
 passes it. This gate resolves each imported name to the module that defines
 it and refuses any defined under a forbidden package.
 
-The names come from each module's loaded code, so every branch is covered, and
-so is code under ``TYPE_CHECKING``. Which modules hold tool code is a declared
+The names come from each module's loaded code, so every branch that can run is
+covered, and so is code under ``TYPE_CHECKING``. Which modules hold tool code is a declared
 table, and a tool whose code comes from anywhere else fails here.
 
 It covers names bound by ``from ... import`` statements at any depth,
@@ -27,6 +27,7 @@ import pytest
 from tests.helpers.loaded_imports import module_code, names_imported_by
 from tests.helpers.published_tool import published_tools
 from tests.helpers.tool_calls import (
+    OPENS_STORAGE,
     SAMPLE_CALLS,
     SUPPORT_MODULES,
     SUPPORT_PACKAGES,
@@ -35,14 +36,6 @@ from tests.helpers.tool_calls import (
 )
 
 FORBIDDEN_PACKAGES = ("sage.storage", "sage.adapters", "sage.source_adapters")
-
-#: Support modules whose work is to open storage and adapters, each with why.
-#: Every other support module is held to the rule the tool modules are held to,
-#: so tool code listed as support cannot bring storage in with it.
-OPENS_STORAGE = {
-    "sage.config": "resolves each configured source adapter against the adapter registry",
-    "sage.mcp_init": "builds the storage, embedding and abstraction services at startup",
-}
 
 
 def _defining_module(obj: object, imported_from: str) -> str:

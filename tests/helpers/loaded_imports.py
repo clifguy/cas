@@ -2,8 +2,10 @@
 
 Read from code objects, never by parsing source text. The code comes from the
 loader Python itself imports the module with, so it is the code a server runs.
-Every branch is in it, so an import under ``TYPE_CHECKING``, or a name used in
-a branch no call takes, is found as surely as one at the top of the module.
+Every branch that can run is in it, so an import under ``TYPE_CHECKING``, or a
+name used in a branch no call takes, is found as surely as one at the top of
+the module. Code that can never run is not: Python drops it when it compiles,
+as it does under ``if False:`` or after a ``return``.
 
 Like any import, the loader opens the ``.py`` file only when no compiled copy
 of it is cached.

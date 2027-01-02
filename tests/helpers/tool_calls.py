@@ -6,7 +6,11 @@ below it are stand-ins, so nothing here needs a database, a file or a vault.
 
 A call shows only the branch it takes. The checks therefore pair it with
 ``tests.helpers.loaded_imports``, which reads the code the servers have loaded
-and sees every branch.
+and sees every branch that can run.
+
+A name is matched only to the tools whose sample calls run the function that
+holds it. So a helper that one tool runs and another reaches only from a branch
+no sample call takes is not asked about the second: send that branch a call.
 
 **The tables are declared on purpose.** Each is compared with what is observed,
 so a tool, an argument or a model that is added or stops being seen fails a
@@ -264,6 +268,14 @@ SUPPORT_MODULES: Final[dict[str, str]] = {
     "sage.request_identity": "says who is calling",
 }
 
+#: Support modules whose work is to open storage and adapters. Every other one is
+#: held to the rule the tool modules are held to, so tool code listed as support
+#: cannot bring storage in with it.
+OPENS_STORAGE: Final[dict[str, str]] = {
+    "sage.config": "resolves each configured source adapter against the adapter registry",
+    "sage.mcp_init": "builds the storage, embedding and abstraction services at startup",
+}
+
 #: Packages whose every module is accepted beside ``TOOL_MODULES``.
 SUPPORT_PACKAGES: Final[dict[str, str]] = {
     "sage.models.": "the request and answer models, which hold no tool code",
@@ -303,21 +315,34 @@ ANSWER_MODELS: Final[dict[str, str]] = {
     "ReadMeta": "list_directory builds it from the vault's own configuration fingerprint",
 }
 
-#: ``(function, model)`` where tool code names a model it never builds. Any
-#: other such pair means a branch builds a model no sample call reaches: send
-#: that branch a sample call instead of adding it here.
-NAMED_NOT_BUILT: Final[dict[tuple[str, str], str]] = {
-    ("_config_section", "UpdateVaultConfigRequest"): "reads a field's description from it",
-    ("_discover_param", "DiscoverRequest"): "reads a field's description from it",
-    ("_ingest_param", "IngestRequest"): "reads a field's description from it",
+#: ``(function, tool, model)`` where tool code names a model it does not build
+#: when it runs for that tool. The tool is ``None`` for a function no call runs.
+#:
+#: Any other such entry means a branch builds a model no sample call reaches:
+#: send that branch a sample call instead of adding it here. A function that
+#: serves several tools and names a model only some of them build is reported
+#: for each of the others. Take the model from the tool's own record, or add
+#: the entry and say how that tool's branches are checked.
+NAMED_NOT_BUILT: Final[dict[tuple[str, str | None, str], str]] = {
+    ("_config_section", None, "UpdateVaultConfigRequest"): "reads a field's description from it",
+    ("_discover_param", None, "DiscoverRequest"): "reads a field's description from it",
+    ("_ingest_param", None, "IngestRequest"): "reads a field's description from it",
     (
         "register_sage_tools.<locals>.ingest_document",
+        "ingest_document",
         "IngestPreview",
     ): "tests whether the service answered with one",
     (
         "register_sage_tools.<locals>.ingest_document",
+        "ingest_document",
         "UploadRecipe",
     ): "tests whether the service answered with one",
+}
+
+#: Published arguments that take a list of objects and have no row in
+#: ``BATCH_ITEM_MODELS``.
+UNREGISTERED_OBJECT_LISTS: Final[dict[tuple[str, str], str]] = {
+    ("bulk_ingest_document", "files"): "a file entry has its own field set, in sage.app_tools",
 }
 
 
@@ -472,14 +497,14 @@ def models_validated_by(tool: str) -> frozenset[type[BaseModel]]:
 
 
 @functools.cache
-def modules_run_by(tool: str) -> frozenset[str]:
-    """Every ``sage`` module with code that runs when the sample calls of ``tool`` do."""
+def _ran_for(tool: str) -> frozenset[tuple[str, CodeType]]:
+    """All ``sage`` code that runs when the sample calls of ``tool`` do, by module."""
     _server(SERVER_ASSIGNMENT[tool])  # building a server is not running a tool
-    ran: set[str] = set()
+    ran: set[tuple[str, CodeType]] = set()
 
     def watch(frame: FrameType, event: str, _arg: object) -> None:
         if event == "call":
-            ran.add(frame.f_globals.get("__name__") or "")
+            ran.add((frame.f_globals.get("__name__") or "", frame.f_code))
 
     before = sys.getprofile()
     sys.setprofile(watch)
@@ -487,7 +512,26 @@ def modules_run_by(tool: str) -> frozenset[str]:
         _run_samples(tool)
     finally:
         sys.setprofile(before)
-    return frozenset(name for name in ran if name.split(".")[0] == "sage")
+    return frozenset((name, code) for name, code in ran if name.split(".")[0] == "sage")
+
+
+def modules_run_by(tool: str) -> set[str]:
+    """Every ``sage`` module with code that runs when the sample calls of ``tool`` do."""
+    return {module for module, _code in _ran_for(tool)}
+
+
+@functools.cache
+def tools_running() -> dict[CodeType, set[str]]:
+    """The tools whose sample calls run each piece of code.
+
+    Code shared by several tools is listed for each, so a check can ask what it
+    does for one of them rather than what it does for any.
+    """
+    tools: dict[CodeType, set[str]] = {}
+    for tool in SAMPLE_CALLS:
+        for _module, code in _ran_for(tool):
+            tools.setdefault(code, set()).add(tool)
+    return tools
 
 
 # ---------------------------------------------------------------------------

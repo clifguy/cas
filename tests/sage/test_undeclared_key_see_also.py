@@ -38,8 +38,13 @@ from sage.models.schemas import (
     canonical_fields,
 )
 from tests.helpers.loaded_imports import first_arguments_to, functions_in, strings_in
-from tests.helpers.published_tool import published_tools
-from tests.helpers.tool_calls import TOOL_MODULES, built_by, models_named_by
+from tests.helpers.published_tool import admits, list_items, published_tools
+from tests.helpers.tool_calls import (
+    TOOL_MODULES,
+    UNREGISTERED_OBJECT_LISTS,
+    models_named_by,
+    tools_running,
+)
 from tests.sage.conftest import initialize_services_for_test
 
 VAULT_ID = "test_vault"
@@ -189,27 +194,13 @@ def test_redirect_never_names_the_refusing_operation():
     ]
 
 
-#: Published arguments that take a list of objects and are not in the registry.
-UNREGISTERED_OBJECT_LISTS = {
-    ("bulk_ingest_document", "files"): "a file entry has its own field set, in sage.app_tools",
-}
-
-
-def _admits_object(schema: dict) -> bool:
-    arms = schema.get("anyOf") or schema.get("oneOf")
-    if arms:
-        return any(_admits_object(arm) for arm in arms)
-    return schema.get("type", "object") == "object" and "enum" not in schema
-
-
 def _object_list_arguments() -> set[tuple[str, str]]:
     """``(tool, argument)`` for every list-of-objects argument the servers publish."""
     return {
         (name, argument)
         for name, tool in published_tools().items()
         for argument, schema in tool.parameters.get("properties", {}).items()
-        for arm in (schema, *schema.get("anyOf", ()))
-        if arm.get("type") == "array" and _admits_object(arm.get("items", {}))
+        if any(admits(item, "object") and "enum" not in item for item in list_items(schema))
     }
 
 
@@ -244,17 +235,15 @@ def test_no_tool_code_reaches_past_the_registry():
 
     A call proves the branch it takes. This reads the rest from loaded code: no
     function names a registered item model, none hands ``_validated_items``
-    anything but a registry row, and none names another tool's row.
+    anything but a registry row, and none names a row of a tool other than the
+    one it runs for. A function that several tools share may therefore name no
+    row at all: it looks the row up by the name of the tool it is running for.
 
     A row looked up by a name that exists only at run time is not judged here,
     since a builder shared by several tools looks rows up that way. The test
     above covers such a row in the branch a call takes.
     """
     item_models = set(BATCH_ITEM_MODELS.values())
-    runs = {
-        tool: {code for built in built_by(tool) for code in built.within}
-        for tool in BATCH_ITEM_MODELS
-    }
     named, not_from_registry, foreign = set(), set(), set()
     for module in TOOL_MODULES:
         for code in functions_in(module):
@@ -267,7 +256,8 @@ def test_no_tool_code_reaches_past_the_registry():
             }
             if "BATCH_ITEM_MODELS" in code.co_names:
                 rows = strings_in(code) & set(BATCH_ITEM_MODELS)
-                foreign |= {(where, row) for row in rows if code not in runs[row]}
+                runs_for = tools_running().get(code, {None})
+                foreign |= {(where, tool, row) for row in rows for tool in runs_for - {row}}
     assert named == set()
     assert not_from_registry == set()
     assert foreign == set()

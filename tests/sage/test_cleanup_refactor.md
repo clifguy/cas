@@ -43,7 +43,7 @@ causes a runtime TypeError.
   `import sage.mcp_server` succeeds.
 - No function in a module that holds tool code imports a name from `sage.api.errors`.
   This is read from the modules' loaded code. It covers every tool, every helper beside
-  them and every branch.
+  them and every branch that can run.
 
 **Rationale:** Local imports obscure dependencies and make static analysis harder.
 

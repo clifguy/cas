@@ -966,7 +966,7 @@ _REFUSALS: Final[dict[str, str]] = {
 
 @functools.lru_cache(maxsize=1)
 def _loaded_code() -> tuple[CodeType, ...]:
-    """All code of the packages that refuse, module bodies and every branch included."""
+    """All code of the packages that refuse, module bodies and untaken branches included."""
     return tuple(
         code
         for package in _CODE_RAISING_PACKAGES
