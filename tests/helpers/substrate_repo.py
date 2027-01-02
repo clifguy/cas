@@ -38,6 +38,7 @@ CATALOG: Final[str] = "docs/fs/sage/sage_mcp_tools.catalog.json"
 OTHER_SCHEMA: Final[str] = "docs/fs/sage/other.schema.json"
 RECORD_SCHEMA: Final[str] = "docs/fs/changes/change_record.schema.json"
 RECORDS_DIR: Final[str] = "docs/fs/changes/records"
+MAJOR_RELEASES: Final[str] = "docs/fs/changes/major_releases.yaml"
 
 
 def _spec(title: str, path: str) -> dict[str, Any]:

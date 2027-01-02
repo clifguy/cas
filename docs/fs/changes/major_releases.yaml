@@ -1,0 +1,9 @@
+# Major releases the project owner has declared. See "Declared major release" in README.md.
+- version: 4.0.0
+  replaces: >-
+    The published REST and MCP contract, including the CAS Application's own scan and
+    ingest operations.
+  deprecation_waived: true
+  announced:
+    - The Status section of README.md
+    - The release page of 3.19.0
