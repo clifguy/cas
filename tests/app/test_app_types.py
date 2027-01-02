@@ -118,6 +118,9 @@ def test_a_property_is_optional_exactly_when_it_is_not_required(render: Any) -> 
         ({}, "unknown"),
         ({"type": "object"}, "Record<string, unknown>"),
         ({"type": "object", "additionalProperties": {"type": "integer"}}, "Record<string, number>"),
+        ({"type": "object", "propertyNames": {"enum": ["x"]}}, "Partial<Record<'x', unknown>>"),
+        ({"type": "object", "propertyNames": {"pattern": "^x"}}, "Record<string, unknown>"),
+        ({"type": "string", "not": {"pattern": "x"}}, "string"),
         ({"type": "array", "items": {"type": "string"}}, "string[]"),
         ({"type": "array", "items": {"enum": ["x", "y"]}}, "('x' | 'y')[]"),
         ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "string | null"),
@@ -247,6 +250,63 @@ def test_a_listed_type_may_combine_only_its_own_properties(
         )
     with pytest.raises(generator.UnsupportedSchemaError, match="match nothing: .'Row'"):
         render(**listed, Row=own, Arm=arm)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_object(q={}) | {"additionalProperties": {}}, id="others of any kind"),
+        pytest.param(
+            _object(q={}) | {"additionalProperties": {"type": "string"}}, id="others of one kind"
+        ),
+        pytest.param(
+            _object(q={}) | {"propertyNames": {"enum": ["q"]}}, id="names beside properties"
+        ),
+        pytest.param(_object(("gone",), q={}), id="required but not listed"),
+        pytest.param({"type": "object", "required": ["gone"]}, id="required, none listed"),
+        pytest.param({"properties": {"q": {}}}, id="properties without a type"),
+        pytest.param({"type": "string", "properties": {"q": {}}}, id="properties of a string"),
+        pytest.param({"type": "string", "items": {}}, id="items of a string"),
+        pytest.param({"type": "array", "prefixItems": [{}]}, id="unread keyword"),
+        pytest.param({"type": "string", "nullable": True}, id="older nullable form"),
+        pytest.param({"type": "string", "not": {"const": "x"}}, id="values ruled out"),
+        pytest.param({"$ref": "#/components/schemas/Id", "type": "null"}, id="type beside $ref"),
+        pytest.param({"anyOf": [{"type": "string"}], "type": "null"}, id="type beside anyOf"),
+        pytest.param({"anyOf": [{}], "oneOf": [{}]}, id="anyOf beside oneOf"),
+        pytest.param({"enum": ["x"], "type": ["string", "null"]}, id="type wider than enum"),
+        pytest.param({"enum": ["x"], "type": "integer"}, id="type other than enum"),
+        pytest.param({"const": "x", "type": "integer"}, id="type other than const"),
+        pytest.param({"enum": ["x"], "const": "x"}, id="enum beside const"),
+    ],
+)
+@pytest.mark.parametrize("place", ["property", "component"])
+def test_a_form_that_would_go_unwritten_is_refused(
+    render: Any, place: str, schema: dict[str, Any]
+) -> None:
+    """Ignored, it could change in a specification and leave the generated file the same."""
+    used = schema if place == "property" else _ref("Used")
+    with pytest.raises(generator.UnsupportedSchemaError):
+        render(Row=_object(p=used), Used=schema, Id={"type": "string"})
+
+
+def test_a_nullable_object_is_written_in_place_and_refused_as_a_component(render: Any) -> None:
+    """A property can be ``{ ... } | null``; an interface cannot."""
+    nullable = _object(q={"type": "string"}) | {"type": ["object", "null"]}
+    assert "  p?: {\n    q?: string;\n  } | null;" in render(Row=_object(p=nullable))
+    with pytest.raises(generator.UnsupportedSchemaError, match="Used is not always an object"):
+        render(Row=_object(p=_ref("Used")), Used=nullable)
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [({"type": ["string", "null"]}, "string | null"), ({"enum": ["t3:a"]}, "'t3:a'")],
+)
+def test_a_prefix_is_written_only_for_a_plain_string(
+    render: Any, change: dict[str, Any], expected: str
+) -> None:
+    arm = {"type": "string", "pattern": "^t3:[a-z]+$"}
+    assert "p?: `t3:${string}`;" in render(Row=_object(p={"anyOf": [arm]}))
+    assert f"p?: {expected};" in render(Row=_object(p={"anyOf": [arm | change]}))
 
 
 def _stream(description: str) -> dict[str, Any]:
@@ -454,9 +514,39 @@ def test_every_address_the_client_calls_is_published() -> None:
     assert read > 20
 
 
+def _exports(source: str) -> set[str]:
+    """The names a module exports, refusing an export written in any form but three."""
+    source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+    names = []
+    for statement in re.findall(r"\bexport\b[^\n]*", source):
+        name = re.match(r"export (?:interface|type|const) (\w+)", statement)
+        assert name, f"write this as an interface, type or const: {statement}"
+        names.append(name[1])
+    return set(names)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "export enum Extra { A }",
+        "export class Extra {}",
+        "export type { Document } from './types';",
+        "export declare interface Extra { a: string }",
+        "export * from './types';",
+        "export { Extra };",
+        "export default Extra;",
+        "const a = 1; export enum Extra { A }",
+    ],
+)
+def test_an_export_in_another_form_is_refused(statement: str) -> None:
+    source = APP_TYPES.read_text(encoding="utf-8")
+    with pytest.raises(AssertionError, match="write this as"):
+        _exports(f"{source}\n{statement}\n")
+
+
 def test_the_client_defines_only_the_types_listed() -> None:
     source = APP_TYPES.read_text(encoding="utf-8")
-    exported = set(re.findall(r"^export (?:interface|type|const) (\w+)", source, re.M))
+    exported = _exports(source)
     assert exported == set(CLIENT_TYPES)
     generated = re.findall(r"^export \w+ (\w+)", generator.render(), re.M)
     assert not exported & set(generated)

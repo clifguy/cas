@@ -11,6 +11,8 @@ A change to a specification can need an edit in any of these places:
   component, path or stream is renamed, moved or removed. It stops and names the entry.
 - ``OMITTED_ARMS``, ``OMITTED_PROPERTIES``, ``WIDENED`` and ``OWN_PROPERTIES_ONLY`` in the
   generator, when an exception no longer applies. It stops and names that one too.
+- ``_NOT_WRITTEN`` in the generator, when a schema uses a keyword that only limits values.
+  One that changes a schema's shape needs a rendering instead. It stops and names either.
 - ``app/src/api/appTypes.ts`` and ``CLIENT_TYPES`` in ``test_app_types.py``, when an open
   object the client reads by hand gains a published shape. Nothing stops for this one.
 - ``INGEST_EVENTS`` in ``app/src/api/ingest.ts`` and ``REABSTRACT_EVENTS`` in

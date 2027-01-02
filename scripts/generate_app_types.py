@@ -212,9 +212,60 @@ OWN_PROPERTIES_ONLY: Final[dict[str, str]] = {
 }
 
 # Keywords that add to or vary a schema's properties.
-_COMBINING: Final[frozenset[str]] = frozenset({"$ref", "allOf", "anyOf", "oneOf", "if", "not"})
-# Keywords that make properties depend on a name's pattern or on another property.
-_CONDITIONAL: Final[frozenset[str]] = frozenset({"patternProperties", "dependentSchemas"})
+_COMBINING: Final[frozenset[str]] = frozenset(
+    {"$ref", "allOf", "anyOf", "oneOf", "if", "then", "else", "not"}
+)
+# The keywords each form of schema is written from. The first one present decides the
+# form; a schema with none of them is written from its type.
+_FORMS: Final[dict[str, frozenset[str]]] = {
+    "$ref": frozenset(),
+    "oneOf": frozenset(),
+    "anyOf": frozenset(),
+    "const": frozenset({"type"}),
+    "enum": frozenset({"type"}),
+}
+_TYPE_KEYWORDS: Final[dict[str, frozenset[str]]] = {
+    "object": frozenset({"properties", "required", "additionalProperties", "propertyNames"}),
+    "array": frozenset({"items"}),
+}
+# Keywords that say nothing a TypeScript type could show. Any other keyword a form is not
+# written from is refused, so that no change to a schema's shape goes unnoticed.
+_NOT_WRITTEN: Final[frozenset[str]] = frozenset(
+    {
+        "$schema",
+        "$id",
+        "$defs",
+        "title",
+        "description",
+        "default",
+        "examples",
+        "discriminator",
+        "x-mcp-tool-errors",
+        "format",
+        "pattern",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        "minProperties",
+        "maxProperties",
+    }
+)
+_JSON_TYPES: Final[dict[type, str]] = {
+    str: "string",
+    bool: "boolean",
+    int: "integer",
+    float: "number",
+    type(None): "null",
+}
 _EVENT: Final[re.Pattern[str]] = re.compile(r"components\.schemas\.(\w+)")
 
 
@@ -315,7 +366,9 @@ class _Renderer:
                 if added := self._property_names(parts, address[0]) - schema["properties"].keys():
                     raise UnsupportedSchemaError(f"{name} also combines {sorted(added)}")
                 schema = {key: value for key, value in schema.items() if key not in combined}
-            self._refuse_combined(schema, name)
+            self._refuse_unwritten(schema, name)
+            if schema["type"] != "object":
+                raise UnsupportedSchemaError(f"{name} is not always an object")
             return f"export interface {name} {self._object(schema, address[0], name, '')}"
         return f"export type {name} = {self._shape(schema, address[0], '')};"
 
@@ -330,9 +383,28 @@ class _Renderer:
             names |= self._property_names(node.get(key, []), source)
         return names
 
-    def _refuse_combined(self, schema: dict[str, Any], where: str) -> None:
-        if "properties" in schema and (found := (_COMBINING | _CONDITIONAL) & schema.keys()):
-            raise UnsupportedSchemaError(f"{where} has properties beside {sorted(found)}")
+    def _refuse_unwritten(self, schema: dict[str, Any], where: str) -> None:
+        """Refuse a schema that says more about its shape than would be written."""
+        form = next((key for key in _FORMS if key in schema), "type")
+        kinds = schema.get("type", [])
+        kinds = set(kinds if isinstance(kinds, list) else [kinds])
+        read = {form} | _FORMS.get(form, frozenset())
+        if form == "type":
+            read |= set().union(*(_TYPE_KEYWORDS.get(kind, set()) for kind in kinds))
+        if "not" in schema and _NOT_WRITTEN.issuperset(schema["not"]):
+            read.add("not")  # It rules out some values of the same type.
+        if extra := schema.keys() - _NOT_WRITTEN - read:
+            raise UnsupportedSchemaError(f"{where} has {sorted(extra)} beside {form}")
+        if unlisted := set(schema.get("required", [])) - schema.get("properties", {}).keys():
+            raise UnsupportedSchemaError(f"{where} requires {sorted(unlisted)}, not listed")
+        others = schema.get("additionalProperties")
+        described = "propertyNames" in schema or others not in (None, True, False)
+        if "properties" in schema and described:
+            raise UnsupportedSchemaError(f"{where} lists properties and describes others")
+        if form in ("const", "enum") and kinds:
+            values = schema["enum"] if form == "enum" else [schema["const"]]
+            if {_JSON_TYPES[type(value)] for value in values} != kinds:
+                raise UnsupportedSchemaError(f"{where} has values that are not its {sorted(kinds)}")
 
     def _reference(self, ref: str, source: str, indent: str) -> str:
         file, _, pointer = ref.partition("#")
@@ -357,11 +429,9 @@ class _Renderer:
     def _shape(
         self, schema: dict[str, Any], source: str, indent: str, omit: dict[str, bool] | None = None
     ) -> str:
-        self._refuse_combined(schema, source)
+        self._refuse_unwritten(schema, f"{source}: {str(schema)[:200]}")
         if "$ref" in schema:
             return self._reference(schema["$ref"], source, indent)
-        if "allOf" in schema:
-            raise UnsupportedSchemaError(f"allOf in {source}: {schema}")
         for key in ("oneOf", "anyOf"):
             if key in schema:
                 arms = []
@@ -403,7 +473,10 @@ class _Renderer:
             return self._object(schema, source, None, indent)
         extra = schema.get("additionalProperties", True)
         value = "unknown" if extra is True else self._type(extra, source, indent)
-        return f"Record<string, {value}>"
+        names = self._type(schema.get("propertyNames", {}), source, indent)
+        if names in ("unknown", "string"):
+            return f"Record<string, {value}>"
+        return f"Partial<Record<{names}, {value}>>"
 
     def _object(self, schema: dict[str, Any], source: str, name: str | None, indent: str) -> str:
         inner = indent + "  "
@@ -434,6 +507,8 @@ class _Renderer:
 
 def _prefixed(arm: dict[str, Any]) -> str | None:
     """The template type of a union arm whose pattern fixes a ``word:`` prefix."""
+    if arm.keys() - _NOT_WRITTEN != {"type"} or arm["type"] != "string":
+        return None
     match = re.match(r"\^(\w+:)\[", arm.get("pattern", ""))
     return f"`{match[1]}${{string}}`" if match else None
 

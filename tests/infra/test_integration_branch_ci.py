@@ -143,6 +143,24 @@ def test_main_selection_is_unchanged(event: str, path: str) -> None:
     assert jobs & BROWSER_JOBS == (BROWSER_JOBS if selected else frozenset())
 
 
+def test_the_browser_job_runs_the_rename_test() -> None:
+    """The suite's shards skip this test, so without the step it would run nowhere.
+
+    The job installs the client's packages first, and the setting turns a missing
+    installation into a failure rather than a skip.
+    """
+    job = _load(CI_WORKFLOW)["jobs"]["playwright-e2e"]
+    steps = job["steps"]
+    runs = [step.get("run", "") for step in steps]
+    command = ".venv/bin/pytest -n 0 tests/app/test_app_types_build.py"
+    assert command in runs
+    step = steps[runs.index(command)]
+    assert step["env"] == {"SAGE_TEST_APP_BUILD": "1"}
+    assert not {"if", "continue-on-error"} & step.keys()
+    assert "continue-on-error" not in job
+    assert "npm ci" in runs[: runs.index(command)]
+
+
 @pytest.mark.parametrize(
     ("event", "branch", "expected"),
     [

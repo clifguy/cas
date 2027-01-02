@@ -264,7 +264,7 @@ export interface VaultConfigSections {
   metadata_extraction: Record<string, unknown>;
   edge_type_registry?: Record<string, unknown>;
   edge_inference: Record<string, unknown>;
-  adapter_defaults?: Record<string, {
+  adapter_defaults?: Partial<Record<'markdown' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'email' | 'onenote' | 'teams_chat' | 'structured_data' | 'image' | 'audio' | 'video', {
     discovery_selection?: {
       max_values?: number;
       max_regions?: number;
@@ -295,7 +295,7 @@ export interface VaultConfigSections {
     max_pixels?: number;
     ocr_timeout_seconds?: number;
     [key: string]: unknown;
-  }>;
+  }>>;
   abstraction?: VaultAbstractionConfig;
   retrieval_health?: {
     assertions_file?: string;
