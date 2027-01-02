@@ -1,0 +1,7 @@
+classification: patch
+summary: >-
+  A change record can name the declared major release that carries its change, in
+  major_release, and claim the exemption kind declared-major-release where that release
+  waives deprecation. changes/major_releases.yaml lists the declared releases and
+  changes/major_releases.schema.json defines it. No operation, tool, parameter or
+  response changes.
