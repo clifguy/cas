@@ -1,0 +1,296 @@
+# The version 3 calls that build the invented vault, in order, after it is created from
+# config.yaml. A step that stores a document gives it its name. Every document has a
+# date of its own, so that no list falls back on the random document id.
+
+- step: opening1
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/opening-hours-v1.md
+      created_by: librarian
+      metadata:
+        title: Opening hours
+        version_label: v1
+        project: Reading room
+        doc_type: policy
+        document_date: '2001-03-01'
+
+- step: opening2
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/opening-hours-v2.md
+      created_by: librarian
+      metadata:
+        title: Opening hours
+        version_label: v2
+        project: Reading room
+        doc_type: policy
+        document_date: '2001-03-02'
+      predecessor_id: <document opening1>_opening_hours
+
+- step: opening3
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/opening-hours-v3.md
+      created_by: librarian
+      metadata:
+        title: Opening hours
+        version_label: v3
+        project: Reading room
+        doc_type: policy
+        document_date: '2001-03-03'
+      predecessor_id: <document opening2>_opening_hours
+
+- step: request
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/shelf-request.md
+      created_by: librarian
+      metadata:
+        title: Shelf request
+        doc_type: request
+        document_date: '2001-03-04'
+      tier3_metadata:
+        request_id: REQ-001
+        due: '2001-05-06'
+
+- step: mention
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/shelf-note.md
+      created_by: librarian
+      metadata:
+        title: Shelf note
+        doc_type: policy
+        document_date: '2001-03-05'
+
+- step: lending1
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/lending-v1.md
+      created_by: librarian
+      metadata:
+        title: Lending rules
+        version_label: v1
+        doc_type: policy
+        document_date: '2001-03-06'
+
+- step: lending2
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/lending-v2.md
+      created_by: librarian
+      metadata:
+        title: Lending rules
+        version_label: v2
+        doc_type: policy
+        document_date: '2001-03-07'
+      predecessor_id: <document lending1>_lending_rules
+
+- step: lending3
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/lending-v3.md
+      created_by: librarian
+      metadata:
+        title: Lending rules
+        version_label: v3
+        doc_type: policy
+        document_date: '2001-03-08'
+
+- step: split
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/edges
+    json:
+      items:
+      - source_id: <document lending3>_lending_rules
+        target_id: <document lending1>_lending_rules
+        edge_type: supersedes
+
+- step: drill1
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/fire-drill-v1.md
+      created_by: librarian
+      metadata:
+        title: Fire drill
+        version_label: v1
+        doc_type: policy
+        document_date: '2001-03-09'
+
+- step: drill2
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/fire-drill-v2.md
+      created_by: librarian
+      metadata:
+        title: Fire drill
+        version_label: v2
+        doc_type: policy
+        document_date: '2001-03-10'
+      predecessor_id: <document drill1>_fire_drill
+
+- step: drill1_again
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/lifecycles
+    json:
+      items:
+      - document_id: <document drill1>_fire_drill
+        action: reactivate
+
+- step: menu1
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/cafe-1.md
+      created_by: librarian
+      metadata:
+        title: Cafe menu
+        project: Cafe
+        doc_type: policy
+        document_date: '2001-03-11'
+
+- step: menu2
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/cafe-2.md
+      created_by: librarian
+      metadata:
+        title: Cafe menu
+        project: Cafe
+        doc_type: policy
+        document_date: '2001-03-12'
+
+- step: review
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/2001-02-03_REQ-002_Quiet-Hours_v1.md
+      created_by: librarian
+      metadata:
+        document_date: '2001-03-13'
+      needs_review: true
+
+- step: map
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/old-map.md
+      created_by: librarian
+      metadata:
+        title: Old map
+        doc_type: policy
+        document_date: '2001-03-14'
+
+- step: map_archived
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/lifecycles
+    json:
+      items:
+      - document_id: <document map>_old_map
+        action: archive
+
+- step: roof
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/roof-repair.md
+      created_by: librarian
+      metadata:
+        title: Roof repair
+        doc_type: policy
+        document_date: '2001-03-15'
+
+- step: roof_completed
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/lifecycles
+    json:
+      items:
+      - document_id: <document roof>_roof_repair
+        action: complete
+
+- step: torn
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/torn-page.md
+      created_by: librarian
+      metadata:
+        title: Torn page
+        doc_type: policy
+        document_date: '2001-03-16'
+
+- step: closure1
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/closure-v1.md
+      created_by: librarian
+      metadata:
+        title: Closure notice
+        version_label: v1
+        doc_type: notice
+        document_date: '2001-03-17'
+
+- step: closure2
+  stores: true
+  request:
+    method: POST
+    path: /sage_vaults/harbour_library/documents
+    json:
+      source: <place files>/closure-v2.md
+      created_by: librarian
+      metadata:
+        title: Closure notice
+        version_label: v2
+        doc_type: notice
+        document_date: '2001-03-18'
+      predecessor_id: <document closure1>_closure_notice

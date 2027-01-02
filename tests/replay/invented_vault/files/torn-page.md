@@ -1,0 +1,3 @@
+# Torn page
+
+STAND-IN MODEL: REFUSE

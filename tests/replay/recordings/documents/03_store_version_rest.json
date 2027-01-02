@@ -1,0 +1,90 @@
+{
+  "body": {
+    "document": {
+      "adapter_version": "0.8.0",
+      "created_at": "<time store_version_rest.created_at>Z",
+      "created_by": "Librarian",
+      "doc_type": "policy",
+      "document_date": "2001-04-04",
+      "id": "<document store_version_rest>_opening_hours",
+      "last_modified_by": "Librarian",
+      "lifecycle_status": "active",
+      "metadata_confirmed": true,
+      "pipeline_status": "projection_complete",
+      "processing_coverage": {
+        "abstraction_evidence": {
+          "scope": "unknown"
+        },
+        "attempt": 1,
+        "configurations": {
+          "sha256:<hash configuration 6 of opening1>": {}
+        },
+        "inspection": {
+          "scope": "unknown"
+        },
+        "keyword_indexing": {
+          "scope": "unknown"
+        },
+        "passage_embeddings": {
+          "scope": "unknown"
+        },
+        "projection": {
+          "scope": "unknown"
+        },
+        "source_retention": {
+          "configuration_ref": "sha256:<hash configuration 6 of opening1>",
+          "counts": [
+            {
+              "observed": 43,
+              "represented": 43,
+              "total": 43,
+              "unit": "bytes"
+            }
+          ],
+          "generation": 1,
+          "identity": {
+            "adapter": "markdown:0.8.0",
+            "policy": "coverage-v1",
+            "source_hash": "sha256:<hash file opening-hours-v4.md>",
+            "tokenization": "unknown"
+          },
+          "scope": "complete",
+          "unknown_remainder": false
+        }
+      },
+      "project": "Reading room",
+      "projected_at": "<time store_version_rest.created_at>Z",
+      "source_content_hash": "sha256:<hash file opening-hours-v4.md>",
+      "source_modified_at": "<time file opening-hours-v4.md>Z",
+      "source_path": "imports/opening-hours-v4.md",
+      "source_type": "markdown",
+      "stored_content_hash": "sha256:<hash file opening-hours-v4.md>",
+      "tags": [],
+      "title": "Opening hours",
+      "updated_at": "<time store_version_rest.created_at>Z",
+      "version_label": "v4",
+      "version_token": "1"
+    },
+    "pipeline_status": "projection_complete",
+    "warnings": []
+  },
+  "expect": {
+    "succeeded": true
+  },
+  "operation": "ingest_document",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "json": {
+      "metadata": {
+        "document_date": "2001-04-04",
+        "title": "Opening hours",
+        "version_label": "v4"
+      },
+      "predecessor_id": "<document opening3>_opening_hours",
+      "source": "<place files>/opening-hours-v4.md"
+    },
+    "method": "POST",
+    "path": "/sage_vaults/harbour_library/documents"
+  },
+  "status": 201
+}

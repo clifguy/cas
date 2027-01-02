@@ -1,0 +1,55 @@
+{
+  "body": {
+    "chain": [
+      {
+        "document_date": "2001-03-01",
+        "id": "<document opening1>_opening_hours",
+        "lifecycle_status": "archived",
+        "position": 0,
+        "title": "Opening hours",
+        "version_label": "v1"
+      },
+      {
+        "document_date": "2001-03-02",
+        "id": "<document opening2>_opening_hours",
+        "lifecycle_status": "archived",
+        "position": 1,
+        "title": "Opening hours",
+        "version_label": "v2"
+      },
+      {
+        "document_date": "2001-03-03",
+        "id": "<document opening3>_opening_hours",
+        "lifecycle_status": "active",
+        "position": 2,
+        "title": "Opening hours",
+        "version_label": "v3"
+      }
+    ],
+    "head_id": "<document opening3>_opening_hours",
+    "is_linear": true,
+    "length": 3,
+    "query_position": 2,
+    "read_meta": {
+      "body_present": false,
+      "server_build": "<build full>",
+      "success": true,
+      "vault_config_fingerprint": "sha256:<hash vault settings>"
+    },
+    "tail_id": "<document opening1>_opening_hours",
+    "total_length": 3
+  },
+  "expect": {
+    "succeeded": true
+  },
+  "operation": "chain",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "json": {
+      "document_id": "<document opening3>_opening_hours"
+    },
+    "method": "POST",
+    "path": "/sage_vaults/harbour_library/chain"
+  },
+  "status": 200
+}

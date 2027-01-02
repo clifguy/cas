@@ -1,0 +1,29 @@
+{
+  "body": {
+    "code": "duplicate_content",
+    "detail": {
+      "existing_document_id": "<document store_version_rest>_opening_hours",
+      "matched_hash_field": "source_content_hash",
+      "source_content_hash": "sha256:<hash file opening-hours-v4.md>"
+    },
+    "message": "Duplicate content detected",
+    "read_meta": {
+      "body_present": false,
+      "server_build": "<build full>",
+      "success": false
+    }
+  },
+  "expect": {
+    "refused": "duplicate_content"
+  },
+  "operation": "ingest_document",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "json": {
+      "source": "<place files>/opening-hours-v4.md"
+    },
+    "method": "POST",
+    "path": "/sage_vaults/harbour_library/documents"
+  },
+  "status": 409
+}
