@@ -380,6 +380,68 @@ def test_a_landed_claim_holds_the_declaration(
     assert release_status(repo.root).record_errors == [error]
 
 
+def _edit_landed(repo: SubstrateRepo, landed: dict[str, Any], edited: dict[str, Any]) -> list[str]:
+    """What the gate says of a later change that rewrites an unreleased record."""
+    _land(repo, "withdrawal", **landed)
+    repo.checkout("edit", create=True)
+    repo.add_record("withdrawal", **edited)
+    return _errors(repo)
+
+
+@pytest.mark.parametrize("exemption", [CLAIM, None], ids=["claimed", "unclaimed"])
+def test_a_landed_record_keeps_its_major_release(
+    repo: SubstrateRepo, exemption: str | None
+) -> None:
+    """Without the name, a minor release could publish what only the major may carry."""
+    (error,) = _edit_landed(repo, _claim(exemption=exemption), _claim(major=None, exemption=None))
+
+    assert error.startswith(f"{RECORDS_DIR}/withdrawal.yaml: drops major_release {WAIVED}")
+
+
+@pytest.mark.parametrize(
+    ("landed", "edited"),
+    [
+        (_claim(), {**_claim(), "for_callers": "Reworded."}),
+        (_claim(), _claim(major=NOT_WAIVED, exemption=None)),
+        (ORDINARY_MINOR, {**ORDINARY_MINOR, "major_release": WAIVED}),
+        (ORDINARY_MINOR, {**ORDINARY_MINOR, "for_callers": "Reworded."}),
+    ],
+    ids=["reworded", "moved-to-another-major", "major-added", "ordinary-record"],
+)
+def test_an_unreleased_record_can_still_be_corrected(
+    repo: SubstrateRepo, landed: dict[str, Any], edited: dict[str, Any]
+) -> None:
+    assert _edit_landed(repo, landed, edited) == []
+
+
+def test_an_unreadable_landed_record_can_be_repaired(repo: SubstrateRepo) -> None:
+    repo.checkout("main")
+    repo.write_text(f"{RECORDS_DIR}/withdrawal.yaml", "summary: [unclosed\n")
+    repo.commit("a malformed record lands")
+    repo.checkout("repair", create=True)
+    repo.add_record("withdrawal", **_claim())
+
+    assert _errors(repo) == []
+
+
+def test_the_release_that_carries_a_claim_passes_its_own_check(repo: SubstrateRepo) -> None:
+    """Whether a major has shipped is read from before the change, not from its own tag."""
+    _land(repo, "withdrawal", **_claim())
+    repo.tag_release("4.0", dt.date(2026, 2, 1))
+
+    assert run_check(repo.root, base="main~1", head="v4.0.0").errors == []
+
+
+def test_the_declaration_is_read_from_the_revision_asked_about(repo: SubstrateRepo) -> None:
+    _land(repo, "withdrawal", **_claim())
+    repo.delete(MAJOR_RELEASES)
+
+    assert run_check(repo.root, base="main~1", head="main").errors == []
+    assert release_status(repo.root, "main").record_errors == []
+    (error,) = release_status(repo.root).record_errors
+    assert "does not declare" in error
+
+
 # ---------------------------------------------------------------------------
 # The list
 # ---------------------------------------------------------------------------
@@ -486,12 +548,17 @@ def test_a_carried_record_makes_no_minor_due(repo: SubstrateRepo) -> None:
     assert "minor release due: no" in status.render()
 
 
+@pytest.mark.parametrize("exemption", [CLAIM, None], ids=["claimed", "unclaimed"])
 def test_a_minor_release_stops_before_the_major(
-    repo: SubstrateRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    repo: SubstrateRepo,
+    exemption: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """A change that needs no exemption, such as a capability, is carried all the same."""
     monkeypatch.setattr(source_ci, "evidence", lambda repository, commit: "CI passed on main")
     earlier = _land(repo, "things-carry-a-size", **ORDINARY_MINOR)
-    _land(repo, "withdrawal", **_claim())
+    _land(repo, "withdrawal", **_claim(exemption=exemption))
     origin = repo.root.parent / "owner" / "name.git"
     repo.git("init", "-q", "--bare", "-b", "main", str(origin))
     repo.git("remote", "add", "origin", str(origin))

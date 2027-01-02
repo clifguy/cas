@@ -241,14 +241,28 @@ The gate refuses an unreleased record that:
   release it names.
 
 It holds every unreleased record to these, so a declaration or its waiver cannot
-be withdrawn while a record relies on it.
+be withdrawn while a record relies on it. An unreleased record can still be
+corrected, and may name another declared major release, but once it has landed
+naming one the gate refuses an edit that stops it naming any.
 
-Two withdrawals are reported but not held, so their author claims the exemption
-without being made to, and review checks it:
+The gate does not make every breaking change name the release. It demands an
+exemption, or an earlier deprecation, only for the finding kinds in
+`DEPRECATION_REQUIRED_KINDS` in `scripts/contract_diff.py`: removals, new
+requirements, narrowed inputs and changed defaults. Any other caller adaptation
+passes with a `minor` record that names no release, whether the comparison reports
+it or cannot see it. Its author names the release and claims the exemption without
+being made to, and review checks that. Examples the comparison reports but does not
+hold:
 
-- an error code an MCP tool no longer publishes;
-- a REST error code replaced by another in the same union while the old code's
-  schema stays in the specification unused.
+- an error code an MCP tool no longer publishes (`error-code-removed`);
+- a response or other reference pointed at a schema of a different shape, even one
+  that lacks fields the old one had (`ref-retargeted`). A REST error code replaced
+  by another in the same union is one of these, while the old code's schema stays
+  in the specification;
+- a schema replaced by one that is not comparable, such as `true`
+  (`schema-changed`);
+- a renamed operation id (`operation-id-changed`);
+- changed security requirements (`security-changed`).
 
 ## What a change may not do
 

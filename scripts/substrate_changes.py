@@ -29,7 +29,8 @@ once a release tag's tree contains it. This script is that machinery:
     be declared in ``docs/fs/changes/major_releases.yaml`` and not yet released,
     and the ``declared-major-release`` exemption needs its declaration to waive
     deprecation. Every unreleased record is held to this, not only an added one,
-    so a declaration cannot be withdrawn while a record relies on it.
+    so a declaration cannot be withdrawn while a record relies on it. A landed
+    record that names a major release goes on naming one.
 
 ``status``
     What is waiting to be released: the unreleased records, whether a minor
@@ -376,6 +377,14 @@ def _load_records(tree: _Tree) -> tuple[dict[str, Any], list[str]]:
     return records, errors
 
 
+def _readable_record(tree: _Tree, rel: str) -> Any:
+    """A record as a tree holds it, or ``None`` where it is not YAML."""
+    try:
+        return _load_yaml(tree, rel)
+    except yaml.YAMLError:
+        return None
+
+
 def _load_major_releases(tree: _Tree) -> tuple[dict[str, Any], list[str]]:
     """The declared major releases in a tree, by version, and what makes the list invalid."""
     try:
@@ -608,6 +617,13 @@ def run_check(
             result.errors.append(f"{path}: a change record is never deleted")
         elif Path(path).name in base_released:
             result.errors.append(f"{path}: a released change record is never edited")
+        elif status == "M" and Path(path).name in head_records:
+            carrier = _carrying_major(_readable_record(base_tree, path))
+            if carrier and _carrying_major(head_records[Path(path).name]) is None:
+                result.errors.append(
+                    f"{path}: drops major_release {carrier}; a landed change stays with a "
+                    "declared major release, or a minor release could publish it"
+                )
 
     for path, status in sorted(changed.items()):
         if path == MAJOR_RELEASES:
