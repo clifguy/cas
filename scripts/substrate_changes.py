@@ -44,12 +44,13 @@ later tag a clone has not fetched cannot be seen from inside it.
 
 **The base of a comparison.** ``check`` compares a change against its merge base
 with the base revision, so the records and findings it reports are the change's
-own. ``status`` and ``release`` compare against the last release tag, because
+own. Given no base revision, it uses the branch the change was cut from, ``main``
+or ``v4``. ``status`` and ``release`` compare against the last release tag, because
 what they report is everything the next release publishes.
 
 Usage::
 
-    python -m scripts.substrate_changes check                    # working tree vs origin/main
+    python -m scripts.substrate_changes check                    # working tree vs its own branch
     python -m scripts.substrate_changes check --base REF --head REF
     python -m scripts.substrate_changes check --format json
     python -m scripts.substrate_changes status
@@ -106,6 +107,8 @@ _RECORD_NAME: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.y
 RELEASE_TAG_MATCH: Final[str] = "v*.*.0"
 _RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v(\d+)\.(\d+)\.0")
 DEFAULT_BRANCH: Final[str] = "main"
+# The branch a large version is assembled on before it reaches the default branch.
+INTEGRATION_BRANCH: Final[str] = "v4"
 CATEGORY_ORDER: Final[tuple[str, ...]] = ("capability", "caller-adaptation", "operator-adaptation")
 
 # CAS-ADR-008 clause 8 binds the adaptations released after the production
@@ -417,11 +420,25 @@ class CheckResult:
         return "\n".join(lines)
 
 
-def _default_base(root: Path) -> str:
-    for candidate in ("origin/main", "main"):
-        if _git_ok(root, "rev-parse", "-q", "--verify", f"{candidate}^{{commit}}"):
+def _default_base(root: Path, head: str) -> str:
+    """The branch ``head`` was cut from: the one whose merge base with it is nearest."""
+    merge_bases: dict[str, str] = {}
+    for branch in (DEFAULT_BRANCH, INTEGRATION_BRANCH):
+        for candidate in (f"origin/{branch}", branch):
+            if _git_ok(root, "rev-parse", "-q", "--verify", f"{candidate}^{{commit}}"):
+                merge_bases[candidate] = _git(root, "merge-base", candidate, head).strip()
+                break
+    if not merge_bases:
+        raise GitError(
+            f"no base revision given and neither {DEFAULT_BRANCH} nor {INTEGRATION_BRANCH} exists"
+        )
+    for candidate, commit in merge_bases.items():
+        if all(
+            _git_ok(root, "merge-base", "--is-ancestor", other, commit)
+            for other in merge_bases.values()
+        ):
             return candidate
-    raise GitError("no base revision given and neither origin/main nor main exists")
+    raise GitError(f"{head} has commits of both {' and '.join(merge_bases)}; pass --base")
 
 
 def _changed_paths(root: Path, base: str, head: str | None) -> dict[str, str]:
@@ -455,7 +472,8 @@ def run_check(
     open on the release date.
     """
     root = Path(repo_root)
-    base_commit = _git(root, "merge-base", base or _default_base(root), head or "HEAD").strip()
+    revision = head or "HEAD"
+    base_commit = _git(root, "merge-base", base or _default_base(root, revision), revision).strip()
     result = CheckResult(base=base_commit)
     base_tree, head_tree = _tree(root, base_commit), _tree(root, head)
 

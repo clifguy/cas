@@ -20,7 +20,7 @@ on:
       - 'requirements/security/pip-audit/**'
       - '.github/workflows/dependency-audit.yml'
   push:
-    branches: [main]
+    branches: [main, v4]
     paths:
       - 'uv.lock'
       - 'app/package-lock.json'

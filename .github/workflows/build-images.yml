@@ -6,6 +6,7 @@ name: build-images
 # this workflow with push enabled. It publishes the version and short SHA tag
 # plus latest to the tenant registry. Rollback skips this build. Recovery
 # preparation can build the reviewed earlier source in a separate job.
+# A call that pushes is refused unless the calling run is on `main`.
 #
 # The infra workflow's dispatch job checks that CI tested the commit first.
 # The reusable build runs its own scans and verification.
@@ -152,6 +153,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
+      - name: Require main to push images
+        if: inputs.push
+        run: test "$GITHUB_REF" = refs/heads/main
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

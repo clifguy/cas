@@ -52,8 +52,10 @@ classify minor; the owner can downgrade.
 ## The contract comparison
 
 `python -m scripts.substrate_changes check` runs the gate locally. It compares
-the working tree with its merge base on `origin/main`; pass `--base` and
-`--head` for a commit range. CI runs it on every pull request.
+the working tree with its merge base on the branch the change was cut from,
+`origin/main` or `origin/v4`, whichever is nearer; pass `--base` and `--head`
+for a commit range. Pass `--base origin/main` to check `v4` itself for `main`,
+or when the branch holds new commits of both. CI runs it on every pull request.
 
 The check compares both OpenAPI specifications and the MCP catalog. If it finds
 an added operation, tool, parameter, accepted value, or response field, or a

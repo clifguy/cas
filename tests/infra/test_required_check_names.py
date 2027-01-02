@@ -26,7 +26,8 @@ CI_WORKFLOW = "ci.yml"
 # Events whose check runs land on a pull request's head commit, where the
 # required contexts are evaluated. A push lands there too whenever the pushed
 # branch is a pull request's head branch, so a push trigger counts unless its
-# branch filter admits only protected branches, which are never a head branch.
+# branch filter admits only `main`, which is never a head branch. `v4` is protected
+# too, but it is itself the head of the pull request that brings it into `main`.
 PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group"})
 PROTECTED_BRANCHES = frozenset({"main"})
 
@@ -99,6 +100,7 @@ def _pr_workflows() -> list[Path]:
 def test_push_restricted_to_protected_branches_is_exempt() -> None:
     assert not _push_reaches_pull_requests({"branches": ["main"]})
     assert _push_reaches_pull_requests(None)
+    assert _push_reaches_pull_requests({"branches": ["main", "v4"]})
     assert _push_reaches_pull_requests({"branches": ["main", "release/*"]})
     assert _push_reaches_pull_requests({"branches-ignore": ["gh-pages"]})
     assert _push_reaches_pull_requests({"tags": ["v*"]})

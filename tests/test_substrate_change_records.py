@@ -523,6 +523,70 @@ def test_a_tag_older_than_the_closed_history_is_an_error(tmp_path: Path) -> None
 
 
 # ---------------------------------------------------------------------------
+# The base used when none is given
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def two_branches(tmp_path: Path) -> SubstrateRepo:
+    """``v4`` cut from ``main``, then one recorded contract change landed on each."""
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.git("branch", "v4")
+    repo.edit_yaml(APP_SPEC, lambda s: s["info"].__setitem__("description", "Reworded."))
+    repo.add_record("landed-on-main", **PATCH)
+    repo.commit("a change lands on main")
+    repo.checkout("v4")
+    repo.edit_yaml(CORE_SPEC, _reword)
+    repo.add_record("landed-on-v4", **PATCH)
+    repo.commit("a change lands on v4")
+    return repo
+
+
+@pytest.mark.parametrize("remote_only", [False, True], ids=["local-branches", "origin-only"])
+@pytest.mark.parametrize("branch", ["main", "v4"])
+def test_the_default_base_is_the_branch_the_change_came_from(
+    two_branches: SubstrateRepo, branch: str, remote_only: bool
+) -> None:
+    repo = two_branches
+    fork = repo.rev(branch)
+    repo.checkout("elsewhere", create=True, start="main" if branch == "v4" else "v4")
+    repo.checkout("feature", create=True, start=branch)
+    if remote_only:
+        for name in ("main", "v4"):
+            repo.git("update-ref", f"refs/remotes/origin/{name}", name)
+            repo.git("branch", "-D", name)
+    repo.edit_yaml(CORE_SPEC, _add_property)
+    repo.add_record("things-carry-a-size", **MINOR_CAPABILITY)
+    repo.commit("feature work")
+
+    checked_out = run_check(repo.root)
+    repo.checkout("elsewhere")
+    named = run_check(repo.root, head="feature")
+
+    for result in (checked_out, named):
+        assert result.base == fork
+        assert result.errors == []
+        assert result.records_added == [f"{RECORDS_DIR}/things-carry-a-size.yaml"]
+
+
+def test_a_branch_holding_new_commits_of_both_needs_an_explicit_base(
+    two_branches: SubstrateRepo,
+) -> None:
+    """Neither branch's base would leave out the other's landed changes."""
+    repo = two_branches
+    repo.checkout("both", create=True, start="v4")
+    repo.git("merge", "-q", "--no-edit", "main")
+
+    with pytest.raises(GitError, match="--base"):
+        run_check(repo.root)
+
+    result = run_check(repo.root, base="main")
+    assert result.base == repo.rev("main")
+    assert result.errors == []
+    assert result.records_added == [f"{RECORDS_DIR}/landed-on-v4.yaml"]
+
+
+# ---------------------------------------------------------------------------
 # Working tree, commit range, and the machine-readable report
 # ---------------------------------------------------------------------------
 
