@@ -1083,11 +1083,9 @@ def register_sage_tools(
         - ``vault_source_store_unavailable`` (503): retryable.
         """
         try:
-            # Validate each id-bearing parameter by its literal name (so the
-            # typed-alias gate in tests/sage/test_typed_alias_coverage.py sees
-            # a _DOCUMENT_ID_ADAPTER.validate_python(<param>) call for each),
-            # then resolve the alias to one value, then raise the
-            # ambiguous/missing errors before any service call.
+            # Validate each id-bearing parameter on its own, then resolve the
+            # alias to one value, then raise the ambiguous/missing errors
+            # before any service call.
             if document_id is not None:
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if doc_id is not None:
@@ -1523,14 +1521,10 @@ def register_sage_tools(
         - ``tbd_policy_edge`` (400)
         """
         try:
-            # Validate each id-bearing parameter by its literal
-            # name (so the typed-alias conformance gate in
-            # tests/sage/test_typed_alias_coverage.py sees a
-            # _DOCUMENT_ID_ADAPTER.validate_python(<param>) call for
-            # each), then resolve the alias to a single value, then
-            # surface the tool-specific ambiguous/missing errors before
-            # any service call so callers don't see a downstream
-            # document_not_found for an empty input.
+            # Validate each id-bearing parameter on its own, then resolve
+            # the alias to a single value, then surface the tool-specific
+            # ambiguous/missing errors before any service call so callers
+            # don't see a downstream document_not_found for an empty input.
             if start_id is not None:
                 start_id = _DOCUMENT_ID_ADAPTER.validate_python(start_id)
             if document_id is not None:
@@ -1627,9 +1621,9 @@ def register_sage_tools(
         - ``undeclared_edge_type`` (400)
         """
         try:
-            # See get_document: validate each id param by literal name for the
-            # typed-alias gate, then resolve the alias and surface the
-            # ambiguous/missing errors before any service call.
+            # See get_document: validate each id param on its own, then resolve
+            # the alias and surface the ambiguous/missing errors before any
+            # service call.
             if document_id is not None:
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if doc_id is not None:
@@ -1870,9 +1864,9 @@ def register_sage_tools(
         - ``write_path_invalid`` (400)
         """
         try:
-            # See get_document: validate each id param by literal name for the
-            # typed-alias gate, then resolve the alias and surface the
-            # ambiguous/missing errors before any service call.
+            # See get_document: validate each id param on its own, then resolve
+            # the alias and surface the ambiguous/missing errors before any
+            # service call.
             if document_id is not None:
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if doc_id is not None:
@@ -1943,9 +1937,9 @@ def register_sage_tools(
         - ``invalid_document_id`` (400)
         """
         try:
-            # See get_document: validate each id param by literal name for the
-            # typed-alias gate, then resolve the alias and surface the
-            # ambiguous/missing errors before any service call.
+            # See get_document: validate each id param on its own, then resolve
+            # the alias and surface the ambiguous/missing errors before any
+            # service call.
             if document_id is not None:
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if doc_id is not None:
@@ -2003,9 +1997,9 @@ def register_sage_tools(
         - ``invalid_document_id`` (400)
         """
         try:
-            # See get_document: validate each id param by literal name for the
-            # typed-alias gate, then resolve the alias and surface the
-            # ambiguous/missing errors before any service call.
+            # See get_document: validate each id param on its own, then resolve
+            # the alias and surface the ambiguous/missing errors before any
+            # service call.
             if document_id is not None:
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if doc_id is not None:

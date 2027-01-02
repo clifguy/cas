@@ -26,11 +26,13 @@ field by field.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from mcp.types import TextContent
+from pydantic import BaseModel
 
 from sage.adapters.stubs import (
     StubAbstractionProvider,
@@ -42,7 +44,9 @@ from sage.config import VaultConfig
 from sage.mcp_server import _vaults as _mcp_vaults
 from sage.mcp_server import mcp
 from sage.models.schemas import BulkLifecycleItem, canonical_fields, field_aliases
+from tests.helpers.tool_calls import SAMPLE_CALLS, models_validated, models_validated_by
 from tests.sage.conftest import initialize_services_for_test
+from tests.sage.test_rest_request_strictness_conformance import _models_in
 
 VAULT_ID = "test_vault"
 
@@ -634,150 +638,85 @@ async def test_top_level_field_inside_metadata_parity_between_surfaces(vault_ser
 # ---------------------------------------------------------------------------
 
 
-def _constructed_schema_name(node) -> str | None:
-    """The schema name a call builds a model from, or ``None``.
-
-    Both spellings a tool body uses count: ``Model(...)`` and
-    ``Model.model_validate(...)``. Reading only the first was a way for the
-    walk to answer "nothing to check" about a tool that does validate a
-    model -- a silent pass under a docstring promising the opposite, which is
-    the shape this gate exists to catch rather than to have.
-    """
-    import ast
-
-    if not isinstance(node, ast.Call):
-        return None
-    if isinstance(node.func, ast.Name):
-        return node.func.id
-    if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-        return node.func.value.id
-    return None
+def _strict_nested(model: type[BaseModel]) -> set[type[BaseModel]]:
+    """Every model below ``model`` that refuses undeclared keys."""
+    return {
+        nested
+        for nested in _models_in(model) - {model}
+        if nested.model_config.get("extra") == "forbid"
+    }
 
 
-def test_the_derivation_reads_both_construction_spellings():
-    """A model validated rather than constructed is still derived.
-
-    Exercised on synthetic source, because the repository uses one of the two
-    spellings at every site that matters: a test reading only real source
-    passes against a walk that handles only that spelling, which is the gap.
-
-    Run through ``_tools_in_source`` -- the walk the real derivation calls --
-    rather than through the name helper it uses. Asserting the helper leaves
-    the walk free to ignore what the helper returns, and a test that cannot
-    go red while the walk is wrong is the shape this gate exists to catch.
-    """
-    derived = _tools_in_source(
-        "@mcp.tool()\n"
-        "async def constructs():\n"
-        "    return IngestRequest(source='x')\n"
-        "\n"
-        "@mcp.tool()\n"
-        "async def validates():\n"
-        "    return IngestRequest.model_validate({})\n"
-    )
-
-    from sage.models import schemas
-
-    assert derived == {
-        "constructs": schemas.IngestRequest,
-        "validates": schemas.IngestRequest,
-    }, derived
+def _nesting_models(observed: dict[str, set[type[BaseModel]]]) -> dict[str, set[type[BaseModel]]]:
+    """The observed models that nest a strict one, for each tool that has any."""
+    nesting = {
+        tool: {model for model in models if _strict_nested(model)}
+        for tool, models in observed.items()
+    }
+    return {tool: models for tool, models in nesting.items() if models}
 
 
-def _tools_in_source(source: str) -> dict[str, type]:
-    """The tools one module's source declares that build a nesting model.
-
-    Split out so the walk itself can be exercised on source written for the
-    purpose. Kept separate from the module list above for no other reason.
-    """
-    import ast
-    import types
-    import typing
-
-    from pydantic import BaseModel
-
-    from sage.models import schemas
-
-    def strict_nested(model: type[BaseModel]) -> set[type[BaseModel]]:
-        seen: set[type[BaseModel]] = set()
-        out: set[type[BaseModel]] = set()
-
-        def walk(current: type[BaseModel]) -> None:
-            for field in current.model_fields.values():
-                pending = [field.annotation]
-                while pending:
-                    item = pending.pop()
-                    if isinstance(item, type) and issubclass(item, BaseModel):
-                        if item in seen:
-                            continue
-                        seen.add(item)
-                        out.add(item)
-                        walk(item)
-                        continue
-                    if isinstance(item, types.UnionType) or typing.get_origin(item) is not None:
-                        pending.extend(typing.get_args(item))
-
-        walk(model)
-        return {
-            m
-            for m in out
-            if m.model_config.get("extra") == "forbid" and m is not schemas.RetrievalFilters
-        }
-
-    found: dict[str, type] = {}
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.AsyncFunctionDef):
-            continue
-        if not any(
-            isinstance(dec, ast.Call)
-            and isinstance(dec.func, ast.Attribute)
-            and dec.func.attr == "tool"
-            for dec in node.decorator_list
-        ):
-            continue
-        for inner in ast.walk(node):
-            name = _constructed_schema_name(inner)
-            if name is None:
-                continue
-            model = getattr(schemas, name, None)
-            if isinstance(model, type) and issubclass(model, BaseModel) and strict_nested(model):
-                found[node.name] = model
-    return found
-
-
-def _tools_building_a_nesting_model() -> dict[str, type]:
-    """Each MCP tool whose body builds a request model nesting a strict model.
+def _tool_nested_pairs() -> set[tuple[str, str]]:
+    """Every ``(tool, nested strict model)`` the running tools reach.
 
     The argument boundary is held flat by its own gate, so a tool's arguments
-    never nest a model. The models do, and a tool builds one in its own body --
-    which is where the refusal has to be handed the model the request was
-    validated against. A tool that skips that step looks identical from outside
-    until a caller sends a nested key, and one of them shipped a docstring
-    promising the refusal it did not produce.
+    never nest a model. The request a tool builds from them does, and that is
+    where the refusal has to be handed the model the request was validated
+    against. Each tool's sample calls are run and the models it builds are
+    seen as they are built, wherever the code that builds them lives. A model
+    built only in a branch no sample call takes is reported by
+    ``test_every_model_tool_code_names_is_built_by_a_sample_call``.
 
-    Derived by reading each tool module rather than listed, so a tool added
-    later arrives here on its own. Models whose undeclared key another rule
-    answers first are excluded by ``_SHADOWED_NESTINGS``, which states the
-    rule that reaches the key instead.
-
-    Two limits of the reading, stated because a derivation that looks total
-    and is not is worse than a list. It matches a model constructed or
-    validated *inside* the tool body; a tool that delegates the construction
-    to a helper is not followed into it, and would be derived as building
-    nothing. And the multipart batch operation binds its envelope as a form
-    field rather than a body model, so it is reached through the conformance
-    module's own map rather than through this walk. Neither is a live gap --
-    every tool builds its model inline today, and the batch operation carries
-    its own endpoint tests -- and both would need a call-graph walk rather
-    than a syntactic one to close.
+    The multipart batch operation binds its envelope as a form field rather
+    than a body model, so it is reached through the conformance module's own
+    map and carries its own endpoint tests.
     """
-    from pathlib import Path as _Path
+    nesting = _nesting_models({name: models_validated_by(name) for name in SAMPLE_CALLS})
+    return {
+        (tool, nested.__name__)
+        for tool, models in nesting.items()
+        for model in models
+        for nested in _strict_nested(model)
+        if nested.__name__ not in _SHADOWED_NESTINGS
+    }
 
-    repo_root = _Path(__file__).resolve().parents[2]
-    found: dict[str, type] = {}
-    for module_path in ("sage/sage_api_tools.py", "sage/app_tools.py"):
-        found |= _tools_in_source((repo_root / module_path).read_text())
-    return found
+
+def test_the_probes_are_exactly_the_observed_pairs():
+    """A new pair needs a probe, and a tool that stops being seen leaves one over."""
+    assert _TOOL_NESTED_PAIRS == set(_NESTED_KEY_PROBES)
+
+
+def test_the_derivation_sees_both_construction_spellings():
+    """A model validated rather than constructed is still observed.
+
+    Run on an invented server, so that each spelling is tried alone: a real tool
+    may use both, and would pass against a watch that saw only one.
+    """
+    from mcp.server.fastmcp import FastMCP
+
+    from sage.models.schemas import BulkMetadataRequest
+
+    server = FastMCP("probe")
+    body = {"items": [{"document_id": "00000000_absent_document", "title": "x"}]}
+
+    @server.tool()
+    async def constructs() -> dict:
+        BulkMetadataRequest(**body)
+        return {}
+
+    @server.tool()
+    async def validates() -> dict:
+        BulkMetadataRequest.model_validate(body)
+        return {}
+
+    observed = {
+        name: models_validated(lambda name=name: asyncio.run(server.call_tool(name, {})))
+        for name in ("constructs", "validates")
+    }
+    assert _nesting_models(observed) == {
+        "constructs": {BulkMetadataRequest},
+        "validates": {BulkMetadataRequest},
+    }
 
 
 #: Nested models whose undeclared key is answered by a more specific refusal,
@@ -801,6 +740,9 @@ def _tools_building_a_nesting_model() -> dict[str, type]:
 _SHADOWED_NESTINGS: frozenset[str] = frozenset(
     {"ProvenanceFilter", "RetrievalFilters", "Tier3Patch"}
 )
+
+#: Found once, at import, because an ``async`` test cannot run the sample calls.
+_TOOL_NESTED_PAIRS = _tool_nested_pairs()
 
 
 #: One call per (tool, nested model) that plants an undeclared key at that
@@ -868,7 +810,7 @@ async def test_every_tool_building_a_nesting_model_names_the_accepted_keys(vault
     written for was the call into it. Asserting the helper would have stayed
     green through that.
 
-    The derived set is asserted to be covered, so a tool that starts building a
+    The pairs seen are asserted to be covered, so a tool that starts building a
     nesting model arrives here as a failure naming itself rather than as a
     silent pass.
     """
@@ -877,10 +819,8 @@ async def test_every_tool_building_a_nesting_model_names_the_accepted_keys(vault
     from sage.models import schemas
     from sage.models.error_contract import tool_error_schema
 
-    derived = _tools_building_a_nesting_model()
-    assert derived, "no tool found building a nesting model; the walk checks nothing"
-    pairs = _derived_nested_pairs(derived)
-    assert pairs, "no nesting derived; the walk checks nothing"
+    pairs = _TOOL_NESTED_PAIRS
+    assert pairs, "no nesting seen; the walk checks nothing"
     uncovered = sorted(pairs - set(_NESTED_KEY_PROBES))
     assert uncovered == [], f"no nested-key probe defined for {uncovered}"
 

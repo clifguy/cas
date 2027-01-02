@@ -31,7 +31,7 @@ hand-maintained, in two tiers:
   on either surface, every MCP tool argument name, every property and
   enum value declared anywhere in either spec's ``components``, every
   vault-config property name reachable from ``vault_config.schema.json``,
-  every error code the exception hierarchy raises, and the base lifecycle
+  every error code either specification lists, and the base lifecycle
   states and actions.
 
 A name in neither is unresolved, and must carry a pin in
@@ -71,7 +71,7 @@ truncates the docstring at its first structural header, so the whole
 characters, and where ``document_not_found`` and ``invalid_document_id``
 live. Meanwhile ``operation_vocabulary`` folded every snake_case token in
 ``responses[*].description`` *into* the vocabulary rather than checking
-it against the raised codes, so a code invented in a response
+it against the known codes, so a code invented in a response
 description validated itself, and one both surfaces agreed on -- which
 the parity gate actively drives them toward -- passed every gate in this
 repository. The codes were reached only when a narrative body named one
@@ -87,15 +87,11 @@ block invented ``tier3_unique_index_blocked``, a code no caller can ever
 see. It was caught by reading, because nothing mechanical could.
 ``test_the_fabricated_error_code_is_reported`` pins it.
 
-Closing the tier also reached back into ``_error_codes()`` itself, whose
-envelope reader was scoped to a single module and so missed both codes
-``sage/app_tools.py`` emits. ``invalid_directory``, named on both
-``list_directory`` narratives, had been reading as an invented name for
-that reason alone -- the reader's own defect class, one level up. It now
-runs four constructions over every package file, and the
-``missing_{field}`` family is synthesized from its call sites. One family
-stays genuinely out of reach and is pinned rather than swept; that
-function's docstring says which and why.
+The known codes are the ones the two published specifications list, so a
+code neither of them names is reported wherever it is used. A list cannot
+say whether the code behind it still agrees, so the codes pinned in
+``KNOWN_CODES`` are also read out of the code the packages load: each must
+still be built somewhere, and no retired spelling may remain.
 
 Error detail names now resolve through code-discriminated response schemas.
 The remaining pins describe other intentionally dynamic narrative categories;
@@ -194,16 +190,25 @@ surface only diverges under the parity gate.
 
 from __future__ import annotations
 
-import ast
 import functools
 import inspect
 import json
 import re
 from pathlib import Path
+from types import CodeType
 from typing import Any, Final
 
 import pytest
 
+from tests.helpers.loaded_imports import (
+    every_code_in,
+    first_arguments_to,
+    module_code,
+    modules_under,
+    strings_in,
+    strings_keyed_by,
+)
+from tests.helpers.published_tool import published_tools
 from tests.sage.test_mcp_docstring_disclosure_parity import (
     _STRUCTURAL_HEADER,
     _prose_body,
@@ -221,10 +226,6 @@ from tests.sage.test_mcp_tool_conformance import (
 )
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
-_SAGE_PACKAGE: Final[Path] = _REPO_ROOT / "sage"
-# Where error codes are raised: the SAGE package, and the application backend,
-# which raises the codes only the CAS Application API names.
-_ERROR_CODE_SOURCES: Final[tuple[Path, ...]] = (_SAGE_PACKAGE, _REPO_ROOT / "app" / "backend")
 _SUBSTRATE: Final[Path] = _REPO_ROOT / "docs" / "fs" / "sage"
 _VAULT_CONFIG_SCHEMA: Final[str] = "vault_config.schema.json"
 
@@ -348,106 +349,14 @@ def _vault_config_names(
 
 
 def _error_codes() -> set[str]:
-    """Every machine-readable error code the package can emit.
-
-    Read from source rather than by import: a ``SAGEError`` subclass
-    passes its code as the first positional argument to
-    ``super().__init__``, so the code is bound at instantiation and
-    reflecting over the classes yields nothing. Anchoring on that call
-    also avoids the over-match a plain text scan makes, where an
-    exception's *argument* looks exactly like a code literal.
-
-    Four readers, each anchored on a construction the package actually
-    uses: the ``super().__init__`` call above; a direct ``SAGEError`` or
-    ``PydanticCustomError``; the ``{"error": "<code>"}`` envelope built at
-    a tool boundary without an exception; and the code families whose
-    literals appear nowhere because the class builds the code from an
-    argument -- ``missing_{field}``, its ``unexpected_{field}`` mirror,
-    and ``{field}_provenance_mismatch``, which
-    ``RelocationProvenanceMismatchError`` assembles for whichever of the
-    two relocation pointers was refused. All four run over every package
-    file of the SAGE package and of the application backend, whose codes
-    the CAS Application API names. Scoping the envelope reader to a single
-    module -- which it was, and which cost it both codes
-    ``sage/app_tools.py`` emits -- is the failure mode a reader like this
-    arrives carrying; scoping the whole scan to one package is the same
-    failure one level up.
-
-    One family stays out of reach. ``ListFieldAddConflictError`` and its
-    remove counterpart build ``{field}_add_conflict`` from a ``field=``
-    argument that is a runtime variable at the only call site, in
-    ``sage/services/metadata.py``. No literal exists for the scan to
-    find, and no call site narrows the field to a closed set, so the
-    concrete codes are pinned in ``UNRESOLVED_IDENTIFIERS`` instead --
-    the honest record being *not swept*, rather than swept and clean.
-    """
-    codes: set[str] = set()
-    for path in (p for root in _ERROR_CODE_SOURCES for p in root.rglob("*.py")):
-        try:
-            tree = ast.parse(path.read_text())
-        except SyntaxError, UnicodeDecodeError:  # pragma: no cover - defensive
-            continue
-        for node in ast.walk(tree):
-            # ``{"error": "<code>", ...}`` envelopes built at a tool
-            # boundary, which never construct a SAGEError and so are
-            # invisible to every call-anchored reader below.
-            if isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values):
-                    if (
-                        isinstance(key, ast.Constant)
-                        and key.value in {"error", "code"}
-                        and isinstance(value, ast.Constant)
-                        and isinstance(value.value, str)
-                    ):
-                        codes.add(value.value)
-            if not isinstance(node, ast.Call):
-                continue
-            # ``MissingFieldError("<field>", ...)``, which raises
-            # ``missing_{field}``. The code is assembled at the raise
-            # site, so the family is reachable only through its callers --
-            # every one of which passes a literal.
-            if getattr(node.func, "id", "") == "MissingFieldError":
-                field = node.args[0] if node.args else None
-                if isinstance(field, ast.Constant) and isinstance(field.value, str):
-                    codes.add(f"missing_{field.value}")
-            # ``UnexpectedFieldError("<field>", ...)`` -> ``unexpected_{field}``,
-            # assembled at the raise site exactly as its mirror above is.
-            if getattr(node.func, "id", "") == "UnexpectedFieldError":
-                field = node.args[0] if node.args else None
-                if isinstance(field, ast.Constant) and isinstance(field.value, str):
-                    codes.add(f"unexpected_{field.value}")
-            # ``RelocationProvenanceMismatchError("<field>", ...)`` ->
-            # ``{field}_provenance_mismatch``, the same shape: the code
-            # names which of the two relocation pointers was refused, so a
-            # caller branches on the half it got wrong, and it is assembled
-            # at the raise site from a literal every call site supplies.
-            if getattr(node.func, "id", "") == "RelocationProvenanceMismatchError":
-                field = node.args[0] if node.args else None
-                if isinstance(field, ast.Constant) and isinstance(field.value, str):
-                    codes.add(f"{field.value}_provenance_mismatch")
-            # ``super().__init__("<code>", ...)`` inside a SAGEError subclass.
-            if (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr == "__init__"
-                and isinstance(node.func.value, ast.Call)
-                and getattr(node.func.value.func, "id", "") == "super"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                codes.add(node.args[0].value)
-            # ``SAGEError("<code>", ...)`` raised directly, and the
-            # leaf-layer ``PydanticCustomError("<code>", ...)`` the models
-            # module uses because it may not import sage.api.errors.
-            if getattr(node.func, "id", "") in {"SAGEError", "PydanticCustomError"}:
-                first = node.args[0] if node.args else None
-                keyword = next((k.value for k in node.keywords if k.arg == "code"), None)
-                for candidate in (first, keyword):
-                    if isinstance(candidate, ast.Constant) and isinstance(candidate.value, str):
-                        codes.add(candidate.value)
-    from sage.api.errors import _TYPED_ALIAS_CODES
-
-    return codes | set(_TYPED_ALIAS_CODES)
+    """Every error code the two published specifications list."""
+    return {
+        code
+        for name in ("sage_core", "cas_app")
+        for code in _load_spec(_SURFACES_BY_NAME[name].spec_path)["components"]["schemas"][
+            "ErrorResponse"
+        ]["discriminator"]["mapping"]
+    }
 
 
 @functools.lru_cache(maxsize=1)
@@ -1019,45 +928,109 @@ def test_the_fabricated_error_code_is_reported() -> None:
     )
 
 
-def test_error_codes_reaches_every_construction_site() -> None:
-    """``_error_codes()`` finds all four constructions, in every module.
+#: Codes of every kind the packages build, each with the kind it stands for.
+KNOWN_CODES: Final[dict[str, str]] = {
+    "invalid_directory": "a refusal a tool writes out itself",
+    "internal_error": "a refusal the server writes out itself",
+    "empty_file_list": "a refusal raised without a class of its own",
+    "auth_required": "raised only by the application backend",
+    "local_profile_only": "raised only by the application backend",
+    "vault_not_found": "named by an exception class",
+    "missing_query": "assembled from the missing field",
+    "missing_document_id": "assembled from the missing field",
+    "missing_heading_path": "assembled from the missing field",
+    "relocated_from_provenance_mismatch": "assembled from the refused pointer",
+    "relocated_to_provenance_mismatch": "assembled from the refused pointer",
+}
 
-    The reader's own defect class. Its envelope scan was scoped to
-    ``mcp_server.py``, which cost it both codes ``sage/app_tools.py``
-    emits -- and ``invalid_directory``, named on both ``list_directory``
-    narratives, read as an invented name for exactly that reason. A
-    file-scoped reader looks identical to a working one until a second
-    module starts emitting.
+#: Spellings no caller may receive, each with why.
+RETIRED_CODES: Final[dict[str, str]] = {
+    "unknown_vault": "every surface refuses an unregistered vault as vault_not_found",
+    "tier3_unique_index_blocked": "an internal failure, reported to callers as a collision",
+}
+
+#: The packages whose code raises or writes out an error code.
+_CODE_RAISING_PACKAGES: Final[tuple[str, ...]] = ("sage", "app.backend")
+
+#: What is called to refuse, and the code it makes of its first argument.
+#: ``__init__`` is the call an exception class makes to its parent.
+_REFUSALS: Final[dict[str, str]] = {
+    "SAGEError": "{}",
+    "PydanticCustomError": "{}",
+    "__init__": "{}",
+    "MissingFieldError": "missing_{}",
+    "UnexpectedFieldError": "unexpected_{}",
+    "RelocationProvenanceMismatchError": "{}_provenance_mismatch",
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _loaded_code() -> tuple[CodeType, ...]:
+    """All code of the packages that refuse, module bodies and untaken branches included."""
+    return tuple(
+        code
+        for package in _CODE_RAISING_PACKAGES
+        for module in modules_under(package)
+        for code in every_code_in(module_code(module))
+    )
+
+
+def _codes_built() -> set[str]:
+    """Every error code the loaded code builds from a constant.
+
+    Only the constant a refusal is made from counts. Any other text in the same
+    function, such as a comparison with the code or a field of that name, says
+    nothing about whether the code is still raised.
     """
+    built = {
+        template.format(given.argval)
+        for code in _loaded_code()
+        for refusal, template in _REFUSALS.items()
+        for given in first_arguments_to(code, refusal)
+        if given.opname == "LOAD_CONST" and isinstance(given.argval, str)
+    }
+    return built.union(
+        *(strings_keyed_by(code, key) for code in _loaded_code() for key in ("error", "code"))
+    )
+
+
+def test_published_error_codes_include_every_known_kind() -> None:
+    """``_error_codes()`` reads both specifications, and lists nothing retired."""
     codes = _error_codes()
+    assert set(KNOWN_CODES) - codes == set()
+    # The control. A list that took in every name it met would satisfy the
+    # assertion above.
+    assert set(RETIRED_CODES) & codes == set()
 
-    # Envelope codes built outside mcp_server.py, the gap that motivated
-    # widening the scan.
-    assert {"invalid_directory", "empty_file_list"} <= codes
-    # Envelope codes inside it, which must not have been lost in the move.
-    assert "internal_error" in codes
-    # Codes only the application backend raises, outside the SAGE package.
-    assert {"auth_required", "local_profile_only"} <= codes
-    # The ``missing_{field}`` family, whose literal exists nowhere: the
-    # code is assembled at the raise site from a call-site argument.
-    assert {"missing_query", "missing_document_id", "missing_heading_path"} <= codes
-    # The ``{field}_provenance_mismatch`` pair, assembled the same way and
-    # from the two halves of a relocation rather than from one surface, so
-    # a reader that found only the half it was written against fails here.
-    assert {
-        "relocated_from_provenance_mismatch",
-        "relocated_to_provenance_mismatch",
-    } <= codes
-    # An ordinary SAGEError subclass, pinning the original reader.
-    assert "vault_not_found" in codes
-    # Retired: an unregistered vault is refused as vault_not_found on every
-    # surface, so no envelope may still build the MCP-only spelling.
-    assert "unknown_vault" not in codes
 
-    # The control. A scan that swallowed every string it walked past
-    # would satisfy every assertion above; this name is written in this
-    # module and in a docstring, and is emitted by nothing.
-    assert "tier3_unique_index_blocked" not in codes
+def test_every_code_a_tool_publishes_is_a_known_code() -> None:
+    """A tool's own error table names no code the sweep would report."""
+    from sage.models.error_contract import tool_error_schema
+
+    published = {
+        name: set(tool_error_schema("", name)["discriminator"]["mapping"])
+        for name in published_tools()
+    }
+    assert all(published.values())
+    assert {n: c - _error_codes() for n, c in published.items() if c - _error_codes()} == {}
+
+
+def test_every_known_code_is_still_built() -> None:
+    """A pinned code whose last refusal is removed or renamed is reported.
+
+    Read from loaded code, so a refusal no test provokes counts too.
+    """
+    assert set(KNOWN_CODES) - _codes_built() == set()
+
+
+def test_no_retired_code_is_left_in_the_loaded_code() -> None:
+    """No function, class or module holds a retired spelling as a value.
+
+    Every constant is read, wherever it sits: a refusal kept in a module-level
+    value reaches a caller as surely as one written out in a function.
+    """
+    left = {text for code in _loaded_code() for text in strings_in(code)} & set(RETIRED_CODES)
+    assert left == set()
 
 
 def test_the_tail_sweep_is_not_vacuous() -> None:
