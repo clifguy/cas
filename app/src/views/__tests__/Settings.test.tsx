@@ -19,13 +19,13 @@ import Settings, {
 import { getVaultConfig, updateVaultConfig } from '../../api/vaults';
 import { ApiError } from '../../api/client';
 import type {
-  VaultConfig,
   VaultIdentityConfig,
   DocTypeConfig,
   LifecycleStateConfig,
   LifecycleTransitionConfig,
   VaultAbstractionConfig,
 } from '../../api/types';
+import type { VaultConfig } from '../../api/appTypes';
 import type { VaultContext } from '../../App';
 
 function makeVaultConfig(overrides: Partial<VaultIdentityConfig> = {}): VaultConfig {

@@ -1,4 +1,5 @@
-import type { UnavailableVault, VaultUnavailableReason } from '../api/types';
+import type { UnavailableVault } from '../api/types';
+import type { VaultUnavailableReason } from '../api/appTypes';
 
 const REASONS: Record<VaultUnavailableReason, string> = {
   configuration_missing: 'it has no stored configuration',

@@ -1,13 +1,18 @@
 import { useState, useEffect } from 'react';
 import { Link, useOutletContext } from 'react-router';
 import type { VaultContext } from '../App';
-import type { LastOptimizeSummary, VaultStats } from '../api/types';
+import type { LastOptimizeSummary, PipelineStatus, VaultStats } from '../api/types';
 import { getVaultStats } from '../api/vaults';
 import BloatIndicator from '../components/BloatIndicator';
 import { formatBytes } from '../utils/format';
 
 function formatCount(n: number): string {
   return n.toLocaleString();
+}
+
+// The Search page sends this status to the server as a filter.
+function worklistLink(status: PipelineStatus): string {
+  return `/search?pipeline_status=${status}&exclude_terminal_lifecycle=1`;
 }
 
 export default function Dashboard() {
@@ -88,7 +93,7 @@ export default function Dashboard() {
           <HealthCard label="Pending metadata review" count={stats.health.pending_metadata_count} linkTo="/review?tab=metadata" />
           <HealthCard label="Pending edge review" count={stats.health.pending_edge_count} linkTo="/review?tab=edges" />
           {stats.health.deferred_abstract_count != null ? (
-            <HealthCard label="Deferred abstracts" count={stats.health.deferred_abstract_count} linkTo="/search?pipeline_status=abstraction_skipped&exclude_terminal_lifecycle=1" />
+            <HealthCard label="Deferred abstracts" count={stats.health.deferred_abstract_count} linkTo={worklistLink('abstraction_skipped')} />
           ) : (
             <div style={{
               border: '1px solid #ddd',
@@ -100,8 +105,8 @@ export default function Dashboard() {
               <div style={{ fontSize: 12, color: '#666' }}>Abstracts disabled</div>
             </div>
           )}
-          <HealthCard label="Failed ingestions" count={stats.health.failed_ingestion_count} linkTo="/search?pipeline_status=failed&exclude_terminal_lifecycle=1" />
-          <HealthCard label="Interrupted abstracts" count={stats.health.interrupted_abstract_count} linkTo="/search?pipeline_status=abstraction_interrupted&exclude_terminal_lifecycle=1" />
+          <HealthCard label="Failed ingestions" count={stats.health.failed_ingestion_count} linkTo={worklistLink('failed')} />
+          <HealthCard label="Interrupted abstracts" count={stats.health.interrupted_abstract_count} linkTo={worklistLink('abstraction_interrupted')} />
           <BloatIndicator
             deadTuples={stats.content_store_version_count}
             liveRows={stats.content_store_row_count}
@@ -121,7 +126,7 @@ export default function Dashboard() {
             </tr>
           </thead>
           <tbody>
-            {vault.adapters.map(a => (
+            {(vault.adapters ?? []).map(a => (
               <tr key={a.source_type}>
                 <td style={tdStyle}>{a.source_type}</td>
                 <td style={tdStyle}>{a.extensions.join(', ')}</td>

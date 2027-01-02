@@ -75,7 +75,7 @@ function GraphExplorerContent() {
   const lifecycleFilters = useMemo<Record<string, boolean>>(() => {
     if (lifecycleFilterOverrides) return lifecycleFilterOverrides;
     const filters: Record<string, boolean> = {};
-    if (vault) for (const s of vault.lifecycle_states) filters[s.value] = true;
+    if (vault) for (const s of vault.lifecycle_states ?? []) filters[s.value] = true;
     return filters;
   }, [lifecycleFilterOverrides, vault]);
   const [selectedNode, setSelectedNode] = useState<DocumentSummary | null>(null);
@@ -362,7 +362,7 @@ function GraphExplorerContent() {
         <div>
           <label style={controlLabelStyle}>Lifecycle</label>
           <div style={{ display: 'flex', gap: 6 }}>
-            {vault.lifecycle_states.map(ls => (
+            {(vault.lifecycle_states ?? []).map(ls => (
               <label key={ls.value} style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 2 }}>
                 <input type="checkbox" checked={lifecycleFilters[ls.value]} onChange={e => setLifecycleFilterOverrides({ ...lifecycleFilters, [ls.value]: e.target.checked })} />
                 {ls.label}

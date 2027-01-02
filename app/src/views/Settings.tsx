@@ -2,16 +2,22 @@ import { useState, useEffect, useCallback } from 'react';
 import { useOutletContext } from 'react-router';
 import type { VaultContext } from '../App';
 import type {
-  VaultConfig,
   VaultIdentityConfig,
   DocTypeConfig,
-  LifecycleStateConfig,
+  LifecycleConfig,
   LifecycleTransitionConfig,
+  LifecycleStateConfig,
+  DocumentTypesConfig,
   VaultAbstractionConfig,
   UpdateVaultConfigRequest,
 } from '../api/types';
+import type { VaultConfig } from '../api/appTypes';
 import { getVaultConfig, updateVaultConfig } from '../api/vaults';
 import { formatScope, parseScope } from '../utils/lifecycleScope';
+
+// Stands in for an absent section. One shared object, because the editor re-seeds
+// its draft whenever it is given a different one.
+const NO_ABSTRACTION: VaultAbstractionConfig = {};
 
 // ---------------------------------------------------------------------------
 // Tab definitions
@@ -60,7 +66,7 @@ export default function Settings() {
     run();
   }, [fetchConfig]);
 
-  const handleSave = async (sectionKey: string, sectionData: unknown) => {
+  const handleSave = async (sectionKey: keyof UpdateVaultConfigRequest, sectionData: unknown) => {
     setSaving(true);
     setSaveError('');
     setWarnings([]);
@@ -154,13 +160,13 @@ export default function Settings() {
           editing={editingSection === 'document_types'}
           onEdit={() => startEditing('document_types')}
           onCancel={cancelEditing}
-          onSave={(data) => handleSave('document_types', { doc_types: data })}
+          onSave={(data) => handleSave('document_types', { doc_types: data } satisfies DocumentTypesConfig)}
           saving={saving}
         />
       )}
       {activeTab === 'lifecycle' && (
         <LifecycleEditor
-          lifecycle={config.lifecycle}
+          lifecycle={config.lifecycle as Required<LifecycleConfig>}
           editing={editingSection === 'lifecycle'}
           onEdit={() => startEditing('lifecycle')}
           onCancel={cancelEditing}
@@ -203,7 +209,7 @@ export default function Settings() {
       )}
       {activeTab === 'abstraction' && (
         <AbstractionEditor
-          config={config.abstraction}
+          config={config.abstraction ?? NO_ABSTRACTION}
           editing={editingSection === 'abstraction'}
           onEdit={() => startEditing('abstraction')}
           onCancel={cancelEditing}
@@ -287,7 +293,7 @@ export function IdentityEditor({
               </tr>
               <EditableFieldRow
                 label="Timezone"
-                value={draft.timezone}
+                value={draft.timezone ?? ''}
                 onChange={v => update('timezone', v)}
               />
             </>
@@ -299,7 +305,7 @@ export function IdentityEditor({
               <FieldRow label="Storage Root" value={config.storage_root} />
               <FieldRow label="Brain Root" value={config.brain_root} />
               <FieldRow label="Visibility" value={config.visibility} />
-              <FieldRow label="Timezone" value={config.timezone} />
+              <FieldRow label="Timezone" value={config.timezone ?? ''} />
             </>
           )}
         </tbody>
@@ -401,7 +407,7 @@ function withScope<T extends { doc_types?: string[] | null }>(entry: T, text: st
 export function LifecycleEditor({
   lifecycle, editing, onEdit, onCancel, onSave, saving,
 }: EditorProps & {
-  lifecycle: { base_states_required: boolean; states: LifecycleStateConfig[]; transitions: LifecycleTransitionConfig[] };
+  lifecycle: Required<LifecycleConfig>;
   onSave: (data: typeof lifecycle) => void;
 }) {
   const [states, setStates] = useState(lifecycle.states);
@@ -421,7 +427,7 @@ export function LifecycleEditor({
     setTransitionScopeText([]);
   }
 
-  const updateState = (idx: number, field: string, value: string | boolean) => {
+  const updateState = (idx: number, field: keyof LifecycleStateConfig, value: string | boolean) => {
     setStates(prev => prev.map((s, i) => i === idx ? { ...s, [field]: value } : s));
   };
   const updateStateScope = (idx: number, text: string) => {
@@ -434,7 +440,7 @@ export function LifecycleEditor({
     setStateScopeText(prev => prev.filter((_, i) => i !== idx));
   };
 
-  const updateTransition = (idx: number, field: string, value: string) => {
+  const updateTransition = (idx: number, field: keyof LifecycleTransitionConfig, value: string) => {
     setTransitions(prev => prev.map((t, i) => i === idx ? { ...t, [field]: value } : t));
   };
   const updateTransitionScope = (idx: number, text: string) => {

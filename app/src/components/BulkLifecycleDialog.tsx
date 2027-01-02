@@ -3,7 +3,8 @@ import { Dialog } from './Dialog';
 import { getVaultConfig } from '../api/vaults';
 import { bulkSetLifecycle } from '../api/bulk';
 import { actionsForDocTypes } from '../utils/lifecycleScope';
-import type { BulkLifecycleResponse, LifecycleTransitionConfig, VaultConfig } from '../api/types';
+import type { BulkLifecycleItem, BulkLifecycleResponse, LifecycleTransitionConfig } from '../api/types';
+import type { BulkItemErrorEnvelope, VaultConfig } from '../api/appTypes';
 
 const BULK_CONFIRM_THRESHOLD = 10;
 
@@ -54,7 +55,7 @@ export function BulkLifecycleDialog({ vaultId, selectedIds, selectedDocTypes, on
     try {
       const resp = await bulkSetLifecycle(
         vaultId,
-        selectedIds.map((id) => ({ document_id: id, action })),
+        selectedIds.map((id) => ({ document_id: id, action } satisfies BulkLifecycleItem)),
       );
       setResponse(resp);
       setPhase('results');
@@ -174,7 +175,7 @@ function ResultsPanel({ response, onClose }: { response: BulkLifecycleResponse; 
           <ul style={{ margin: 0, padding: '0 0 0 16px', fontSize: 12, color: '#c62828' }}>
             {failed.map((r) => (
               <li key={r.document_id}>
-                <code>{r.document_id}</code>: {r.error?.message ?? 'unknown error'}
+                <code>{r.document_id}</code>: {(r.error as BulkItemErrorEnvelope | null | undefined)?.message ?? 'unknown error'}
               </li>
             ))}
           </ul>

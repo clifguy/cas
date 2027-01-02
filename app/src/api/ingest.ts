@@ -2,10 +2,14 @@ import { ApiError, apiPost, apiStream, apiUploadStream, readSSEStream, pathSegme
 import type {
   ScanResponse,
   IngestFileItem,
-  IngestProgressEvent,
-  IngestSummaryEvent,
-  BatchIngestUploadMetadata,
+  IngestEvent,
   BatchIngestEvent,
+  BatchUploadTooLargeErrorDetail,
+  BatchIngestUploadForm,
+  BatchIngestUploadMetadata,
+  ScanRequest,
+  SourceType,
+  AppIngestRequest,
 } from './types';
 
 export async function scanDirectory(
@@ -17,13 +21,19 @@ export async function scanDirectory(
     vault_id: vaultId,
     directory,
     max_depth: maxDepth ?? null,
-  });
+  } satisfies ScanRequest);
 }
 
-export type IngestEvent = IngestProgressEvent | IngestSummaryEvent;
+export type { IngestEvent };
+
+// Every event the two ingest streams publish, or this does not compile.
+const INGEST_EVENTS: Record<(IngestEvent | BatchIngestEvent)['event_type'], true> = {
+  progress: true,
+  summary: true,
+};
 
 function isIngestEvent(data: Record<string, unknown>): boolean {
-  return data.event_type === 'progress' || data.event_type === 'summary';
+  return Object.hasOwn(INGEST_EVENTS, String(data.event_type));
 }
 
 /**
@@ -41,7 +51,7 @@ export async function startIngestion(
     vault_id: vaultId,
     files,
     infer_edges: inferEdges,
-  }, signal);
+  } satisfies AppIngestRequest, signal);
 
   await readSSEStream(stream, (data) => {
     if (isIngestEvent(data)) {
@@ -61,7 +71,7 @@ export async function startIngestion(
  * file because, unlike the directory scan, there is no server-side adapter
  * detection on an upload.
  */
-export function sourceTypeForFilename(name: string): string | null {
+export function sourceTypeForFilename(name: string): SourceType | null {
   const dot = name.lastIndexOf('.');
   const ext = dot === -1 ? '' : name.slice(dot + 1).toLowerCase();
   switch (ext) {
@@ -148,7 +158,7 @@ export function inPlainWords(err: unknown): unknown {
   if (!(err instanceof ApiError)) return err;
   if (err.code === 'request_body_timeout') return new ApiError(err.code, PAUSED_UPLOAD, err.detail);
   if (err.code !== 'batch_upload_too_large') return err;
-  const { max_bytes } = err.detail as { max_bytes: number };
+  const { max_bytes } = err.detail as BatchUploadTooLargeErrorDetail;
   return new ApiError(err.code, `The upload is too large. ${uploadLimit(max_bytes)}`, err.detail);
 }
 
@@ -188,9 +198,9 @@ export async function uploadBatchIngest(
 
   const form = new FormData();
   for (const item of items) {
-    form.append('files', item.file, item.file.name);
+    form.append('files' satisfies keyof BatchIngestUploadForm, item.file, item.file.name);
   }
-  form.append('metadata', JSON.stringify(metadata));
+  form.append('metadata' satisfies keyof BatchIngestUploadForm, JSON.stringify(metadata));
 
   const stream = await apiUploadStream(
     `/sage_vaults/${pathSegment(vaultId)}/documents:batch`,
@@ -241,7 +251,7 @@ export async function detectIngestProfile(vaultId: string): Promise<IngestProfil
       vault_id: vaultId,
       directory: PROFILE_PROBE_PATH,
       max_depth: null,
-    });
+    } satisfies ScanRequest);
     return 'co-located';
   } catch (err) {
     if (err instanceof ApiError && err.code === 'local_profile_only') {

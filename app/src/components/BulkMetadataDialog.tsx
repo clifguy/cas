@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Dialog } from './Dialog';
 import { bulkUpdateMetadata } from '../api/bulk';
 import type { BulkMetadataItem, BulkMetadataResponse, ListFieldPatch, Tier3Patch } from '../api/types';
+import type { BulkItemErrorEnvelope } from '../api/appTypes';
 
 const BULK_CONFIRM_THRESHOLD = 10;
 
@@ -62,8 +63,8 @@ export function BulkMetadataDialog({ vaultId, selectedIds, onResolved, onClose }
     const tags: ListFieldPatch | undefined =
       addList.length > 0 || removeList.length > 0
         ? {
-            ...(addList.length > 0 ? { add: addList } : {}),
-            ...(removeList.length > 0 ? { remove: removeList } : {}),
+            ...(addList.length > 0 ? ({ add: addList } satisfies ListFieldPatch) : {}),
+            ...(removeList.length > 0 ? ({ remove: removeList } satisfies ListFieldPatch) : {}),
           }
         : undefined;
     const tier3SetObj: Record<string, string> = {};
@@ -73,14 +74,14 @@ export function BulkMetadataDialog({ vaultId, selectedIds, onResolved, onClose }
     const tier3_metadata: Tier3Patch | undefined =
       setEntries.length > 0 || unsetList.length > 0
         ? {
-            ...(setEntries.length > 0 ? { set: tier3SetObj } : {}),
-            ...(unsetList.length > 0 ? { unset: unsetList } : {}),
+            ...(setEntries.length > 0 ? ({ set: tier3SetObj } satisfies Tier3Patch) : {}),
+            ...(unsetList.length > 0 ? ({ unset: unsetList } satisfies Tier3Patch) : {}),
           }
         : undefined;
     return selectedIds.map((id) => ({
       document_id: id,
-      ...(tags ? { tags } : {}),
-      ...(tier3_metadata ? { tier3_metadata } : {}),
+      ...(tags ? ({ tags } satisfies Partial<BulkMetadataItem>) : {}),
+      ...(tier3_metadata ? ({ tier3_metadata } satisfies Partial<BulkMetadataItem>) : {}),
     }));
   }
 
@@ -251,7 +252,7 @@ function ResultsPanel({ response, onClose }: { response: BulkMetadataResponse; o
           <ul style={{ margin: 0, padding: '0 0 0 16px', fontSize: 12, color: '#c62828' }}>
             {failed.map((r) => (
               <li key={r.document_id}>
-                <code>{r.document_id}</code>: {r.error?.message ?? 'unknown error'}
+                <code>{r.document_id}</code>: {(r.error as BulkItemErrorEnvelope | null | undefined)?.message ?? 'unknown error'}
               </li>
             ))}
           </ul>

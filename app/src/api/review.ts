@@ -1,6 +1,7 @@
-import { apiGet, apiPost, pathSegment } from './client';
+import { apiGet, apiPost, pathSegment, queryString } from './client';
 import type {
   PendingMetadataPage,
+  PendingMetadataQuery,
   StagingEdge,
   StagingEdgeConfirmResponse,
   StagingEdgeDismissResponse,
@@ -20,9 +21,13 @@ export async function listPendingMetadata(vaultId: string): Promise<PendingMetad
   const items: PendingMetadataPage['items'] = [];
   let page: PendingMetadataPage;
   do {
+    const query = {
+      limit: PENDING_METADATA_PAGE_SIZE,
+      offset: items.length,
+      response_mode: 'full',
+    } satisfies PendingMetadataQuery;
     page = await apiGet<PendingMetadataPage>(
-      `/sage_vaults/${pathSegment(vaultId)}/pending-metadata?limit=${PENDING_METADATA_PAGE_SIZE}` +
-        `&offset=${items.length}&response_mode=full`,
+      `/sage_vaults/${pathSegment(vaultId)}/pending-metadata?${queryString(query)}`,
     );
     items.push(...page.items);
   } while (page.items.length > 0 && items.length < page.total_available);

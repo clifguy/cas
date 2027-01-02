@@ -1,13 +1,14 @@
 import { apiGet, apiPost, pathSegment } from './client';
 import type {
+  BulkMetadataItem,
   BulkMetadataItemResult,
+  BulkMetadataRequest,
   BulkMetadataResponse,
   Document,
   DocumentDownloadUrlResponse,
   OpenDocumentResponse,
   ReabstractStartedResponse,
   ReprocessingRequest,
-  UpdateMetadataRequest,
 } from './types';
 
 export async function getDocument(vaultId: string, documentId: string): Promise<Document> {
@@ -17,7 +18,7 @@ export async function getDocument(vaultId: string, documentId: string): Promise<
 export async function updateMetadata(
   vaultId: string,
   documentId: string,
-  body: UpdateMetadataRequest,
+  body: Omit<BulkMetadataItem, 'document_id'>,
 ): Promise<Document> {
   // CAS-ADR-029 v4 plural-noun: single endpoint POST /sage_vaults/{id}/metadata
   // takes an items array; the singleton-shaped caller signature is preserved
@@ -25,7 +26,7 @@ export async function updateMetadata(
   // per-item result envelope.
   const response = await apiPost<BulkMetadataResponse>(
     `/sage_vaults/${pathSegment(vaultId)}/metadata`,
-    { items: [{ document_id: documentId, ...body }] },
+    { items: [{ document_id: documentId, ...body }] } satisfies BulkMetadataRequest,
   );
   const item: BulkMetadataItemResult | undefined = response.results[0];
   if (!item || item.status !== 'success' || !item.document) {

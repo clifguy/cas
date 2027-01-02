@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as client from '../client';
 import { getDefaultVaultConfig, listVaults } from '../vaults';
-import type { DefaultVaultConfig, VaultListResponse, VaultSummary } from '../types';
+import type { VaultListResponse, VaultSummary } from '../types';
+import type { DefaultVaultConfig } from '../appTypes';
 
 vi.mock('../client', async () => {
   const actual = await vi.importActual<typeof import('../client')>('../client');

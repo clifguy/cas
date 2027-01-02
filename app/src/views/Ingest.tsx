@@ -3,6 +3,7 @@ import { Link, useOutletContext } from 'react-router';
 import type { VaultContext } from '../App';
 import { ApiError, refusedBeforeStream } from '../api/client';
 import type {
+  IngestFileItem,
   ScanResultItem,
   IngestProgressEvent,
   IngestSummaryEvent,
@@ -125,7 +126,7 @@ export default function Ingest() {
           index: pe.file_index,
           filename: pe.filename,
           status: pe.status,
-          error: pe.error,
+          error: pe.error ?? undefined,
         }]);
         setRunningCounts(prev => ({
           completed: prev.completed + (pe.status === 'completed' ? 1 : 0),
@@ -206,7 +207,7 @@ export default function Ingest() {
         file_path: f.file_path,
         source_type: f.source_type!,
         parsed_metadata: f.parsed_metadata,
-      }));
+      } satisfies IngestFileItem));
 
     await runStream(
       ingestFiles.map(f => f.file_path.split('/').pop() ?? f.file_path),
@@ -701,7 +702,7 @@ function StatusBadge({ status }: { status: string }) {
     modified: '#f57f17',
     unchanged: '#999',
     no_adapter: '#c62828',
-  };
+  } satisfies Partial<Record<ScanResultItem['sage_status'], string>>;
   return (
     <span style={{
       padding: '2px 8px',

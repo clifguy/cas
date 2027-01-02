@@ -19,13 +19,15 @@ const LABELS: Record<string, string> = {
   tags: 'Tags',
   pipeline_status: 'Pipeline status',
   exclude_terminal_lifecycle: 'Excluding terminal lifecycle states',
-};
+} satisfies Partial<Record<keyof Filters, string>>;
 
 // Identifier-valued keys render with underscores as spaces, the form the
 // doc-type heading and the project select already use. Tags are literal
 // values and an unknown key has no display convention, so both render as
 // given.
-const SPACED_VALUES = new Set(['doc_type', 'lifecycle_status', 'project', 'pipeline_status']);
+const SPACED_VALUES = new Set<string>([
+  'doc_type', 'lifecycle_status', 'project', 'pipeline_status',
+] satisfies (keyof Filters)[]);
 
 export function describeConstraints(filters: Filters | undefined): Constraint[] {
   if (!filters) return [];

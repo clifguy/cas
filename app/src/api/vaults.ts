@@ -1,14 +1,14 @@
-import { apiGet, apiPost, apiPut, pathSegment } from './client';
+import { apiGet, apiPost, apiPut, pathSegment, queryString } from './client';
 import type {
+  DefaultVaultConfigQuery,
   VaultListResponse,
   VaultSummary,
   VaultStats,
-  VaultConfig,
-  DefaultVaultConfig,
   UpdateConfigResponse,
   UpdateVaultConfigRequest,
   CreateVaultRequest,
 } from './types';
+import type { VaultConfig, DefaultVaultConfig } from './appTypes';
 
 export async function listVaults(): Promise<VaultListResponse> {
   return apiGet<VaultListResponse>('/sage_vaults');
@@ -33,9 +33,8 @@ export async function updateVaultConfig(
 // than assembled here: the server derives the storage and brain roots, and
 // a second copy of the rest drifts from the first.
 export async function getDefaultVaultConfig(vaultId: string): Promise<DefaultVaultConfig> {
-  return apiGet<DefaultVaultConfig>(
-    `/sage_vaults/default-config?vault_id=${encodeURIComponent(vaultId)}`,
-  );
+  const query = { vault_id: vaultId } satisfies DefaultVaultConfigQuery;
+  return apiGet<DefaultVaultConfig>(`/sage_vaults/default-config?${queryString(query)}`);
 }
 
 export async function createVault(config: Record<string, unknown>): Promise<VaultSummary> {
