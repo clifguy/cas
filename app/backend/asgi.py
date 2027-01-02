@@ -209,12 +209,20 @@ def create_bff_app(
             addresses nothing in the bundle and is refused as an unrouted path.
             Otherwise the candidate is served only when it resolves, symlinks
             included, to a file inside the bundle directory.
+
+            The shell names the bundle's hashed files, so a browser revalidates it
+            before each use; a stored copy would keep an old client running.
             """
             if _escapes_bundle(spa_path):
                 raise StarletteHTTPException(status_code=404)
             candidate = (spa_root / spa_path).resolve()
-            if spa_path and candidate.is_relative_to(spa_root) and candidate.is_file():
+            if (
+                spa_path
+                and candidate.is_relative_to(spa_root)
+                and candidate.is_file()
+                and not (index_html.exists() and candidate.samefile(index_html))
+            ):
                 return FileResponse(candidate)
-            return FileResponse(index_html)
+            return FileResponse(index_html, headers={"Cache-Control": "no-cache"})
 
     return app

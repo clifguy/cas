@@ -1120,3 +1120,29 @@ async def test_a_request_without_a_body_is_forwarded_without_one(method, headers
     forwarded, body = await _received_by_sage(method, headers, b"")
     assert body == b""
     assert "transfer-encoding" not in forwarded
+
+
+async def test_app_029_only_the_shell_is_revalidated(tmp_path):
+    """Every way to reach `index.html` is sent with `Cache-Control: no-cache`; a file
+    the bundle holds keeps the headers it has.
+
+    Anti-coincidental-pass: a header set for the whole catch-all would also mark the
+    icon, and one set only for `/` would leave the deep link and the file's own name,
+    which some file systems match in any case.
+    """
+    (tmp_path / "index.html").write_text("<!doctype html><title>CAS SPA</title>")
+    (tmp_path / "favicon.svg").write_text("<svg/>")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("1")
+    app = create_bff_app(spa_dir=tmp_path, stack_config=SageCoreConfig(profile="cloud"))
+
+    async with _client(app) as client:
+        for path in ("/", "/index.html", "/INDEX.HTML", "/documents", "/assets-old/app.js"):
+            response = await client.get(path)
+            assert "CAS SPA" in response.text, path
+            assert response.headers.get("cache-control") == "no-cache", path
+        for path in ("/favicon.svg", "/assets/app.js", "/health"):
+            response = await client.get(path)
+            assert response.status_code == 200, path
+            assert "CAS SPA" not in response.text, path
+            assert "cache-control" not in response.headers, path

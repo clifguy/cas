@@ -891,10 +891,10 @@ document record. No such field was ever published: the `Document` component
 schema in `docs/fs/sage/sage_core_api.openapi.yaml` does not declare it, no
 REST route returns it, and the section it guarded therefore never rendered.
 The field and the section were removed rather than kept as a frontend-only
-declaration. The frontend document interfaces are now held to their published
-component schemas by `tests/app/test_frontend_type_conformance.py`. A
-projection read in Document Detail would be new work against a route that
-supplies the text, not a revival of this test.
+declaration. The frontend document interfaces are now generated from their
+published component schemas, and `tests/app/test_app_types.py` holds the
+generated file to them. A projection read in Document Detail would be new work
+against a route that supplies the text, not a revival of this test.
 
 ### TEST-APP-UI-039: "Open Source File" button present
 

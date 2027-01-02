@@ -5,7 +5,7 @@ import { ProcessingCoverage } from '../components/ProcessingCoverage';
 import { useState, useEffect } from 'react';
 import { Link, useParams, useOutletContext, useNavigate } from 'react-router';
 import type { VaultContext } from '../App';
-import type { Document, Edge, LinkRequest, ResolutionPolicy } from '../api/types';
+import type { BulkLinkItem, Document, Edge, PipelineStatus, ResolutionPolicy } from '../api/types';
 import {
   getDocument,
   openDocument,
@@ -91,7 +91,7 @@ function DocumentDetailContent() {
       let refreshed = await getDocument(vaultId, id);
       for (
         let i = 0;
-        i < REABSTRACT_MAX_POLLS && refreshed.pipeline_status === 'abstraction_in_progress';
+        i < REABSTRACT_MAX_POLLS && refreshed.pipeline_status === ('abstraction_in_progress' satisfies PipelineStatus);
         i++
       ) {
         await new Promise(resolve => setTimeout(resolve, REABSTRACT_POLL_INTERVAL_MS));
@@ -213,15 +213,15 @@ function DocumentDetailContent() {
     }
 
     setEdgeError('');
-    const payload: LinkRequest = {
+    const payload: BulkLinkItem = {
       source_id: id,
       edge_type: newEdgeType,
-      ...(reqs.needsTarget && { target_id: newTargetId.trim() }),
-      ...(reqs.needsRetractedEdge && { retracted_edge_id: newRetractedEdgeId.trim() }),
-      ...(reqs.needsSourceAnchor && { source_valid_from_version: newSourceAnchor.trim() }),
-      ...(reqs.needsTargetAnchor && { target_valid_from_version: newTargetAnchor.trim() }),
-      ...(newEdgeNotes.trim() && { notes: newEdgeNotes.trim() }),
-      ...(newEdgeRationale.trim() && { rationale: newEdgeRationale.trim() }),
+      ...(reqs.needsTarget && ({ target_id: newTargetId.trim() } satisfies Partial<BulkLinkItem>)),
+      ...(reqs.needsRetractedEdge && ({ retracted_edge_id: newRetractedEdgeId.trim() } satisfies Partial<BulkLinkItem>)),
+      ...(reqs.needsSourceAnchor && ({ source_valid_from_version: newSourceAnchor.trim() } satisfies Partial<BulkLinkItem>)),
+      ...(reqs.needsTargetAnchor && ({ target_valid_from_version: newTargetAnchor.trim() } satisfies Partial<BulkLinkItem>)),
+      ...(newEdgeNotes.trim() && ({ notes: newEdgeNotes.trim() } satisfies Partial<BulkLinkItem>)),
+      ...(newEdgeRationale.trim() && ({ rationale: newEdgeRationale.trim() } satisfies Partial<BulkLinkItem>)),
     };
     try {
       setCreating(true);
@@ -311,7 +311,7 @@ function DocumentDetailContent() {
           ['Doc type', doc.doc_type ?? '-'],
           ['Version label', doc.version_label ?? '-'],
           ['Project', doc.project ?? '-'],
-          ['Tags', doc.tags.length > 0 ? doc.tags.join(', ') : '-'],
+          ['Tags', doc.tags?.length ? doc.tags.join(', ') : '-'],
           ['Authority scope', doc.authority_scope ?? '-'],
         ]} />
       </Section>
@@ -329,8 +329,8 @@ function DocumentDetailContent() {
         <MetaTable rows={[
           ['Source type', doc.source_type],
           ['Source path', doc.source_path],
-          ['Content hash', doc.source_content_hash],
-          ['Adapter version', doc.adapter_version],
+          ['Content hash', doc.source_content_hash ?? '-'],
+          ['Adapter version', doc.adapter_version ?? '-'],
           ['Projected at', doc.projected_at ? new Date(doc.projected_at).toLocaleString() : '-'],
           ['Indexed at', doc.indexed_at ? new Date(doc.indexed_at).toLocaleString() : '-'],
           ['Source modified at', doc.source_modified_at ? new Date(doc.source_modified_at).toLocaleString() : '-'],

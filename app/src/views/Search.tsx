@@ -2,7 +2,7 @@ import { ProcessingCoverage } from '../components/ProcessingCoverage';
 import { useState, useEffect } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 import type { VaultContext } from '../App';
-import type { DiscoverHit, DiscoverRequest } from '../api/types';
+import type { DiscoverHit, DiscoverRequest, PipelineStatus } from '../api/types';
 import { discover } from '../api/discover';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { BulkLifecycleDialog } from '../components/BulkLifecycleDialog';
@@ -80,7 +80,7 @@ export default function Search() {
 
   // The constraints named on screen are read from the same request the
   // effect below sends, so a filter cannot reach one without the other.
-  const constraints = describeConstraints(buildSearchRequest(searchParams)?.filters);
+  const constraints = describeConstraints(buildSearchRequest(searchParams)?.filters ?? undefined);
 
   // Selection is bound to the current filter result set; clear it whenever the
   // URL (hence the rows under the user's fingers) changes. Resetting during
@@ -111,7 +111,7 @@ export default function Search() {
         const resp = await discover(vaultId, req);
         if (cancelled) return;
         setResults(resp.results);
-        setTotalAvailable(resp.total_available);
+        setTotalAvailable(resp.total_available ?? 0);
         setHasSearched(true);
       } catch (err) {
         if (cancelled) return;
@@ -376,7 +376,7 @@ export default function Search() {
                   style={{ padding: '4px 8px', fontSize: 12 }}
                 >
                   <option value="">All</option>
-                  {vault.doc_types.map(dt => (
+                  {(vault.doc_types ?? []).map(dt => (
                     <option key={dt.value} value={dt.value}>{dt.label}</option>
                   ))}
                 </select>
@@ -390,7 +390,7 @@ export default function Search() {
                   style={{ padding: '4px 8px', fontSize: 12 }}
                 >
                   <option value="">All</option>
-                  {vault.lifecycle_states.map(ls => (
+                  {(vault.lifecycle_states ?? []).map(ls => (
                     <option key={ls.value} value={ls.value}>{ls.label}</option>
                   ))}
                 </select>
@@ -404,7 +404,7 @@ export default function Search() {
                   style={{ padding: '4px 8px', fontSize: 12 }}
                 >
                   <option value="">All</option>
-                  {vault.projects.map(p => (
+                  {(vault.projects ?? []).map(p => (
                     <option key={p} value={p}>{p.replace(/_/g, ' ')}</option>
                   ))}
                 </select>
@@ -787,7 +787,7 @@ function drillDownHeading(
       abstraction_skipped: 'Deferred Abstracts',
       abstraction_interrupted: 'Interrupted Abstracts',
       failed: 'Failed Ingestions',
-    } as Record<string, string>)[pipelineStatus] ?? pipelineStatus;
+    } satisfies Partial<Record<PipelineStatus, string>> as Record<string, string>)[pipelineStatus] ?? pipelineStatus;
   }
   if (lifecycle) return `Lifecycle: ${lifecycle}`;
   if (docType) return `Doc Type: ${docType.replace(/_/g, ' ')}`;

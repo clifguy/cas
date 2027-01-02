@@ -7,7 +7,7 @@ const dimensions = [
 ] as const;
 
 export function ProcessingCoverage({ coverage, compact = false }: { coverage?: Coverage; compact?: boolean }) {
-  const scopes = coverage ? [...new Set(dimensions.map(([key]) => coverage[key].scope))].join(", ") : "unknown";
+  const scopes = coverage ? [...new Set(dimensions.map(([key]) => coverage[key]?.scope ?? "unknown"))].join(", ") : "unknown";
   return (
     <details aria-label="Processing coverage" style={{ fontSize: 12, marginTop: compact ? 4 : 8 }}>
       <summary>Processing coverage: {scopes}</summary>

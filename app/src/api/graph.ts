@@ -1,9 +1,10 @@
 import { apiPost, pathSegment } from './client';
 import type {
+  BulkLinkItem,
   BulkLinkItemResult,
+  BulkLinkRequest,
   BulkLinkResponse,
   Edge,
-  LinkRequest,
   TraverseRequest,
   TraverseResponse,
 } from './types';
@@ -17,7 +18,7 @@ export async function traverse(
 
 export async function createEdge(
   vaultId: string,
-  request: LinkRequest,
+  request: BulkLinkItem,
 ): Promise<{ edge: Edge; created?: boolean }> {
   // CAS-ADR-029 v4 plural-noun: single endpoint POST /sage_vaults/{id}/edges
   // takes an items array; the singleton-shaped caller signature is preserved
@@ -25,12 +26,12 @@ export async function createEdge(
   // the per-item result envelope.
   const response = await apiPost<BulkLinkResponse>(
     `/sage_vaults/${pathSegment(vaultId)}/edges`,
-    { items: [request] },
+    { items: [request] } satisfies BulkLinkRequest,
   );
   const item: BulkLinkItemResult | undefined = response.results[0];
   if (!item || item.status !== 'success' || !item.edge) {
     const err = item?.error;
     throw new Error(err ? `${err.error}: ${err.message}` : 'create_edge failed');
   }
-  return { edge: item.edge, created: item.created };
+  return { edge: item.edge, created: item.created ?? undefined };
 }

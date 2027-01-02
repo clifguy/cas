@@ -29,9 +29,11 @@ worse, stale prose that no gate catches. Work through the full blast radius.
    attempt to fix the served text anywhere else fails that test.
 4. **Producer code** — wherever the value is assembled (e.g. the service that
    builds the response kwargs).
-5. **Frontend TypeScript interface** — `app/src/api/types.ts` is hand-mirrored
-   (no transform layer); `tsc -b` is the boundary gate. Update the interface and
-   every consumer.
+5. **Frontend TypeScript types** — `app/src/api/types.ts` is generated from the
+   specifications. Run `python -m scripts.generate_app_types --write`, then fix
+   what `npx tsc -b` reports in `app/`. If the generator stops, it names the
+   entry to edit; `tests/app/test_app_types_build.py` lists every place a
+   change can need an edit.
 6. **Tests** — hard-coded spot-guards in `tests/sage/test_openapi_conformance.py`
    and body/attribute assertions in the app and service test suites.
 7. **Test-plan docs** — `tests/app/*.md` list response fields by name.
