@@ -1,0 +1,312 @@
+# The request, response and refusal shapes of ingest_documents in v4.
+# In a request, null for a named option means not given: drop those nulls before validating, but never inside
+# tier3_metadata or adapter_config, where null is a value. The published schema marks optional fields nullable.
+# Documents, previews and upload recipes are reduced here to the fields this contract decides.
+$defs:
+  DocumentId: {type: string, pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"}
+  FileKey: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+
+  Refusal:
+    type: object
+    additionalProperties: false
+    required: [code, message]
+    properties:
+      code: {type: string}
+      message: {type: string}
+      detail: {type: object, minProperties: 1}
+
+  RefusalResponse:
+    # A refusal of the whole call. Refused items use Refusal.
+    type: object
+    additionalProperties: false
+    required: [code, message, read_meta]
+    properties:
+      code: {type: string}
+      message: {type: string}
+      detail: {type: object, minProperties: 1}
+      read_meta:
+        type: object
+        additionalProperties: false
+        required: [success, body_present, server_build]
+        properties: {success: {const: false}, body_present: {const: false}, server_build: {type: string}}
+
+  FileMetadata:
+    type: object
+    additionalProperties: false
+    properties:
+      title: {type: [string, "null"]}
+      version_label: {type: [string, "null"]}
+      project: {type: [string, "null"]}
+      doc_type: {type: [string, "null"]}
+      authority_scope: {type: [string, "null"]}
+      document_date: {type: [string, "null"], format: date}
+      tags: {type: [array, "null"], items: {type: string}}
+
+  FileOptions:
+    # What one file carries on every route.
+    type: object
+    properties:
+      file_key: {$ref: "#/$defs/FileKey"}
+      sha256: {type: string, pattern: "^(sha256:)?[0-9a-fA-F]{64}$"}
+      source_type: {enum: [markdown, docx, pdf, email, onenote, teams_chat, xlsx, pptx, structured_data, image, audio, video]}
+      adapter_config: {type: object}
+      metadata: {$ref: "#/$defs/FileMetadata"}
+      tier3_metadata: {type: object}
+      predecessor_id: {$ref: "#/$defs/DocumentId"}
+      predecessor_file_key: {$ref: "#/$defs/FileKey"}
+      expected_head_version_token: {type: string}
+      succession: {enum: [separate, infer]}
+      force: {type: boolean, default: false}
+      document_id: {$ref: "#/$defs/DocumentId"}
+      relocated_from: {type: object}
+    allOf:
+      - not: {required: [predecessor_id, predecessor_file_key]}
+      - not: {required: [predecessor_id, succession]}
+      - not: {required: [predecessor_file_key, succession]}
+      # A relocated file starts its own chain (CAS-ADR-050).
+      - not: {required: [relocated_from, predecessor_id]}
+      - not: {required: [relocated_from, predecessor_file_key]}
+      - not: {required: [relocated_from, succession], properties: {succession: {const: infer}}}
+      - if: {required: [expected_head_version_token]}
+        then: {required: [predecessor_id]}
+      - not: {required: [force, succession], properties: {force: {const: true}, succession: {const: infer}}}
+      - if: {required: [document_id]}
+        then: {required: [force], properties: {force: {const: true}}}
+
+  IngestDocumentsFile:
+    allOf: [{$ref: "#/$defs/FileOptions"}]
+    type: object
+    unevaluatedProperties: false
+    properties:
+      file_path: {type: string, minLength: 1}
+      transfer_token: {type: string, minLength: 1}
+    oneOf:
+      - required: [file_path]
+      - required: [transfer_token]
+
+  IngestDocumentsUploadFile:
+    allOf: [{$ref: "#/$defs/FileOptions"}]
+    type: object
+    unevaluatedProperties: false
+
+  CallOptions:
+    type: object
+    properties:
+      needs_review: {type: boolean, default: false}
+      infer_filename_edges: {type: boolean, default: false}
+      dry_run: {type: boolean, default: false}
+      response_mode: {enum: [light, full]}
+      created_by: {type: string}
+      agent: {type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"}
+
+  IngestDocumentsRequest:
+    allOf: [{$ref: "#/$defs/CallOptions"}]
+    type: object
+    unevaluatedProperties: false
+    required: [files]
+    properties:
+      files: {type: array, maxItems: 100, items: {$ref: "#/$defs/IngestDocumentsFile"}}
+
+  IngestDocumentsUploadRequest:
+    allOf: [{$ref: "#/$defs/CallOptions"}]
+    type: object
+    unevaluatedProperties: false
+    required: [files]
+    properties:
+      files: {type: array, maxItems: 100, items: {$ref: "#/$defs/IngestDocumentsUploadFile"}}
+
+  IngestDocumentsToolArguments:
+    # MCP only: what the tool publishes. A valid call is an IngestDocumentsRequest. The 19 arguments after
+    # CallOptions belong inside a files entry. They are published, untyped, only so that no client drops them
+    # silently: any that is not null is refused, before the files are read.
+    allOf: [{$ref: "#/$defs/CallOptions"}]
+    type: object
+    unevaluatedProperties: false
+    required: [files]
+    properties:
+      files: {type: array, maxItems: 100, items: {$ref: "#/$defs/IngestDocumentsFile"}}
+      # Refused with misplaced_metadata: these go in files[].metadata.
+      title: {}
+      version_label: {}
+      project: {}
+      doc_type: {}
+      authority_scope: {}
+      document_date: {}
+      tags: {}
+      # Refused with misplaced_file_option: these go in the files entry itself.
+      metadata: {}
+      tier3_metadata: {}
+      adapter_config: {}
+      source_type: {}
+      sha256: {}
+      relocated_from: {}
+      predecessor_id: {}
+      predecessor_file_key: {}
+      succession: {}
+      expected_head_version_token: {}
+      force: {}
+      document_id: {}
+
+  MisplacedArgumentDetail:
+    # detail of misplaced_metadata and misplaced_file_option.
+    type: object
+    additionalProperties: false
+    required: [fields, valid_keys, example]
+    properties:
+      fields: {type: array, minItems: 1, items: {type: string}}
+      valid_keys: {type: array, minItems: 1, items: {type: string}}
+      example: {type: string}
+
+  ResultDocument:
+    type: object
+    # The short document. The full one is the v4 Document, which has all of these.
+    required: [document_id, title, lifecycle_status, pipeline_status, metadata_confirmed, version_token]
+    properties:
+      document_id: {$ref: "#/$defs/DocumentId"}
+      title: {type: string}
+      version_label: {type: string}
+      doc_type: {type: string}
+      lifecycle_status: {type: string}
+      pipeline_status: {type: string}
+      metadata_confirmed: {type: boolean}
+      version_token: {type: string}
+    not: {required: [id]}
+
+  IngestDocumentsPreview:
+    type: object
+    required: [would_create, resolved_doc_type, resolved_source_type, source_content_hash, succession_checked, tier3_validated, requirements]
+    properties:
+      would_create: {type: boolean}
+      succession_checked: {type: boolean}
+
+  IngestDocumentsItemResult:
+    type: object
+    additionalProperties: false
+    required: [file_index, filename, status]
+    properties:
+      file_index: {type: integer, minimum: 0}
+      file_key: {$ref: "#/$defs/FileKey"}
+      filename: {type: string}
+      status: {enum: [success, error]}
+      created: {type: boolean}
+      document: {$ref: "#/$defs/ResultDocument"}
+      predecessor_id: {$ref: "#/$defs/DocumentId"}
+      # Dry run only: a file in the same call has no document ID yet.
+      predecessor_file_index: {type: integer, minimum: 0}
+      successor_file_index: {type: integer, minimum: 0}
+      successor_id: {$ref: "#/$defs/DocumentId"}
+      removed_edge_ids: {type: array, minItems: 1, items: {type: string}}
+      preview: {$ref: "#/$defs/IngestDocumentsPreview"}
+      warnings: {type: array, minItems: 1, items: {type: string}}
+      error: {$ref: "#/$defs/Refusal"}
+    oneOf:
+      - properties: {status: {const: success}}
+        required: [created, document]
+        not: {anyOf: [{required: [error]}, {required: [preview]}]}
+      - properties: {status: {const: success}}
+        required: [preview]
+        not: {anyOf: [{required: [error]}, {required: [document]}, {required: [created]}]}
+      - properties: {status: {const: error}}
+        required: [error]
+        not:
+          anyOf:
+            - {required: [document]}
+            - {required: [preview]}
+            - {required: [created]}
+            - {required: [predecessor_id]}
+            - {required: [successor_id]}
+            - {required: [predecessor_file_index]}
+            - {required: [successor_file_index]}
+            - {required: [removed_edge_ids]}
+
+  EdgeWarning:
+    # v3's EdgeWarning with source and target renamed. IDs may be empty when a rule names no document.
+    type: object
+    additionalProperties: false
+    required: [source_id, target_id, edge_type, reason, detail]
+    properties:
+      source_id: {type: string}
+      target_id: {type: string}
+      edge_type: {type: string}
+      reason: {type: string}
+      detail: {type: string}
+
+  InferredEdges:
+    type: object
+    additionalProperties: false
+    required: [created, staged]
+    properties:
+      created: {type: object, additionalProperties: {type: integer}}
+      staged: {type: object, additionalProperties: {type: integer}}
+      warnings: {type: array, minItems: 1, items: {$ref: "#/$defs/EdgeWarning"}}
+
+  IngestDocumentsResponse:
+    type: object
+    additionalProperties: false
+    required: [results, success_count, error_count, total, dry_run]
+    properties:
+      results: {type: array, items: {$ref: "#/$defs/IngestDocumentsItemResult"}}
+      success_count: {type: integer}
+      error_count: {type: integer}
+      total: {type: integer}
+      dry_run: {type: boolean}
+      inferred_edges: {$ref: "#/$defs/InferredEdges"}
+
+  UploadRecipe:
+    # Shared with restore_vault_source_file, whose entry has no file_index or file_key.
+    type: object
+    additionalProperties: false
+    required: [status, method, token_header, expires_at, max_bytes, uploads]
+    properties:
+      status: {const: upload_required}
+      method: {const: PUT}
+      token_header: {const: X-Upload-Token}
+      expires_at: {type: string}
+      max_bytes: {type: integer}
+      uploads:
+        type: array
+        minItems: 1
+        items:
+          type: object
+          additionalProperties: false
+          required: [file_path, transfer_id, transfer_token, url]
+          properties:
+            file_index: {type: integer}
+            file_key: {$ref: "#/$defs/FileKey"}
+            file_path: {type: string}
+            transfer_id: {type: string}
+            transfer_token: {type: string}
+            url: {type: string}
+            sha256: {type: string}
+            dry_run_validated: {type: array, items: {type: string}}
+            dry_run_error: {$ref: "#/$defs/Refusal"}
+
+  IngestDocumentsUploadRecipe:
+    # What ingest_documents returns: every entry says which file it is for.
+    allOf: [{$ref: "#/$defs/UploadRecipe"}]
+    properties:
+      uploads: {type: array, items: {type: object, required: [file_index]}}
+
+  ProgressEvent:
+    type: object
+    additionalProperties: false
+    required: [event_type, file_index, total_files, filename, status]
+    properties:
+      event_type: {const: progress}
+      file_index: {type: integer}
+      total_files: {type: integer}
+      file_key: {$ref: "#/$defs/FileKey"}
+      filename: {type: string}
+      status: {enum: [started, success, error]}
+      document_id: {$ref: "#/$defs/DocumentId"}
+      error: {$ref: "#/$defs/Refusal"}
+  ResultEvent:
+    type: object
+    additionalProperties: false
+    required: [event_type, body]
+    properties: {event_type: {const: result}, body: {$ref: "#/$defs/IngestDocumentsResponse"}}
+  ErrorEvent:
+    type: object
+    additionalProperties: false
+    required: [event_type, error]
+    properties: {event_type: {const: error}, error: {$ref: "#/$defs/RefusalResponse"}}

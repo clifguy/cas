@@ -1,0 +1,1663 @@
+# The caller-facing vocabulary of SAGE. One concept has one name on every surface,
+# and one name means one concept. CAS-ADR-029 states the rule, and this file holds
+# the nouns it applies to. Verbs are governed by CAS-ADR-033.
+#
+# It lists the names v4 renames, moves or removes, and keeps one state for each place
+# where a v3 name is published. It also lists the new names that the v4 ingest schema,
+# the examples and the other changed operations use. Some new `detail` fields of
+# refusals appear in none of these and have no row.
+#
+# tests/test_vocabulary.py compares it with the two API specifications, the MCP
+# catalog and the v4 rename list. What that cannot show is listed at the top of
+# tests/helpers/vocabulary.py.
+#
+# How to read a row
+#   name        the v4 name of a noun; under `retire` and in other sections, the v3 name
+#   names       v3 names that go only from the schemas or tools the row gives
+#   means       the one concept it stands for, in v4
+#   not         a similar name that is a different concept, and why
+#   retire      v3 names of the concept, each with its locations
+#   use         the v4 name, where it is not the name of the row
+#   at          every location where v3 has the name, with the state of each
+#   keep        locations where the word is not renamed: it means something else there,
+#               it has its state in another section, or it goes with its schema
+#   listed_as, listed_at, listed_use
+#               the words of the rename list, where it has a phrase and not a name
+#
+# States
+#   pending     still published under the v3 name
+#   done        renamed
+#   removed     gone, with no name in its place
+#
+# A change that renames or removes a published name sets the state of its location
+# in the same pull request. So does one that publishes a retired word where it means
+# something else: it adds that location to `keep`, as for `error` on an ingest result
+# or `metadata` on a file.
+#
+# A location that none of the three files can show is written as a mapping with its
+# `state` and, under `unpublished`, the test that covers it.
+#
+# Locations
+#   core:Component.property     property of a schema in the Core API
+#   app:Component.property      property of a schema in the App API
+#   core:operation?parameter    path or query parameter
+#   core:operation.property     property of an object written inline in a path
+#   core:operation, core:/path, core:Component
+#                               the operation, path or schema itself
+#   mcp:tool.argument.nested    argument of an MCP tool
+#   mcp:Component.property      property of a refusal that MCP tools declare
+#   mcp:refusal.error           the key that holds the code in an MCP refusal
+#   mcp:tool>key                key of an MCP answer, which no file shows
+#   surface:XError.code         the code of a refusal, whatever key holds it
+#
+# A location keeps the v3 name of its schema. Once that schema is renamed on the
+# surface, the check looks for the location under the v4 name.
+
+nouns:
+
+  # ---- identifiers -----------------------------------------------------------
+
+  - name: document_id
+    means: The identifier of a document.
+    retire:
+      - name: start_id
+        at:
+          "core:TraverseRequest.start_id": pending
+          "core:TraverseResponse.start_id": pending
+          "mcp:traverse.start_id": pending
+      - name: id
+        at:
+          "core:Document.id": pending
+          "core:DocumentSummary.id": pending
+          "core:DocumentSummaryLight.id": pending
+          "core:ChainEntry.id": pending
+      - name: candidate_ids
+        use: candidate_document_ids
+        at:
+          "core:RestoreTargetUnresolvedErrorDetail.candidate_ids": pending
+          "app:RestoreTargetUnresolvedErrorDetail.candidate_ids": pending
+          "mcp:RestoreTargetUnresolvedErrorDetail.candidate_ids": pending
+      - name: unmatched_ids
+        use: unmatched_document_ids
+        at:
+          "core:DocumentScopeUnmatchedErrorDetail.unmatched_ids": pending
+          "app:DocumentScopeUnmatchedErrorDetail.unmatched_ids": pending
+          "mcp:DocumentScopeUnmatchedErrorDetail.unmatched_ids": pending
+      - name: doc_id
+        at:
+          "core:BulkLifecycleItem.doc_id": pending
+          "core:BulkMetadataItem.doc_id": pending
+          "mcp:chain.doc_id": pending
+          "mcp:get_document.doc_id": pending
+          "mcp:list_headings.doc_id": pending
+          "mcp:read_projection.doc_id": pending
+          "mcp:read_section.doc_id": pending
+          "mcp:update_lifecycles.items.doc_id": pending
+          "mcp:update_metadata.items.doc_id": pending
+
+  - name: vault_id
+    means: The identifier of a vault.
+    retire:
+      - name: id
+        at:
+          "core:VaultSummary.id": pending
+          "core:UnavailableVault.id": pending
+
+  - name: edge_id
+    means: The identifier of an edge in the graph.
+    not:
+      staging_edge_id: A proposed edge awaiting review. The two identifier spaces never cross.
+    retire:
+      - name: id
+        at:
+          "core:Edge.id": pending
+      - name: production_edge_id
+        listed_at: "`update_staging_edge`, when confirmed"
+        at:
+          "core:StagingEdgeConfirmResponse.production_edge_id": pending
+          "mcp:update_staging_edge>production_edge_id":
+            state: pending
+            unpublished: "tests/app/test_mcp_app_tools.py::TestStagingEdgeActions::test_mcp_010_confirm_moves_to_production"
+
+  - name: staging_edge_id
+    means: The identifier of a proposed edge awaiting review.
+    retire:
+      - name: edge_id
+        at:
+          "core:update_staging_edge?edge_id": pending
+          "core:confirm_staging_edge?edge_id": pending
+          "core:dismiss_staging_edge?edge_id": pending
+          "mcp:update_staging_edge.edge_id": pending
+          "core:StagingEdgeNotFoundErrorDetail.edge_id": pending
+          "app:StagingEdgeNotFoundErrorDetail.edge_id": pending
+          "mcp:StagingEdgeNotFoundErrorDetail.edge_id": pending
+        keep:
+          - "core:DriftEntry.edge_id"
+          - "core:EdgeHit.edge_id"
+          - "core:EdgeNotFoundErrorDetail.edge_id"
+          - "app:EdgeNotFoundErrorDetail.edge_id"
+          - "mcp:EdgeNotFoundErrorDetail.edge_id"
+          - "core:InvalidEdgeIdErrorDetail.edge_id"
+          - "app:InvalidEdgeIdErrorDetail.edge_id"
+          - "mcp:InvalidEdgeIdErrorDetail.edge_id"
+          - "core:ResolutionPathEntry.edge_id"
+          - "core:UnlinkResponse.edge_id"
+          - "core:delete_edge?edge_id"
+          - "mcp:delete_edge.edge_id"
+      - name: id
+        at:
+          "core:StagingEdge.id": pending
+
+  - name: removed_edge_ids
+    means: The links that version inference replaced while it stored a file.
+
+  - name: source_id
+    means: The document at the source end of an edge.
+    retire:
+      - name: source
+        at:
+          "core:EdgeWarning.source": pending
+          "app:EdgeWarning.source": pending
+        keep:
+          - "core:AssertedAgent.source"
+          - "core:ExtractedField.source"
+
+  - name: target_id
+    means: The document at the target end of an edge.
+    retire:
+      - name: target
+        at:
+          "core:EdgeWarning.target": pending
+          "app:EdgeWarning.target": pending
+        keep:
+          - "core:DiscoverRequest.target"
+          - "core:DiscoverResponse.target"
+          - "core:ModeParameterMismatchErrorDetail.target"
+          - "app:ModeParameterMismatchErrorDetail.target"
+          - "mcp:ModeParameterMismatchErrorDetail.target"
+          - "mcp:search.target"
+
+  # ---- versions: four concepts that share the word ---------------------------
+
+  - name: version_label
+    means: The human-readable version a document carries, such as v3.
+    retire:
+      - name: version
+        at:
+          "core:BatchIngestParsedMetadata.version": pending
+          "app:ParsedMetadata.version": pending
+          "mcp:bulk_ingest_document.files.parsed_metadata.version": pending
+
+  - name: version_token
+    means: >-
+      The opaque concurrency token of a document record. Sent back as expected_version_token, or
+      as expected_head_version_token when it guards the head of a chain.
+    not:
+      expected_config_version: The revision of a vault configuration.
+    retire:
+      - name: expected_version
+        use: expected_version_token
+        at:
+          "core:BulkMetadataItem.expected_version": pending
+          "core:UpdateMetadataRequest.expected_version": pending
+          "core:StaleReadErrorDetail.expected_version": pending
+          "app:StaleReadErrorDetail.expected_version": pending
+          "mcp:StaleReadErrorDetail.expected_version": pending
+          "mcp:update_metadata.items.expected_version": pending
+      - name: expected_head_version
+        use: expected_head_version_token
+        at:
+          "core:IngestRequest.expected_head_version": pending
+          "core:StaleChainHeadErrorDetail.expected_head_version": pending
+          "app:StaleChainHeadErrorDetail.expected_head_version": pending
+          "mcp:StaleChainHeadErrorDetail.expected_head_version": pending
+          "mcp:ingest_document.expected_head_version": pending
+      - name: current_version
+        use: current_version_token
+        at:
+          "core:StaleReadErrorDetail.current_version": pending
+          "app:StaleReadErrorDetail.current_version": pending
+          "mcp:StaleReadErrorDetail.current_version": pending
+      - name: current_head_version
+        use: current_head_version_token
+        at:
+          "core:StaleChainHeadErrorDetail.current_head_version": pending
+          "app:StaleChainHeadErrorDetail.current_head_version": pending
+          "mcp:StaleChainHeadErrorDetail.current_head_version": pending
+
+  - name: version_id
+    means: >-
+      The document id of one particular version in a chain, always with a qualifier in front, as
+      in synced_from_version_id.
+    retire:
+      - name: recorded_version_id
+        use: synced_from_version_id
+        at:
+          "core:DriftEntry.recorded_version_id": pending
+      - name: source_valid_from_version
+        use: source_valid_from_version_id
+        at:
+          "core:BulkLinkItem.source_valid_from_version": pending
+          "core:LinkRequest.source_valid_from_version": pending
+          "core:Edge.source_valid_from_version": pending
+          "core:EdgeHit.source_valid_from_version": pending
+          "mcp:create_edges.items.source_valid_from_version": pending
+      - name: target_valid_from_version
+        use: target_valid_from_version_id
+        at:
+          "core:BulkLinkItem.target_valid_from_version": pending
+          "core:LinkRequest.target_valid_from_version": pending
+          "core:Edge.target_valid_from_version": pending
+          "core:EdgeHit.target_valid_from_version": pending
+          "mcp:create_edges.items.target_valid_from_version": pending
+      - name: synced_from_version
+        use: synced_from_version_id
+        at:
+          "core:BulkLinkItem.synced_from_version": pending
+          "core:LinkRequest.synced_from_version": pending
+          "core:Edge.synced_from_version": pending
+          "core:SyncedFromVersionNotInSourceChainErrorDetail.synced_from_version": pending
+          "app:SyncedFromVersionNotInSourceChainErrorDetail.synced_from_version": pending
+          "mcp:SyncedFromVersionNotInSourceChainErrorDetail.synced_from_version": pending
+          "mcp:create_edges.items.synced_from_version": pending
+      - name: valid_until_version
+        use: valid_until_version_id
+        at:
+          "core:Edge.valid_until_version": pending
+      - name: tombstone_version
+        use: valid_until_version_id
+        at:
+          "core:ResolutionPathEntry.tombstone_version": pending
+      - name: anchor_version
+        use: anchor_version_id
+        at:
+          "core:ResolutionPathEntry.anchor_version": pending
+
+  # ---- the place of a file among versions ------------------------------------
+
+  - name: succession
+    means: How a file that names no predecessor is placed among the versions of a document.
+
+  - name: succession_checked
+    means: Whether a dry run could finish comparing a file with the versions already stored.
+
+  - name: order
+    means: >-
+      Whether a file comes before or after the current document it matches, or that cannot be
+      told.
+
+  - name: likely_predecessor_id
+    means: The stored document that a refused file probably replaces.
+
+  - name: likely_predecessor_file_index
+    means: The position of the file in the same call that a refused file probably replaces.
+
+  - name: predecessor_file_key
+    means: The file_key of the file in the same call that this file replaces.
+
+  - name: predecessor_file_index
+    means: The position of the file in the same call that this file replaces, given in a dry run.
+
+  - name: successor_file_index
+    means: The position of the file in the same call that replaces this file, given in a dry run.
+
+  # ---- document metadata -----------------------------------------------------
+
+  - name: document_date
+    means: The calendar date a document carries.
+    retire:
+      - name: date
+        at:
+          "core:BatchIngestParsedMetadata.date": pending
+          "app:ParsedMetadata.date": pending
+          "mcp:bulk_ingest_document.files.parsed_metadata.date": pending
+
+  - name: tags
+    means: The labels stored on a document.
+    retire:
+      - name: codes
+        at:
+          "core:BatchIngestParsedMetadata.codes": pending
+          "app:ParsedMetadata.codes": pending
+          "mcp:bulk_ingest_document.files.parsed_metadata.codes": pending
+          "core:ParseFilenameResponse.codes": pending
+
+  - name: metadata
+    means: >-
+      The descriptive fields of one document, as a caller supplies them to an ingest or receives
+      them from a directory listing to pass on.
+    retire:
+      - name: parsed_metadata
+        at:
+          "core:BatchIngestFileMetadata.parsed_metadata": pending
+          "app:IngestFileItem.parsed_metadata": pending
+          "app:ScanResultResponse.parsed_metadata": pending
+          "mcp:bulk_ingest_document.files.parsed_metadata": pending
+
+  - name: request
+    means: The JSON part of a multipart upload, which carries every option of the call.
+    retire:
+      - name: metadata
+        at:
+          "core:bulk_ingest_document_upload.metadata": pending
+        keep:
+          - "core:IngestRequest.metadata"
+          - "mcp:ingest_document.metadata"
+
+  - name: last_modified_at
+    means: When a caller last made a named change to a document.
+    not:
+      updated_at: When the record last changed for any reason, processing included.
+
+  - name: lifecycle_status
+    means: The lifecycle state one document is in.
+    not:
+      state: A state as the vault configuration declares it.
+    retire:
+      - name: current_state
+        at:
+          "core:InvalidLifecycleTransitionErrorDetail.current_state": pending
+          "app:InvalidLifecycleTransitionErrorDetail.current_state": pending
+          "mcp:InvalidLifecycleTransitionErrorDetail.current_state": pending
+          "core:LifecycleStateNotApplicableErrorDetail.current_state": pending
+          "app:LifecycleStateNotApplicableErrorDetail.current_state": pending
+          "mcp:LifecycleStateNotApplicableErrorDetail.current_state": pending
+          "core:SupersedeTargetNotActiveErrorDetail.current_state": pending
+          "app:SupersedeTargetNotActiveErrorDetail.current_state": pending
+          "mcp:SupersedeTargetNotActiveErrorDetail.current_state": pending
+          "core:SupersedesEdgeExistsErrorDetail.current_state": pending
+          "app:SupersedesEdgeExistsErrorDetail.current_state": pending
+          "mcp:SupersedesEdgeExistsErrorDetail.current_state": pending
+
+  - name: rationale
+    means: Why an edge exists.
+    retire:
+      - name: inference_evidence
+        at:
+          "core:StagingEdge.inference_evidence": pending
+
+  - name: infer_filename_edges
+    means: Whether a call also links documents by the codes in their filenames.
+
+  - name: inferred_edges
+    means: The links that codes in filenames led to, created or awaiting review.
+
+  - name: staged
+    means: How many inferred links await review, by edge type.
+
+  # ---- files and bytes -------------------------------------------------------
+
+  - name: file_path
+    means: >-
+      The file a call is about, exactly as the caller names it: an absolute path on the caller's
+      machine, a path relative to the vault's storage root for a file already there, or the
+      filename of an upload.
+    not:
+      source_path: The path the vault records for its retained copy.
+    retire:
+      - name: source
+        at:
+          "core:IngestRequest.source": pending
+          "core:SourceFileRestoreRequest.source": pending
+          "core:UploadRecipeItem.source": pending
+          "core:RelocationSourceUndeliveredErrorDetail.source": pending
+          "app:RelocationSourceUndeliveredErrorDetail.source": pending
+          "mcp:RelocationSourceUndeliveredErrorDetail.source": pending
+          "core:RestoreSourceNotAbsoluteErrorDetail.source": pending
+          "app:RestoreSourceNotAbsoluteErrorDetail.source": pending
+          "mcp:RestoreSourceNotAbsoluteErrorDetail.source": pending
+          "core:SourceDigestMismatchErrorDetail.source": pending
+          "app:SourceDigestMismatchErrorDetail.source": pending
+          "mcp:SourceDigestMismatchErrorDetail.source": pending
+          "core:SourceFileNotFoundErrorDetail.source": pending
+          "app:SourceFileNotFoundErrorDetail.source": pending
+          "mcp:SourceFileNotFoundErrorDetail.source": pending
+          "mcp:ingest_document.source": pending
+          "mcp:restore_vault_source_file.source": pending
+      - name: source_path
+        at:
+          "core:BatchIngestFileError.source_path": pending
+          "app:BatchIngestFileError.source_path": pending
+          "core:SourceUnreadableErrorDetail.source_path": pending
+          "app:SourceUnreadableErrorDetail.source_path": pending
+          "mcp:SourceUnreadableErrorDetail.source_path": pending
+        keep:
+          - "core:Document.source_path"
+          - "core:DocumentSummary.source_path"
+          - "core:ReadProjectionResponse.source_path"
+          - "core:SourceFileIntegrityEntry.source_path"
+          - "core:SourceFileRestoreReport.source_path"
+          - "core:ContentFileMissingErrorDetail.source_path"
+          - "app:ContentFileMissingErrorDetail.source_path"
+          - "mcp:ContentFileMissingErrorDetail.source_path"
+          - "core:SourcePathSharedErrorDetail.source_path"
+          - "app:SourcePathSharedErrorDetail.source_path"
+          - "mcp:SourcePathSharedErrorDetail.source_path"
+          - "core:VaultSourcePathRefusedErrorDetail.source_path"
+          - "app:VaultSourcePathRefusedErrorDetail.source_path"
+          - "mcp:VaultSourcePathRefusedErrorDetail.source_path"
+          - "core:VaultSourceStoreRefusedErrorDetail.source_path"
+          - "app:VaultSourceStoreRefusedErrorDetail.source_path"
+          - "mcp:VaultSourceStoreRefusedErrorDetail.source_path"
+          - "core:VaultSourceStoreUnavailableErrorDetail.source_path"
+          - "app:VaultSourceStoreUnavailableErrorDetail.source_path"
+          - "mcp:VaultSourceStoreUnavailableErrorDetail.source_path"
+
+  - name: sha256
+    means: The digest of a file a caller sends or receives.
+    not:
+      source_content_hash: The digest recorded on a stored document.
+    retire:
+      - name: file_hash
+        at:
+          "app:ScanResultResponse.file_hash": pending
+      - name: content_hash
+        at:
+          "core:DocumentWithContent.content_hash": pending
+          "core:DownloadRecipe.content_hash": pending
+          "core:RestoreTargetUnresolvedErrorDetail.content_hash": pending
+          "app:RestoreTargetUnresolvedErrorDetail.content_hash": pending
+          "mcp:RestoreTargetUnresolvedErrorDetail.content_hash": pending
+        # The digest of the manifest itself, not of a file.
+        keep:
+          - "core:CoverageManifest.content_hash"
+      - name: delivered_content_hash
+        use: delivered_sha256
+        at:
+          "core:RestoreProvenanceMismatchErrorDetail.delivered_content_hash": pending
+          "app:RestoreProvenanceMismatchErrorDetail.delivered_content_hash": pending
+          "mcp:RestoreProvenanceMismatchErrorDetail.delivered_content_hash": pending
+
+  - name: file_key
+    means: A name the caller chooses for one file of a call, returned with that file's result.
+    not:
+      file_index: The position of a file in the call.
+
+  - name: source_content_hash
+    means: The digest of the source bytes a stored document was made from.
+    not:
+      stored_content_hash: The digest of the retained copy, which a store may rewrite.
+    retire:
+      - name: source_hash
+        at:
+          "core:CoverageManifest.source_hash": pending
+          "core:ProcessingIdentity.source_hash": pending
+
+  - name: transfer_token
+    means: >-
+      The one-time credential a transfer recipe issues, for one direction. The byte leg presents
+      it in a header. For an upload, the completing call also sends it back under this name.
+    not:
+      transfer_id: The correlation id of a transfer. It is not a credential.
+    retire:
+      - name: token
+        at:
+          "core:UploadRecipeItem.token": pending
+          "core:DownloadRecipe.token": pending
+
+  - name: size_bytes
+    means: A number of bytes.
+    not:
+      body_length: A number of characters in a text body.
+    retire:
+      - name: size
+        at:
+          "core:TransferUploadResult.size": pending
+          "core:UnreferencedSourceFile.size": pending
+      - name: content_size
+        at:
+          "core:DocumentWithContent.content_size": pending
+          "core:DownloadRecipe.content_size": pending
+          "core:ReadProjectionResponse.content_size": pending
+
+  - name: adapter_config
+    means: The source-adapter settings of one document.
+    not:
+      config: A whole vault configuration.
+      adapter_defaults: The vault-wide base those settings override.
+    retire:
+      - name: config
+        at:
+          "core:IngestRequest.config": pending
+          "mcp:ingest_document.config": pending
+        keep:
+          - "core:CreateVaultRequest.config"
+          - "mcp:create_vault.config"
+
+  - name: config_sections
+    means: The sections of a vault configuration a caller asks for.
+
+  - name: doc_type_definition
+    means: One document type as the vault configuration declares it.
+    not:
+      doc_type: The name of a document type.
+
+  - name: write_to_path
+    means: A path the caller chooses for a delivered body.
+    not:
+      output_path: >-
+        A path inside the server's own vault tree. A different destination, so both names stay.
+
+  # ---- retrieval -------------------------------------------------------------
+
+  - name: max_depth
+    means: The most levels a walk descends.
+    not:
+      depth: The level a returned node was found at.
+    retire:
+      - name: depth
+        at:
+          "core:TraverseRequest.depth": pending
+          "mcp:traverse.depth": pending
+        keep:
+          - "core:TraversalNode.depth"
+
+  - name: section_count
+    means: A number of document sections. A section may be stored as several passages.
+    not:
+      passage_count: A number of stored passages.
+    retire:
+      - name: chunk_count
+        at:
+          "core:ReadSectionResponse.chunk_count": pending
+      - name: matched_chunk_count
+        use: matched_section_count
+        at:
+          "core:DiscoverHit.matched_chunk_count": pending
+
+  - name: hit_text
+    means: >-
+      The text a search hit carries, which is the matching passage or, in deterministic mode, the
+      section asked for.
+    not:
+      content: Source bytes, base64-encoded.
+      section_text: The whole text that reading a section returns.
+    retire:
+      - name: chunk_content
+        at:
+          "core:DiscoverHit.chunk_content": pending
+
+  - name: relevance_score
+    means: How relevant a search hit is.
+    retire:
+      - name: min_relevance
+        use: min_relevance_score
+        at:
+          "core:DiscoverRequest.min_relevance": pending
+          "mcp:search.min_relevance": pending
+
+  # ---- counts ----------------------------------------------------------------
+
+  - name: count
+    means: How many rows this response carries.
+    retire:
+      - name: length
+        at:
+          "core:ChainResponse.length": pending
+
+  - name: total_available
+    means: How many rows match before paging.
+    retire:
+      - name: total_length
+        at:
+          "core:ChainResponse.total_length": pending
+
+  - name: document_count
+    means: How many documents a vault holds.
+    retire:
+      - name: total_documents
+        at:
+          "core:VaultStatsResponse.total_documents": pending
+
+  - name: staging_edge_count
+    means: How many proposed edges await review.
+    retire:
+      - name: pending_edge_count
+        at:
+          "core:HealthIndicators.pending_edge_count": pending
+      - name: staged_count
+        at:
+          "core:EdgeTypeInUseErrorDetail.staged_count": pending
+          "app:EdgeTypeInUseErrorDetail.staged_count": pending
+          "mcp:EdgeTypeInUseErrorDetail.staged_count": pending
+          "core:EdgeTypePolicyChangeRefusedErrorDetail.staged_count": pending
+          "app:EdgeTypePolicyChangeRefusedErrorDetail.staged_count": pending
+          "mcp:EdgeTypePolicyChangeRefusedErrorDetail.staged_count": pending
+
+  - name: edge_count
+    means: How many edges the graph holds.
+    retire:
+      - name: total_edges
+        at:
+          "core:VaultStatsResponse.total_edges": pending
+
+  - name: pending_metadata_count
+    means: How many documents have unconfirmed metadata.
+
+  - name: error_count
+    means: How many items of a run were refused with an error.
+    not:
+      failed_count: >-
+        How many stored documents a run took up without finishing. They were not refused.
+
+  - name: failed_pipeline_count
+    means: How many stored documents have a failed processing run.
+    retire:
+      - name: failed_ingestion_count
+        at:
+          "core:HealthIndicators.failed_ingestion_count": pending
+
+  - name: skipped_abstract_count
+    means: How many documents have pipeline_status abstraction_skipped.
+    not:
+      interrupted_abstract_count: Abstraction that stopped before it finished.
+    retire:
+      - name: deferred_abstract_count
+        at:
+          "core:HealthIndicators.deferred_abstract_count": pending
+
+  - name: recomputed_count
+    means: How many abstracts a run regenerated.
+    retire:
+      - name: reabstracted_count
+        at:
+          "core:ReabstractReport.reabstracted_count": pending
+          "core:ReabstractSummaryEvent.reabstracted_count": pending
+
+  # ---- reports and refusals --------------------------------------------------
+
+  - name: existing_document_id
+    means: >-
+      The document a write collides with, because it already holds the same bytes or the same
+      unique metadata value.
+
+  - name: started_at
+    means: When a run began.
+    retire:
+      - name: start_time
+        at:
+          "core:ReabstractAlreadyInFlightErrorDetail.start_time": pending
+          "app:ReabstractAlreadyInFlightErrorDetail.start_time": pending
+          "mcp:ReabstractAlreadyInFlightErrorDetail.start_time": pending
+          "core:ReabstractDocumentAlreadyInFlightErrorDetail.start_time": pending
+          "app:ReabstractDocumentAlreadyInFlightErrorDetail.start_time": pending
+          "mcp:ReabstractDocumentAlreadyInFlightErrorDetail.start_time": pending
+          "core:RecomputePipelineAlreadyInFlightErrorDetail.start_time": pending
+          "app:RecomputePipelineAlreadyInFlightErrorDetail.start_time": pending
+          "mcp:RecomputePipelineAlreadyInFlightErrorDetail.start_time": pending
+          "core:VaultMigrationInFlightErrorDetail.start_time": pending
+          "app:VaultMigrationInFlightErrorDetail.start_time": pending
+          "mcp:VaultMigrationInFlightErrorDetail.start_time": pending
+
+  - name: preview
+    means: What a dry run would create, change or delete, in the operation's own shape.
+    not:
+      changes: The list of field-by-field differences on one document.
+    retire:
+      - name: preview_edge
+        at:
+          "core:UnlinkResponse.preview_edge": pending
+
+  - name: valid_keys
+    means: The argument or field names a call accepts, listed in a refusal.
+    not:
+      valid_values: The values one argument accepts.
+    retire:
+      - name: recognized
+        at:
+          "core:MisplacedFiltersErrorDetail.recognized": pending
+          "app:MisplacedFiltersErrorDetail.recognized": pending
+          "mcp:MisplacedFiltersErrorDetail.recognized": pending
+          "core:MisplacedMetadataErrorDetail.recognized": pending
+          "app:MisplacedMetadataErrorDetail.recognized": pending
+          "mcp:MisplacedMetadataErrorDetail.recognized": pending
+          "core:MisplacedTopLevelFieldErrorDetail.recognized": pending
+          "app:MisplacedTopLevelFieldErrorDetail.recognized": pending
+          "mcp:MisplacedTopLevelFieldErrorDetail.recognized": pending
+          "core:UndeclaredKeyErrorDetail.recognized": pending
+          "app:UndeclaredKeyErrorDetail.recognized": pending
+          "mcp:UndeclaredKeyErrorDetail.recognized": pending
+      - name: valid_params
+        at:
+          "core:UnknownParameterErrorDetail.valid_params": pending
+          "app:UnknownParameterErrorDetail.valid_params": pending
+          "mcp:UnknownParameterErrorDetail.valid_params": pending
+      - name: accepted
+        at:
+          "core:MissingDocumentIdentifierErrorDetail.accepted": pending
+          "app:MissingDocumentIdentifierErrorDetail.accepted": pending
+          "mcp:MissingDocumentIdentifierErrorDetail.accepted": pending
+
+  - name: valid_values
+    means: The values one argument accepts, listed in a refusal.
+    not:
+      valid_keys: The argument or field names a call accepts.
+    retire:
+      - name: valid_types
+        at:
+          "core:InvalidDocTypeErrorDetail.valid_types": pending
+          "app:InvalidDocTypeErrorDetail.valid_types": pending
+          "mcp:InvalidDocTypeErrorDetail.valid_types": pending
+      - name: valid_modes
+        at:
+          "core:InvalidModeErrorDetail.valid_modes": pending
+          "app:InvalidModeErrorDetail.valid_modes": pending
+          "mcp:InvalidModeErrorDetail.valid_modes": pending
+
+  - name: operation
+    means: The caller's operation a refusal is about, by its one name on both surfaces.
+    not:
+      store_operation: An internal action of a store.
+    retire:
+      - name: tool
+        at:
+          "core:MissingDocumentIdentifierErrorDetail.tool": pending
+          "app:MissingDocumentIdentifierErrorDetail.tool": pending
+          "mcp:MissingDocumentIdentifierErrorDetail.tool": pending
+          "core:UnknownParameterErrorDetail.tool": pending
+          "app:UnknownParameterErrorDetail.tool": pending
+          "mcp:UnknownParameterErrorDetail.tool": pending
+        # The same meaning, but v4 no longer returns this refusal.
+        keep:
+          - "core:AmbiguousDocumentIdentifierErrorDetail.tool"
+          - "app:AmbiguousDocumentIdentifierErrorDetail.tool"
+          - "mcp:AmbiguousDocumentIdentifierErrorDetail.tool"
+
+  - name: store_operation
+    means: The internal storage action that failed, in the store's own words.
+    retire:
+      - name: operation
+        at:
+          "core:StorageQueryFailedErrorDetail.operation": pending
+          "app:StorageQueryFailedErrorDetail.operation": pending
+          "mcp:StorageQueryFailedErrorDetail.operation": pending
+          "core:VaultSourceStoreRefusedErrorDetail.operation": pending
+          "app:VaultSourceStoreRefusedErrorDetail.operation": pending
+          "mcp:VaultSourceStoreRefusedErrorDetail.operation": pending
+          "core:VaultSourceStoreUnavailableErrorDetail.operation": pending
+          "app:VaultSourceStoreUnavailableErrorDetail.operation": pending
+          "mcp:VaultSourceStoreUnavailableErrorDetail.operation": pending
+        keep:
+          - "core:CallerFilesystemUnavailableErrorDetail.operation"
+          - "app:CallerFilesystemUnavailableErrorDetail.operation"
+          - "mcp:CallerFilesystemUnavailableErrorDetail.operation"
+          - "core:UndeclaredKeyErrorDetail.see_also.operation"
+          - "app:UndeclaredKeyErrorDetail.see_also.operation"
+          - "mcp:UndeclaredKeyErrorDetail.see_also.operation"
+
+  - name: message
+    means: What went wrong, in prose.
+    not:
+      code: The machine-readable code of the same refusal.
+    retire:
+      - name: error
+        at:
+          "core:ReabstractProgressEvent.error": pending
+        keep:
+          - "core:ProgressEvent.error"
+          - "app:ProgressEvent.error"
+          - "core:BulkLifecycleItemResult.error"
+          - "core:BulkLinkItemResult.error"
+          - "core:BulkMetadataItemResult.error"
+      - name: error_message
+        at:
+          "core:ReabstractReportEntry.error_message": pending
+
+  - name: code
+    means: The machine-readable code of a refusal.
+    retire:
+      - name: error
+        listed_at: >-
+          The code of a refused item in `update_metadata`, `update_lifecycles` and `create_edges`,
+          and every MCP refusal
+        at:
+          "mcp:refusal.error": pending
+          "core:BulkMetadataItemResult.error.error":
+            state: pending
+            unpublished: "tests/sage/test_bulk_metadata_router.py::test_http_error_envelope_intact_in_light_mode"
+          "core:BulkLifecycleItemResult.error.error":
+            state: pending
+            unpublished: "tests/sage/test_bulk_lifecycle_router.py::test_http_error_envelope_intact_in_full_mode"
+          "core:BulkLinkItemResult.error.error":
+            state: pending
+            unpublished: "tests/sage/test_api_integration.py::test_link_self_referential_400"
+          "mcp:update_metadata>results.error.error":
+            state: pending
+            unpublished: "tests/sage/test_sage_bulk_update_metadata.py::test_error_envelope_intact_in_full_mode"
+          "mcp:update_lifecycles>results.error.error":
+            state: pending
+            unpublished: "tests/sage/test_sage_bulk_set_lifecycle.py::test_error_envelope_intact_in_full_mode"
+          "mcp:create_edges>results.error.error":
+            state: pending
+            unpublished: "tests/sage/test_sage_bulk_link.py::test_b1_self_referential_edge_per_item"
+
+  - name: status
+    means: What became of the item, call or step that carries it.
+    not:
+      lifecycle_status: The lifecycle state of a document.
+      pipeline_status: How far processing of a document has come.
+    retire:
+      - name: confirmed
+        listed_at: update_staging_edge
+        at:
+          "core:StagingEdgeConfirmResponse.confirmed": pending
+          "mcp:update_staging_edge>confirmed":
+            state: pending
+            unpublished: "tests/app/test_mcp_app_tools.py::TestStagingEdgeActions::test_mcp_010_confirm_moves_to_production"
+      - name: dismissed
+        listed_at: update_staging_edge
+        at:
+          "core:StagingEdgeDismissResponse.dismissed": pending
+          "mcp:update_staging_edge>dismissed":
+            state: pending
+            unpublished: "tests/app/test_mcp_app_tools.py::TestStagingEdgeActions::test_mcp_011_dismiss_deletes"
+
+  - name: body
+    means: The whole answer of a call, carried by the last event of a live stream.
+
+# ---------------------------------------------------------------------------
+# Operations and tools.
+# ---------------------------------------------------------------------------
+
+operations:
+  - name: ingest_document
+    use: ingest_documents
+    at:
+      "core:ingest_document": pending
+      "mcp:ingest_document": pending
+  - name: bulk_ingest_document
+    use: ingest_documents
+    at:
+      "app:bulk_ingest_document": pending
+      "mcp:bulk_ingest_document": pending
+  - name: bulk_ingest_document_upload
+    use: ingest_documents_upload
+    at:
+      "core:bulk_ingest_document_upload": pending
+  - name: recompute_deferred_vault_abstracts
+    use: recompute_skipped_vault_abstracts
+    at:
+      "core:recompute_deferred_vault_abstracts": pending
+      "mcp:recompute_deferred_vault_abstracts": pending
+  - name: confirm_staging_edge
+    use: update_staging_edge
+    at:
+      "core:confirm_staging_edge": pending
+  - name: dismiss_staging_edge
+    use: update_staging_edge
+    at:
+      "core:dismiss_staging_edge": pending
+  - name: infer_edges
+    listed_as: "`infer_edges` argument of bulk ingest"
+    listed_use: "Split: `succession: infer` on each file, and `infer_filename_edges` for the call"
+    at:
+      "core:BatchIngestUploadMetadata.infer_edges": pending
+      "app:IngestRequest.infer_edges": pending
+      "mcp:bulk_ingest_document.infer_edges": pending
+  - listed_as: "`maint_*` names"
+    listed_use: "The same name without `maint_`"
+    at:
+      "mcp:maint_list_vaults":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_get_vault_config":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_get_vault_stats":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_get_stack_config":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_create_vault":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_reload_vault":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_update_vault_config":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_verify_vault_drift":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_verify_vault_source_files":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_restore_vault_source_file":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_migrate_vault":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_recompute_views":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_recompute_deferred_vault_abstracts":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+      "mcp:maint_optimize_vault_content_store":
+        state: pending
+        unpublished: "tests/sage/test_mcp_tool_aliases.py::test_alias_table_is_the_retained_maint_cohort"
+
+# ---------------------------------------------------------------------------
+# Paths. {v} is /sage_vaults/{vault_id}, and {d} is {v}/documents/{document_id}.
+# ---------------------------------------------------------------------------
+
+routes:
+  - operation: search
+    name: "{v}/discover"
+    use: "{v}/search"
+    at:
+      "core:/sage_vaults/{vault_id}/discover": pending
+  - operation: verify_hashes
+    name: "{v}/hash-check"
+    use: "{v}/verify-hashes"
+    at:
+      "core:/sage_vaults/{vault_id}/hash-check": pending
+  - operation: get_filename_metadata
+    name: "{v}/parse-filename"
+    use: "{v}/filename-metadata"
+    at:
+      "core:/sage_vaults/{vault_id}/parse-filename": pending
+  - operation: recompute_abstract
+    name: "{d}/reabstract"
+    use: "{d}/recompute-abstract"
+    at:
+      "core:/sage_vaults/{vault_id}/documents/{document_id}/reabstract": pending
+  - operation: recompute_views
+    name: "{v}/refresh-views"
+    use: "{v}/maintenance/recompute-views"
+    at:
+      "core:/sage_vaults/{vault_id}/refresh-views": pending
+  - operation: verify_vault_retrieval
+    name: "{v}/eval-retrieval"
+    use: "{v}/maintenance/verify-retrieval"
+    at:
+      "core:/sage_vaults/{vault_id}/eval-retrieval": pending
+  - operation: verify_vault_drift
+    name: "{v}/maintenance/detect-drift"
+    use: "{v}/maintenance/verify-drift"
+    at:
+      "core:/sage_vaults/{vault_id}/maintenance/detect-drift": pending
+  - operation: recompute_deferred_vault_abstracts
+    name: "{v}/maintenance/reabstract-deferred"
+    use: "{v}/maintenance/recompute-skipped-abstracts"
+    at:
+      "core:/sage_vaults/{vault_id}/maintenance/reabstract-deferred": pending
+  - operation: list_directory
+    name: "/app/scan"
+    use: "{v}/list-directory"
+    at:
+      "app:/app/scan": pending
+  - operation: bulk_ingest_document_upload
+    name: "{v}/documents:batch"
+    use: "{v}/documents:upload"
+    at:
+      "core:/sage_vaults/{vault_id}/documents:batch": pending
+
+# Paths that stay although they do not name their operation.
+routes_kept:
+  - operation: get_session
+    path: "/app/auth/me"
+    reason: Browser sign-in, which only one client uses. The path is a common convention for it.
+  - operation: end_session
+    path: "/app/auth/logout"
+    reason: Browser sign-in, which only one client uses. The path is a common convention for it.
+
+# ---------------------------------------------------------------------------
+# Schemas. A schema named for an operation uses that operation's verb and object. A
+# schema may instead be named for the resource or report it carries.
+# ---------------------------------------------------------------------------
+
+schemas:
+  - name: DiscoverRequest
+    use: SearchRequest
+    at:
+      "core:DiscoverRequest": pending
+  - name: DiscoverResponse
+    use: SearchResponse
+    at:
+      "core:DiscoverResponse": pending
+  - name: DiscoverHit
+    use: SearchHit
+    at:
+      "core:DiscoverHit": pending
+  - name: HashCheckRequest
+    use: VerifyHashesRequest
+    at:
+      "core:HashCheckRequest": pending
+  - name: HashCheckMatch
+    use: VerifyHashesMatch
+    at:
+      "core:HashCheckMatch": pending
+  - name: HashCheckResponse
+    use: VerifyHashesResponse
+    at:
+      "core:HashCheckResponse": pending
+  - name: ParseFilenameRequest
+    use: FilenameMetadataRequest
+    at:
+      "core:ParseFilenameRequest": pending
+  - name: ParseFilenameResponse
+    use: FilenameMetadata
+    at:
+      "core:ParseFilenameResponse": pending
+  - name: ReabstractStartedResponse
+    use: RecomputeAbstractResponse
+    at:
+      "core:ReabstractStartedResponse": pending
+  - name: RefreshViewsResponse
+    use: RecomputeViewsResponse
+    at:
+      "core:RefreshViewsResponse": pending
+  - name: EvalRetrievalResult
+    use: VerifyRetrievalResponse
+    at:
+      "core:EvalRetrievalResult": pending
+  - name: BulkLinkRequest
+    use: CreateEdgesRequest
+    at:
+      "core:BulkLinkRequest": pending
+  - name: BulkLinkItem
+    use: CreateEdgesItem
+    at:
+      "core:BulkLinkItem": pending
+  - name: BulkLinkItemResult
+    use: CreateEdgesItemResult
+    at:
+      "core:BulkLinkItemResult": pending
+  - name: BulkLinkResponse
+    use: CreateEdgesResponse
+    at:
+      "core:BulkLinkResponse": pending
+  - name: UnlinkResponse
+    use: DeleteEdgeResponse
+    at:
+      "core:UnlinkResponse": pending
+  - name: BulkLifecycleRequest
+    use: UpdateLifecyclesRequest
+    at:
+      "core:BulkLifecycleRequest": pending
+  - name: BulkLifecycleItem
+    use: UpdateLifecyclesItem
+    at:
+      "core:BulkLifecycleItem": pending
+  - name: BulkLifecycleItemResult
+    use: UpdateLifecyclesItemResult
+    at:
+      "core:BulkLifecycleItemResult": pending
+  - name: BulkLifecycleResponse
+    use: UpdateLifecyclesResponse
+    at:
+      "core:BulkLifecycleResponse": pending
+  - name: BulkMetadataRequest
+    use: UpdateMetadataRequest
+    at:
+      "core:BulkMetadataRequest": pending
+  - name: BulkMetadataItem
+    use: UpdateMetadataItem
+    at:
+      "core:BulkMetadataItem": pending
+  - name: BulkMetadataItemResult
+    use: UpdateMetadataItemResult
+    at:
+      "core:BulkMetadataItemResult": pending
+  - name: BulkMetadataResponse
+    use: UpdateMetadataResponse
+    at:
+      "core:BulkMetadataResponse": pending
+  - name: ScanRequest
+    use: ListDirectoryRequest
+    at:
+      "app:ScanRequest": pending
+  - name: ScanResponse
+    use: ListDirectoryResponse
+    at:
+      "app:ScanResponse": pending
+  - name: ScanResultResponse
+    use: ListDirectoryFile
+    at:
+      "app:ScanResultResponse": pending
+  - name: ParsedMetadata
+    use: FileMetadata
+    at:
+      "app:ParsedMetadata": pending
+  - name: ReabstractRequest
+    use: RecomputeAbstractsRequest
+    at:
+      "core:ReabstractRequest": pending
+  - name: ReabstractOutcome
+    use: RecomputeAbstractsOutcome
+    at:
+      "core:ReabstractOutcome": pending
+  - name: ReabstractReportEntry
+    use: RecomputeAbstractsReportEntry
+    at:
+      "core:ReabstractReportEntry": pending
+  - name: ReabstractReport
+    use: RecomputeAbstractsReport
+    at:
+      "core:ReabstractReport": pending
+  - name: ReabstractProgressEvent
+    use: RecomputeAbstractsProgressEvent
+    at:
+      "core:ReabstractProgressEvent": pending
+  - name: ReabstractAlreadyInFlightError
+    use: RecomputeSkippedVaultAbstractsAlreadyInFlightError
+    at:
+      "core:ReabstractAlreadyInFlightError": pending
+      "app:ReabstractAlreadyInFlightError": pending
+      "mcp:ReabstractAlreadyInFlightError": pending
+  - name: ReabstractAlreadyInFlightErrorDetail
+    use: RecomputeSkippedVaultAbstractsAlreadyInFlightErrorDetail
+    at:
+      "core:ReabstractAlreadyInFlightErrorDetail": pending
+      "app:ReabstractAlreadyInFlightErrorDetail": pending
+      "mcp:ReabstractAlreadyInFlightErrorDetail": pending
+  - name: ReabstractDocumentAlreadyInFlightError
+    use: RecomputeAbstractAlreadyInFlightError
+    at:
+      "core:ReabstractDocumentAlreadyInFlightError": pending
+      "app:ReabstractDocumentAlreadyInFlightError": pending
+      "mcp:ReabstractDocumentAlreadyInFlightError": pending
+  - name: ReabstractDocumentAlreadyInFlightErrorDetail
+    use: RecomputeAbstractAlreadyInFlightErrorDetail
+    at:
+      "core:ReabstractDocumentAlreadyInFlightErrorDetail": pending
+      "app:ReabstractDocumentAlreadyInFlightErrorDetail": pending
+      "mcp:ReabstractDocumentAlreadyInFlightErrorDetail": pending
+  - name: ReabstractRequiresRecomputeError
+    use: RecomputeAbstractRequiresPipelineError
+    at:
+      "core:ReabstractRequiresRecomputeError": pending
+      "app:ReabstractRequiresRecomputeError": pending
+      "mcp:ReabstractRequiresRecomputeError": pending
+  - name: ReabstractRequiresRecomputeErrorDetail
+    use: RecomputeAbstractRequiresPipelineErrorDetail
+    at:
+      "core:ReabstractRequiresRecomputeErrorDetail": pending
+      "app:ReabstractRequiresRecomputeErrorDetail": pending
+      "mcp:ReabstractRequiresRecomputeErrorDetail": pending
+
+# Replaced by the shapes of ingest_documents and of its live stream.
+schemas_replaced:
+  - name: BatchIngestFileError
+    at:
+      "core:BatchIngestFileError": pending
+      "app:BatchIngestFileError": pending
+  - name: BatchIngestFileMetadata
+    at:
+      "core:BatchIngestFileMetadata": pending
+  - name: BatchIngestParsedMetadata
+    at:
+      "core:BatchIngestParsedMetadata": pending
+  - name: BatchIngestUploadMetadata
+    at:
+      "core:BatchIngestUploadMetadata": pending
+  - name: BatchPipelineFailure
+    at:
+      "core:BatchPipelineFailure": pending
+      "app:BatchPipelineFailure": pending
+  - name: BatchUploadTooLargeError
+    at:
+      "core:BatchUploadTooLargeError": pending
+      "app:BatchUploadTooLargeError": pending
+  - name: BatchUploadTooLargeErrorDetail
+    at:
+      "core:BatchUploadTooLargeErrorDetail": pending
+      "app:BatchUploadTooLargeErrorDetail": pending
+  - name: SummaryEvent
+    at:
+      "core:SummaryEvent": pending
+      "app:SummaryEvent": pending
+  - name: ReabstractSummaryEvent
+    at:
+      "core:ReabstractSummaryEvent": pending
+
+# No operation used these in v3. `reused_for` is the v3 name of the schema that may
+# take the name over once the unused one is gone.
+schemas_unused:
+  - name: LinkRequest
+    at:
+      "core:LinkRequest": pending
+  - name: LinkResponse
+    at:
+      "core:LinkResponse": pending
+  - name: SetLifecycleRequest
+    at:
+      "core:SetLifecycleRequest": pending
+  - name: SetLifecycleResponse
+    at:
+      "core:SetLifecycleResponse": pending
+  - name: UpdateMetadataRequest
+    reused_for: BulkMetadataRequest
+    at:
+      "core:UpdateMetadataRequest": pending
+  - name: UpdateMetadataResponse
+    reused_for: BulkMetadataResponse
+    at:
+      "core:UpdateMetadataResponse": pending
+
+# ---------------------------------------------------------------------------
+# Arguments of ingest_document that v4 takes inside an entry of `files`. An argument
+# without `at` also changes its name, and its state is under the noun that retires it.
+# `refused_with` is the code the MCP tool gives when one is sent outside `files`.
+# ---------------------------------------------------------------------------
+
+moves:
+  - name: source
+    to: "files[].file_path"
+  - name: transfer_token
+    to: "files[].transfer_token"
+    at:
+      "core:IngestRequest.transfer_token": pending
+      "mcp:ingest_document.transfer_token": pending
+  - name: config
+    to: "files[].adapter_config"
+    refused_with: misplaced_file_option
+  - name: expected_head_version
+    to: "files[].expected_head_version_token"
+    refused_with: misplaced_file_option
+  - name: metadata
+    to: "files[].metadata"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.metadata": pending
+      "mcp:ingest_document.metadata": pending
+  - name: tier3_metadata
+    to: "files[].tier3_metadata"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.tier3_metadata": pending
+      "mcp:ingest_document.tier3_metadata": pending
+  - name: source_type
+    to: "files[].source_type"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.source_type": pending
+      "mcp:ingest_document.source_type": pending
+  - name: sha256
+    to: "files[].sha256"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.sha256": pending
+      "mcp:ingest_document.sha256": pending
+  - name: relocated_from
+    to: "files[].relocated_from"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.relocated_from": pending
+      "mcp:ingest_document.relocated_from": pending
+  - name: predecessor_id
+    to: "files[].predecessor_id"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.predecessor_id": pending
+      "mcp:ingest_document.predecessor_id": pending
+  - name: force
+    to: "files[].force"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.force": pending
+      "mcp:ingest_document.force": pending
+  - name: document_id
+    to: "files[].document_id"
+    refused_with: misplaced_file_option
+    at:
+      "core:IngestRequest.document_id": pending
+      "mcp:ingest_document.document_id": pending
+
+# ---------------------------------------------------------------------------
+# Response fields and arguments that v4 drops, with what to use instead.
+# ---------------------------------------------------------------------------
+
+removed:
+  - name: metadata_pending
+    listed_use: "Count results with `metadata_confirmed: false`"
+    at:
+      "core:SummaryEvent.metadata_pending": pending
+      "app:SummaryEvent.metadata_pending": pending
+  - name: abstracts_deferred
+    listed_use: "Each document's `pipeline_status`, once it is final"
+    at:
+      "core:SummaryEvent.abstracts_deferred": pending
+      "app:SummaryEvent.abstracts_deferred": pending
+  - name: duplicate_of
+    listed_use: "`results[].error`, code `duplicate_content`, `detail.existing_document_id`"
+    at:
+      "core:IngestPreview.duplicate_of": pending
+      "app:IngestPreview.duplicate_of": pending
+  - listed_as: The other counts in the batch ingest summary
+    names:
+      - abstracts_generated
+      - documents_created
+      - edges_created
+      - edges_dropped
+      - edges_removed
+      - edges_staged
+      - edge_warnings
+      - pipeline_failures
+      - previews
+    listed_use: "`results`, `success_count`, `error_count`"
+    at:
+      "core:SummaryEvent.abstracts_generated": pending
+      "app:SummaryEvent.abstracts_generated": pending
+      "core:SummaryEvent.documents_created": pending
+      "app:SummaryEvent.documents_created": pending
+      "core:SummaryEvent.edges_created": pending
+      "app:SummaryEvent.edges_created": pending
+      "core:SummaryEvent.edges_dropped": pending
+      "app:SummaryEvent.edges_dropped": pending
+      "core:SummaryEvent.edges_removed": pending
+      "app:SummaryEvent.edges_removed": pending
+      "core:SummaryEvent.edges_staged": pending
+      "app:SummaryEvent.edges_staged": pending
+      "core:SummaryEvent.edge_warnings": pending
+      "app:SummaryEvent.edge_warnings": pending
+      "core:SummaryEvent.pipeline_failures": pending
+      "app:SummaryEvent.pipeline_failures": pending
+      "core:SummaryEvent.previews": pending
+      "app:SummaryEvent.previews": pending
+  - listed_as: "`errors[]` in the batch ingest summary"
+    names: [errors]
+    listed_use: "`results[].error`"
+    at:
+      "core:SummaryEvent.errors": pending
+      "app:SummaryEvent.errors": pending
+  - listed_as: "`predecessor_id`, `would_supersede` and `dry_run` in an ingest preview"
+    names: [predecessor_id, would_supersede, dry_run]
+    listed_use: "`predecessor_id` on the result, `dry_run` on the response"
+    at:
+      "core:IngestPreview.predecessor_id": pending
+      "app:IngestPreview.predecessor_id": pending
+      "core:IngestPreview.would_supersede": pending
+      "app:IngestPreview.would_supersede": pending
+      "core:IngestPreview.dry_run": pending
+      "app:IngestPreview.dry_run": pending
+  - listed_as: "Top-level `pipeline_status` from single ingest"
+    names: [pipeline_status]
+    listed_use: "`results[0].document.pipeline_status`"
+    at:
+      "core:IngestResponse.pipeline_status": pending
+  - listed_as: "`status`, `vault_id` from MCP `list_staging_edges` and `list_pending_metadata`"
+    names: [status, vault_id]
+    listed_use: "`count` or `total_available`"
+    at:
+      "mcp:list_staging_edges>status":
+        state: pending
+        unpublished: "tests/app/test_mcp_app_tools.py::TestSageListStagingEdges::test_mcp_009_empty_when_none"
+      "mcp:list_staging_edges>vault_id":
+        state: pending
+        unpublished: "tests/app/test_mcp_app_tools.py::TestSageListStagingEdges::test_mcp_009_empty_when_none"
+      "mcp:list_pending_metadata>status":
+        state: pending
+        unpublished: "tests/app/test_mcp_app_tools.py::TestSagePendingMetadata::test_mcp_013_returns_pending"
+      "mcp:list_pending_metadata>vault_id":
+        state: pending
+        unpublished: "tests/app/test_mcp_app_tools.py::TestSagePendingMetadata::test_mcp_013_returns_pending"
+  - name: stage
+    listed_as: "`stage` and the text in `error`, in ingest progress events"
+    listed_use: "`status`, and the refusal object in `error`"
+    at:
+      "core:ProgressEvent.stage": pending
+      "app:ProgressEvent.stage": pending
+  - listed_as: "`storage_root`, `config` from MCP `create_vault`"
+    names: [storage_root, config]
+    listed_use: "`get_vault_config`"
+    at:
+      "mcp:create_vault>storage_root":
+        state: pending
+        unpublished: "tests/app/test_mcp_vault_management.py::TestSageCreateVault::test_mcp_030_default_config_creates_vault"
+      "mcp:create_vault>config":
+        state: pending
+        unpublished: "tests/app/test_mcp_vault_management.py::TestSageCreateVault::test_mcp_030_default_config_creates_vault"
+  - name: cleanup_older_than_days
+    listed_as: "`cleanup_older_than_days` from `optimize_vault_content_store`"
+    listed_use: Nothing. It had no effect
+    at:
+      "core:OptimizeContentStoreRequest.cleanup_older_than_days": pending
+      "core:OptimizeContentStoreReport.cleanup_older_than_days": pending
+      "mcp:optimize_vault_content_store.cleanup_older_than_days": pending
+
+# ---------------------------------------------------------------------------
+# Values, error codes among them. A row without `use` is a code v4 no longer returns.
+# ---------------------------------------------------------------------------
+
+values:
+  - name: reabstract_started
+    use: recompute_abstract_started
+    at:
+      "core:ReabstractStartedResponse.status": pending
+  - name: reabstract_document_already_in_flight
+    use: recompute_abstract_already_in_flight
+    at:
+      "core:ReabstractDocumentAlreadyInFlightError.code": pending
+      "app:ReabstractDocumentAlreadyInFlightError.code": pending
+      "mcp:ReabstractDocumentAlreadyInFlightError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: reabstract_requires_recompute
+    use: recompute_abstract_requires_pipeline
+    at:
+      "core:ReabstractRequiresRecomputeError.code": pending
+      "app:ReabstractRequiresRecomputeError.code": pending
+      "mcp:ReabstractRequiresRecomputeError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: reabstract_already_in_flight
+    use: recompute_skipped_vault_abstracts_already_in_flight
+    at:
+      "core:ReabstractAlreadyInFlightError.code": pending
+      "app:ReabstractAlreadyInFlightError.code": pending
+      "mcp:ReabstractAlreadyInFlightError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: expected_head_version
+    use: expected_head_version_token
+    at:
+      "core:UploadRecipeItem.dry_run_validated": pending
+  - name: expected_head_version_requires_predecessor
+    use: expected_head_version_token_requires_predecessor
+    at:
+      "core:ExpectedHeadVersionRequiresPredecessorError.code": pending
+      "app:ExpectedHeadVersionRequiresPredecessorError.code": pending
+      "mcp:ExpectedHeadVersionRequiresPredecessorError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: source_valid_from_version
+    use: source_valid_from_version_id
+    at:
+      "core:ResolutionPathEntry.anchor_field": pending
+  - name: target_valid_from_version
+    use: target_valid_from_version_id
+    at:
+      "core:ResolutionPathEntry.anchor_field": pending
+  - name: synced_from_version_not_in_source_chain
+    use: synced_from_version_id_not_in_source_chain
+    at:
+      "core:SyncedFromVersionNotInSourceChainError.code": pending
+      "app:SyncedFromVersionNotInSourceChainError.code": pending
+      "mcp:SyncedFromVersionNotInSourceChainError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: batch_upload_too_large
+    use: upload_too_large
+    at:
+      "core:BatchUploadTooLargeError.code": pending
+      "app:BatchUploadTooLargeError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: local_profile_only
+    use: caller_filesystem_unavailable
+    at:
+      "core:LocalProfileOnlyError.code": pending
+      "app:LocalProfileOnlyError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: empty_file_list
+    at:
+      "core:EmptyFileListError.code": pending
+      "app:EmptyFileListError.code": pending
+      "mcp:EmptyFileListError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: invalid_batch_metadata
+    at:
+      "core:InvalidBatchMetadataError.code": pending
+      "app:InvalidBatchMetadataError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: ambiguous_document_identifier
+    at:
+      "core:AmbiguousDocumentIdentifierError.code": pending
+      "app:AmbiguousDocumentIdentifierError.code": pending
+      "mcp:AmbiguousDocumentIdentifierError.code": pending
+      "core:ExtensionError.code": pending
+      "app:ExtensionError.code": pending
+  - name: completed
+    use: success
+    listed_at: "`ProgressEvent.status` from ingest"
+    at:
+      "core:ProgressEvent.status": pending
+      "app:ProgressEvent.status": pending
+    keep:
+      - "core:LifecycleStatus"
+      - "core:ReabstractProgressEvent.status"
+  - name: failed
+    use: error
+    listed_at: "`ProgressEvent.status` from ingest"
+    at:
+      "core:ProgressEvent.status": pending
+      "app:ProgressEvent.status": pending
+    keep:
+      - "core:PipelineStatus"
+      - "core:ReabstractProgressEvent.status"
+  - name: synced_from_version
+    use: synced_from_version_id
+    listed_at: "`detail.fields_set` when an edge type does not accept it"
+    at:
+      "core:SyncedFromInapplicableEdgeTypeErrorDetail.fields_set":
+        state: pending
+        unpublished: "tests/sage/test_graph_ops.py::test_synced_from_version_inapplicable_on_supersedes"
+      "app:SyncedFromInapplicableEdgeTypeErrorDetail.fields_set":
+        state: pending
+        unpublished: "tests/sage/test_graph_ops.py::test_synced_from_version_inapplicable_on_supersedes"
+      "mcp:SyncedFromInapplicableEdgeTypeErrorDetail.fields_set":
+        state: pending
+        unpublished: "tests/sage/test_graph_ops.py::test_synced_from_version_inapplicable_on_supersedes"
+
+# ---------------------------------------------------------------------------
+# New names in v4. New arguments and fields are rows under `nouns`.
+# ---------------------------------------------------------------------------
+
+new:
+  values:
+    - name: infer
+      means: Work out a file's place among versions from its title and version label.
+    - name: separate
+      means: The file is a different document from any it resembles.
+    - name: result
+      means: The last event of a live stream, which carries the whole answer.
+    - name: confirmed
+      means: A proposed edge was accepted into the graph.
+    - name: dismissed
+      means: A proposed edge was turned down.
+  codes:
+    - name: likely_version_undeclared
+      means: >-
+        The file looks like a version of a current document, and the call does not say what it is.
+    - name: succession_unsettled
+      means: The file's place among the versions of a document cannot be settled.
+    - name: predecessor_has_successor
+      means: The document to be replaced already has a different successor.
+    - name: predecessor_file_not_stored
+      means: The file in the same call that this file replaces was not stored.
+    - name: too_many_files
+      means: The call carries more files than one call may.
+    - name: invalid_file_key
+      means: A file_key is repeated or unknown, or files name each other in a circle.
+    - name: conflicting_succession
+      means: Two options of a file contradict each other about its place among versions.
+    - name: document_id_requires_force
+      means: A file names an existing record without asking to ingest into it again.
+    - name: file_count_mismatch
+      means: An upload describes a different number of files than it carries.
+    - name: misplaced_file_option
+      means: An option of one file was sent as an argument of the whole call.
+  schemas:
+    - name: CallOptions
+      means: The options of an ingest that apply to the whole call.
+    - name: ErrorEvent
+      means: The last event of a live stream whose call failed partway.
+    - name: FileKey
+      means: The form of a name the caller gives a file.
+    - name: FileOptions
+      means: What one file may carry on every ingest route.
+    - name: InferredEdges
+      means: What linking by codes in filenames created, left for review or could not do.
+    - name: IngestDocumentsFile
+      means: One file of an ingest, given by path or transfer token.
+    - name: IngestDocumentsItemResult
+      means: What became of one file.
+    - name: IngestDocumentsPreview
+      means: What an ingest would do with one file.
+    - name: IngestDocumentsRequest
+      means: The body of an ingest.
+    - name: IngestDocumentsResponse
+      means: The answer to an ingest, with one result for each file.
+    - name: IngestDocumentsToolArguments
+      means: The arguments the MCP tool publishes, including those it publishes only to refuse.
+    - name: IngestDocumentsUploadFile
+      means: One file of an upload, described apart from its bytes.
+    - name: IngestDocumentsUploadRecipe
+      means: How to deliver files the server cannot read, and which entry is for which file.
+    - name: IngestDocumentsUploadRequest
+      means: The JSON part of an upload that carries the files themselves.
+    - name: MisplacedArgumentDetail
+      means: Which arguments were sent at the wrong level, and where they belong.
+    - name: Refusal
+      means: Why a call or one of its items was refused.
+    - name: RefusalResponse
+      means: The refusal of a whole call.
+    - name: ResultDocument
+      means: The short form of a stored document in an ingest result.
+    - name: ResultEvent
+      means: The last event of a live stream whose call ran to its end.
+
+# ---------------------------------------------------------------------------
+# Names that look inconsistent and stay as they are.
+# ---------------------------------------------------------------------------
+
+names_that_stay:
+  - >-
+    The key that holds a list is items, results, entries or a noun, by operation. All of them
+    stay.
+  - >-
+    The tier3 prefix in sort_by and facet_fields is used the same way in both, so it stays.
+  - >-
+    A search scope and a processing-coverage scope are unrelated, and never appear in the same
+    object.
+  - >-
+    A refusal's known_actions (declared at all) and valid_actions (allowed from this state)
+    differ.
+  - >-
+    A refusal's allowed_modes and allowed_targets say which search modes or targets one argument
+    works with, and which of the two appears tells the caller what to change. They are not the
+    values that argument accepts, so they stay.
+  - >-
+    A refusal's allowed_states lists the states a document may be in, not the values of an
+    argument, so it stays.
+  - >-
+    permitted_source_types is a vault's own rule for a document type, not part of a refusal, so it
+    stays.
+  - >-
+    Names ending in _content_hash hold a digest that is, or would become, part of a document's
+    record, or one found on its stored copy. source_content_hash in an ingest preview and in the
+    duplicate_content, identical_content_supersede and force_reingest_* refusals is usually the
+    digest of the file just sent, under the name the record gives it, so it stays. Names ending in
+    sha256 are for a file sent or received, where no record is being described. candidate_sha256
+    is the digest of a draft abstract and stays.
+  - >-
+    A refusal's registered_source_types lists the source types this server can read, and its
+    companion registered_extensions is keyed by them. The two are read together, so both stay.

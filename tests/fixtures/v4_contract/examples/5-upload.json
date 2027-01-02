@@ -1,0 +1,19 @@
+{
+  "response_schema": "IngestDocumentsUploadRecipe",
+  "response": {
+    "status": "upload_required",
+    "method": "PUT",
+    "token_header": "X-Upload-Token",
+    "expires_at": "2027-02-01T12:15:00Z",
+    "max_bytes": 104857600,
+    "uploads": [
+      {
+        "file_index": 0,
+        "file_path": "/home/user/a.md",
+        "transfer_id": "t1",
+        "transfer_token": "EXAMPLE",
+        "url": "https://sage.example.org/upload"
+      }
+    ]
+  }
+}

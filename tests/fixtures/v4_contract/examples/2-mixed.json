@@ -1,0 +1,102 @@
+{
+  "request_schema": "IngestDocumentsRequest",
+  "request": {
+    "files": [
+      {
+        "file_key": "v2",
+        "file_path": "/home/user/leave-v2.md",
+        "metadata": {
+          "title": "Leave Policy",
+          "doc_type": "policy",
+          "version_label": "v2"
+        },
+        "predecessor_file_key": "v1"
+      },
+      {
+        "file_key": "v1",
+        "file_path": "/home/user/leave-v1.md",
+        "metadata": {
+          "title": "Leave Policy",
+          "doc_type": "policy",
+          "version_label": "v1"
+        },
+        "succession": "separate"
+      },
+      {
+        "file_path": "/home/user/travel-v5.md",
+        "metadata": {
+          "title": "Travel Policy",
+          "doc_type": "policy",
+          "version_label": "v5"
+        }
+      }
+    ]
+  },
+  "response_schema": "IngestDocumentsResponse",
+  "response": {
+    "results": [
+      {
+        "file_index": 0,
+        "file_key": "v2",
+        "filename": "leave-v2.md",
+        "status": "success",
+        "created": true,
+        "document": {
+          "document_id": "66ff77aa_leave_policy",
+          "title": "Leave Policy",
+          "version_label": "v2",
+          "doc_type": "policy",
+          "lifecycle_status": "active",
+          "pipeline_status": "projection_complete",
+          "version_token": "1",
+          "metadata_confirmed": true
+        },
+        "predecessor_id": "55ee66ff_leave_policy"
+      },
+      {
+        "file_index": 1,
+        "file_key": "v1",
+        "filename": "leave-v1.md",
+        "status": "success",
+        "created": true,
+        "document": {
+          "document_id": "55ee66ff_leave_policy",
+          "title": "Leave Policy",
+          "version_label": "v1",
+          "doc_type": "policy",
+          "lifecycle_status": "archived",
+          "pipeline_status": "projection_complete",
+          "version_token": "2",
+          "metadata_confirmed": true
+        },
+        "successor_id": "66ff77aa_leave_policy"
+      },
+      {
+        "file_index": 2,
+        "filename": "travel-v5.md",
+        "status": "error",
+        "error": {
+          "code": "likely_version_undeclared",
+          "message": "This file looks like a version of 'Travel Policy' v4, which is current. Nothing was stored for it. Resend with predecessor_id to replace that document, or succession: separate if it is a different document.",
+          "detail": {
+            "order": "newer",
+            "likely_predecessor_id": "33cc44dd_travel_policy",
+            "matches": [
+              {
+                "document_id": "33cc44dd_travel_policy",
+                "title": "Travel Policy",
+                "version_label": "v4",
+                "lifecycle_status": "active"
+              }
+            ],
+            "version_label": "v5"
+          }
+        }
+      }
+    ],
+    "success_count": 2,
+    "error_count": 1,
+    "total": 3,
+    "dry_run": false
+  }
+}
