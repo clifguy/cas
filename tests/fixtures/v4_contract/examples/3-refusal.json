@@ -1,0 +1,18 @@
+{
+  "response_schema": "RefusalResponse",
+  "response": {
+    "code": "vault_not_found",
+    "message": "Vault 'hr' not found.",
+    "detail": {
+      "vault_id": "hr",
+      "available_vaults": [
+        "policies"
+      ]
+    },
+    "read_meta": {
+      "success": false,
+      "body_present": false,
+      "server_build": "4.0.0+0000000"
+    }
+  }
+}

@@ -167,6 +167,13 @@
       "instantiation_checklist_items": []
     },
     {
+      "path": "changes/major_releases.schema.json",
+      "title": "Declared Major Releases",
+      "status": "draft",
+      "role": "The list of major releases the project owner has declared, each with what it replaces, whether deprecation is waived for it, and where that was announced. A change record names the one that carries its change.",
+      "instantiation_checklist_items": []
+    },
+    {
       "path": "sage/abstraction_evidence.schema.json",
       "title": "Bounded abstraction durable evidence",
       "status": "draft",
