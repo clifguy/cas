@@ -42,6 +42,9 @@ for_callers: >-                  # minor: release-note text; empty for a pure pa
   An oversize semantic or keyword response now arrives inline with long passages cut.
 ```
 
+A minor may also name the declared major release that carries it, in
+`major_release`; see [Declared major release](#declared-major-release).
+
 A record is published text: the substrate's public-posture scan reads it, so it
 names no tickets, pull requests, or people.
 
@@ -180,8 +183,9 @@ removal, held as above. A withdrawal whose new wording still mentions
 deprecation is not detected; name it anyway.
 
 **Exempt.** An adaptation ships without a deprecation, or before its window
-closes, only for a `security-exposure`, a `data-integrity` fault, or an element
-`never-served` to a caller. The record names the exemption and the reason, and
+closes, only for a `security-exposure`, a `data-integrity` fault, an element
+`never-served` to a caller, or a change a `declared-major-release` carries under
+its waiver. The record names the exemption and the reason, and
 its `summary` and `for_callers` say so too. The exemption covers the change's
 withdrawing findings as a whole:
 
@@ -190,6 +194,61 @@ exemption:
   kind: never-served
   reason: The operation was specified but no server implemented it.
 ```
+
+## Declared major release
+
+`major_releases.yaml` lists the major releases the project owner has declared:
+the version, what it replaces, whether deprecation is waived for it, and where
+that was announced. `major_releases.schema.json` defines its fields. The owner
+writes it, and a declaration comes before any change it carries reaches `main`.
+The gate reads the list from the revision it checks, so it cannot tell which came
+first; the owner sees to that.
+
+A change that such a release carries names it, and claims the waiver where it
+withdraws or changes something callers use:
+
+```yaml
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Removes the limit parameter of the things listing. Release 4.0 carries this
+  without a deprecation, under its declared waiver.
+for_callers: >-
+  limit is gone; use page_size. It was not deprecated first: release 4.0 waives
+  deprecation.
+major_release: 4.0.0
+exemption:
+  kind: declared-major-release
+  reason: The owner declared 4.0.0 with deprecation waived, and announced it.
+```
+
+As with any exemption, `summary` and `for_callers` say so too. An exemption covers
+the whole change, so put the claim on the record that names the release.
+
+The record makes no minor release due, and `release` refuses a commit containing
+it unless `--major` is given. Every later change that crosses a minor boundary
+names the major release too: one that does not makes a minor release due that can
+no longer be made.
+
+The gate refuses an unreleased record that:
+
+- claims `declared-major-release` and names no `major_release`;
+- names a release the list does not declare;
+- claims `declared-major-release` for a release whose declaration does not waive
+  deprecation;
+- claims another exemption for a change a release with a waiver carries;
+- names a release once it, or a later one, is out. A declaration covers the one
+  release it names.
+
+It holds every unreleased record to these, so a declaration or its waiver cannot
+be withdrawn while a record relies on it.
+
+Two withdrawals are reported but not held, so their author claims the exemption
+without being made to, and review checks it:
+
+- an error code an MCP tool no longer publishes;
+- a REST error code replaced by another in the same union while the old code's
+  schema stays in the specification unused.
 
 ## What a change may not do
 

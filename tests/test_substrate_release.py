@@ -29,6 +29,7 @@ from tests.helpers.substrate_repo import (
     APP_SPEC,
     CATALOG,
     CORE_SPEC,
+    MAJOR_RELEASES,
     MANIFEST,
     OTHER_SCHEMA,
     RECORDS_DIR,
@@ -418,4 +419,5 @@ def test_fixture_constants_name_real_paths() -> None:
     assert set(sc.SPEC_PATHS) == {CORE_SPEC, APP_SPEC}
     assert sc.CATALOG_PATH == CATALOG
     assert sc.RECORDS_DIR == RECORDS_DIR
+    assert sc.MAJOR_RELEASES == MAJOR_RELEASES
     assert OTHER_SCHEMA.startswith("docs/fs/")

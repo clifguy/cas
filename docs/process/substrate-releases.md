@@ -3,7 +3,8 @@
 A release is an annotated `vMAJOR.MINOR.0` tag (CAS-ADR-008). It changes no file,
 so it needs no branch, pull request, or CI run of its own. `PATCH` is the commit
 distance from the tag. Every change is a patch unless it crosses a minor
-boundary, and a change that crosses one is followed by a new minor release.
+boundary, and a change that crosses one is followed by a new minor release,
+unless a declared major release carries it.
 Record format and authoring rules are in `docs/fs/changes/README.md`. Which
 changes cross which boundary is enumerated in *CAS Release Classification* (CAS
 vault, steering document).
@@ -15,9 +16,10 @@ vault, steering document).
 ```
 
 `status` lists the unreleased change records and says whether a minor release is
-due, which is the case when any of them is `minor`. It also compares the contract
-with the last release tag. Minor changes that land before a release is made share
-it. A patch needs no release.
+due, which is the case when any of them is `minor` and names no major release. A
+record that names one waits for that release, and `status` shows which. It also
+compares the contract with the last release tag. Minor changes that land before a
+release is made share it. A patch needs no release.
 
 ## Making a release
 
@@ -37,12 +39,18 @@ The command fetches the default branch and its tags, and works on what origin
 has, whatever is checked out. It derives the next version from the last tag and
 writes the notes from the records' `for_callers` text. It needs an authenticated
 `gh`. `--ref` releases an earlier commit of the default branch, leaving later
-changes for the next release. `--major` makes a major release, which is an owner
-decision and never the consequence of a category.
+changes for the next release. Once the default branch holds a change a declared
+major release carries, a minor release is made this way, from a commit before it.
+`--major` makes a major release, which is an owner decision and never the
+consequence of a category. It takes the next major number and does not compare
+that with the release the records name, so read the tag it prints before
+publishing it.
 
 It refuses, and creates no tag, when:
 
-- no unreleased record is `minor`, unless `--major` is given;
+- the commit contains a change a declared major release carries, unless `--major`
+  is given;
+- no minor release is due, unless `--major` is given;
 - the contract comparison finds minor-level change that no `minor` record covers;
 - a change record is invalid;
 - the commit is not on the default branch, or a later commit is already released;

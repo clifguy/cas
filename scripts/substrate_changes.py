@@ -25,13 +25,22 @@ once a release tag's tree contains it. This script is that machinery:
     declaration must name an element whose description states it, and a change
     that drops that statement withdraws the form, so a record must follow it.
 
+    A record may name the major release that carries its change. That release must
+    be declared in ``docs/fs/changes/major_releases.yaml`` and not yet released,
+    and the ``declared-major-release`` exemption needs its declaration to waive
+    deprecation. Every unreleased record is held to this, not only an added one,
+    so a declaration cannot be withdrawn while a record relies on it.
+
 ``status``
     What is waiting to be released: the unreleased records, whether a minor
-    release is due, and the contract comparison against the last release tag.
+    release is due, and the contract comparison against the last release tag. A
+    record a declared major release carries makes no minor release due.
 
 ``release``
     Tags a commit of the default branch that CI has tested as the next release.
     It prints the tag and its notes; ``--push`` creates and publishes the tag.
+    Without ``--major`` it refuses a commit containing a change a declared major
+    release carries.
 
 **Where a release's contents are read.** The manifest's ``revision_history``
 lists the releases made while a release was a change that folded its records. It
@@ -99,6 +108,10 @@ CATALOG_PATH: Final[str] = "docs/fs/sage/sage_mcp_tools.catalog.json"
 CHANGES_PREFIX: Final[str] = "docs/fs/changes/"
 RECORDS_DIR: Final[str] = f"{CHANGES_PREFIX}records"
 RECORD_SCHEMA: Final[str] = "docs/fs/changes/change_record.schema.json"
+MAJOR_RELEASES: Final[str] = "docs/fs/changes/major_releases.yaml"
+MAJOR_RELEASES_SCHEMA: Final[str] = "docs/fs/changes/major_releases.schema.json"
+# The exemption a declared major release's deprecation waiver grants.
+MAJOR_RELEASE_EXEMPTION: Final[str] = "declared-major-release"
 
 # Files the records directory holds that are not records.
 _NON_RECORD_FILES: Final[frozenset[str]] = frozenset({".gitkeep"})
@@ -335,10 +348,10 @@ def _load_contract(tree: _Tree) -> Contract:
     )
 
 
-def _validator(tree: _Tree) -> jsonschema.Draft202012Validator:
-    text = tree.read(RECORD_SCHEMA)
+def _validator(tree: _Tree, schema: str = RECORD_SCHEMA) -> jsonschema.Draft202012Validator:
+    text = tree.read(schema)
     if text is None:
-        text = (REPO_ROOT / RECORD_SCHEMA).read_text(encoding="utf-8")
+        text = (REPO_ROOT / schema).read_text(encoding="utf-8")
     return jsonschema.Draft202012Validator(json.loads(text))
 
 
@@ -361,6 +374,73 @@ def _load_records(tree: _Tree) -> tuple[dict[str, Any], list[str]]:
             location = "/".join(str(part) for part in error.absolute_path) or "record"
             errors.append(f"{rel}: {location}: {error.message}")
     return records, errors
+
+
+def _load_major_releases(tree: _Tree) -> tuple[dict[str, Any], list[str]]:
+    """The declared major releases in a tree, by version, and what makes the list invalid."""
+    try:
+        declared = _load_yaml(tree, MAJOR_RELEASES)
+    except yaml.YAMLError as exc:
+        return {}, [f"{MAJOR_RELEASES}: not valid YAML ({exc})"]
+    if declared is None:
+        return {}, []
+    errors = [
+        f"{MAJOR_RELEASES}: {'/'.join(map(str, e.absolute_path)) or 'list'}: {e.message}"
+        for e in _validator(tree, MAJOR_RELEASES_SCHEMA).iter_errors(declared)
+    ]
+    if errors:
+        return {}, sorted(errors)
+    majors = {entry["version"]: entry for entry in declared}
+    if len(majors) != len(declared):
+        return {}, [f"{MAJOR_RELEASES}: a version is declared more than once"]
+    return majors, []
+
+
+def _carrying_major(record: Any) -> str | None:
+    """The declared major release a record names as carrying its change."""
+    named = record.get("major_release") if isinstance(record, Mapping) else None
+    return named if isinstance(named, str) else None
+
+
+def _major_release_errors(
+    records: Mapping[str, Any], majors: Mapping[str, Any], latest_tag: str
+) -> list[str]:
+    """What is wrong with the major releases the unreleased ``records`` name or rely on."""
+    errors: list[str] = []
+    for name, record in sorted(records.items()):
+        if not isinstance(record, Mapping):
+            continue
+        rel = f"{RECORDS_DIR}/{name}"
+        exemption = record.get("exemption")
+        kind = exemption.get("kind") if isinstance(exemption, Mapping) else None
+        version = _carrying_major(record)
+        if version is None:
+            if kind == MAJOR_RELEASE_EXEMPTION:
+                errors.append(
+                    f"{rel}: claims the {MAJOR_RELEASE_EXEMPTION} exemption but names no "
+                    "major_release"
+                )
+        elif version not in majors:
+            errors.append(
+                f"{rel}: names major release {version}, which {MAJOR_RELEASES} does not declare"
+            )
+        elif _version_tuple(version)[:2] <= _tag_version(latest_tag):
+            errors.append(
+                f"{rel}: names major release {version}, but {latest_tag} is already released; "
+                "a declaration covers the one release it names"
+            )
+        elif majors[version]["deprecation_waived"]:
+            if kind is not None and kind != MAJOR_RELEASE_EXEMPTION:
+                errors.append(
+                    f"{rel}: claims the {kind} exemption for a change major release {version} "
+                    f"carries; that release waives deprecation, so claim {MAJOR_RELEASE_EXEMPTION}"
+                )
+        elif kind == MAJOR_RELEASE_EXEMPTION:
+            errors.append(
+                f"{rel}: claims the {MAJOR_RELEASE_EXEMPTION} exemption, but the declaration of "
+                f"{version} does not waive deprecation"
+            )
+    return errors
 
 
 def _categories(records: list[Any]) -> list[str]:
@@ -500,6 +580,11 @@ def run_check(
     }
     releases = _releases(root, base_commit, history)
     result.errors.extend(record_errors)
+    majors, major_errors = _load_major_releases(head_tree)
+    result.errors.extend(major_errors)
+    if not major_errors:
+        latest = _latest_release_tag(root, base_commit, history)
+        result.errors.extend(_major_release_errors(unreleased, majors, latest))
     result.findings, notes = diff_contracts(base_contract, head_contract)
     result.notes.extend(notes)
 
@@ -525,6 +610,8 @@ def run_check(
             result.errors.append(f"{path}: a released change record is never edited")
 
     for path, status in sorted(changed.items()):
+        if path == MAJOR_RELEASES:
+            continue
         if status != "D" and path.startswith(CHANGES_PREFIX) and path not in record_paths:
             if Path(path).suffix.lower() in {".yaml", ".yml"}:
                 result.errors.append(
@@ -1049,7 +1136,9 @@ class ReleaseStatus:
         lines.append(f"unreleased records: {len(self.records)}")
         for name, record in self.records.items():
             classification = record.get("classification") if isinstance(record, dict) else "?"
-            lines.append(f"  {name}: {classification}")
+            major = _carrying_major(record)
+            carried = f", carried by {major}" if major else ""
+            lines.append(f"  {name}: {classification}{carried}")
         lines.append("minor release due: " + ("yes" if self.minor_due else "no"))
         lines.extend(
             f"contract finding since {self.latest_tag}: {f.render()}" for f in self.findings
@@ -1067,8 +1156,11 @@ def release_status(repo_root: Path | str, ref: str | None = None) -> ReleaseStat
     released = set(_RevisionTree(root, latest).record_names())
     every_record, record_errors = _load_records(tree)
     records = {name: record for name, record in every_record.items() if name not in released}
+    majors, major_errors = _load_major_releases(tree)
+    record_errors += major_errors or _major_release_errors(records, majors, latest)
     minor_due = any(
-        isinstance(r, dict) and r.get("classification") == "minor" for r in records.values()
+        isinstance(r, dict) and r.get("classification") == "minor" and _carrying_major(r) is None
+        for r in records.values()
     )
     findings, notes = diff_contracts(_load_contract(_tree(root, latest)), _load_contract(tree))
     return ReleaseStatus(latest, records, record_errors, minor_due, findings, notes)
@@ -1140,6 +1232,16 @@ def plan_release(
         raise ReleaseRefused(
             f"{upstream} has since corrected records {commit} would publish uncorrected; "
             "release a later commit:\n" + "\n".join(f"  {path}" for path in corrected)
+        )
+    carried = [
+        f"  {RECORDS_DIR}/{name} ({version})"
+        for name, record in status.records.items()
+        if (version := _carrying_major(record)) is not None
+    ]
+    if carried and not major:
+        raise ReleaseRefused(
+            f"{commit} contains changes a declared major release carries; release it with "
+            "--major, or an earlier commit with --ref:\n" + "\n".join(carried)
         )
     if not major and not status.minor_due:
         if status.findings:

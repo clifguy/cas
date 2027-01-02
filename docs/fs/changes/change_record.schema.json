@@ -10,7 +10,7 @@
     "classification": {
       "type": "string",
       "enum": ["patch", "minor"],
-      "description": "Whether the change is released as a patch, which needs no versioning act, or requires a new minor release because it crosses one of the three minor boundaries. A contract comparison finding a minor-level change refuses a patch classification unless detector_override records why."
+      "description": "Whether the change is released as a patch, which needs no versioning act, or requires a new minor release because it crosses one of the three minor boundaries, unless major_release names the release that carries it. A contract comparison finding a minor-level change refuses a patch classification unless detector_override records why."
     },
     "category": {
       "type": "array",
@@ -145,6 +145,11 @@
         }
       }
     },
+    "major_release": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.0\\.0$",
+      "description": "The declared major release that carries this change, as listed in docs/fs/changes/major_releases.yaml. Only a minor names one, and the change makes no minor release due."
+    },
     "exemption": {
       "type": "object",
       "required": [
@@ -159,9 +164,10 @@
           "enum": [
             "security-exposure",
             "data-integrity",
-            "never-served"
+            "never-served",
+            "declared-major-release"
           ],
-          "description": "security-exposure: serving the old form keeps a vulnerability, disclosure, or authentication weakness reachable. data-integrity: serving the old form lets callers write or read wrong data. never-served: the withdrawn element never reached a caller."
+          "description": "security-exposure: serving the old form keeps a vulnerability, disclosure, or authentication weakness reachable. data-integrity: serving the old form lets callers write or read wrong data. never-served: the withdrawn element never reached a caller. declared-major-release: the release the record names in major_release is declared with a deprecation waiver."
         },
         "reason": {
           "type": "string",
@@ -189,6 +195,13 @@
         "required": ["classification"]
       },
       "then": { "not": { "required": ["category"] } }
+    },
+    {
+      "if": { "required": ["major_release"] },
+      "then": {
+        "required": ["classification"],
+        "properties": { "classification": { "const": "minor" } }
+      }
     },
     {
       "if": {
