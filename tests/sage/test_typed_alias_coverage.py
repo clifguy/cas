@@ -14,11 +14,13 @@ SAGE vault, doc_type=steering_document). A typed alias is a
    allowlist.
 3. **FastMCP tool entry points** registered on the FastMCP server.
    Pattern 2: signature stays bare ``str``; a module-scope
-   ``TypeAdapter[<Alias>]`` is constructed and the tool body calls
+   ``TypeAdapter[<Alias>]`` is constructed and the tool calls
    ``<adapter>.validate_python(<param>)`` against each shape-bearing
    parameter. ``pydantic_core.ValidationError`` extends ``ValueError``
    so the existing ``except (SAGEError, ValueError)`` block routes
-   shape failures through the SAGE error envelope.
+   shape failures through the SAGE error envelope. The gate asks the
+   running server: a malformed value must be refused with an alias's
+   code before the vault is looked up, whatever code does the refusing.
    ``KNOWN_FASTMCP_VIOLATIONS`` is the allowlist.
 
 Allowlist contract — uniform across all three site classes:
@@ -83,12 +85,10 @@ itself is never aliased.
 
 from __future__ import annotations
 
-import ast
 import inspect
-import textwrap
 import typing
 from collections.abc import Callable
-from types import ModuleType, UnionType
+from types import CodeType, UnionType
 from typing import Final
 
 import pytest
@@ -99,12 +99,6 @@ from pydantic_core import PydanticCustomError
 from app.backend import models as models_mod
 from app.backend import router as router_mod
 from sage import config as config_mod
-
-# Importing ``sage.mcp_server`` runs the module-level ``register_sage_tools``
-# / ``register_app_tools`` calls, which decorate every tool function on the
-# module-level ``mcp`` instance. After import, the registered tools are
-# discoverable via ``mcp._tool_manager._tools``.
-from sage import mcp_server as fastmcp_server_mod
 
 # FastAPI router modules under the gate's scope. Each module exposes a
 # module-level ``router: APIRouter`` whose registered route endpoints
@@ -130,6 +124,21 @@ from sage.models.schemas import (
     VaultIdStr,
 )
 from tests.helpers.docstring_blocks import error_modes_block as _error_modes_block
+from tests.helpers.loaded_imports import functions_in
+from tests.helpers.published_tool import published_tools
+from tests.helpers.tool_calls import (
+    ANSWER_MODELS,
+    NAMED_NOT_BUILT,
+    REQUEST_MODELS,
+    SAMPLE_CALLS,
+    SUPPORT_MODULES,
+    SUPPORT_PACKAGES,
+    TOOL_MODULES,
+    built_by,
+    call,
+    models_named_by,
+    models_validated_by,
+)
 
 # Modules whose ``BaseModel`` subclasses are governed by this gate.
 # Order is irrelevant; discovery dedupes by class identity.
@@ -171,12 +180,10 @@ SHAPE_REGISTRY: Final[dict[str, type]] = {
 }
 
 
-# Container origins the annotation walk and the adapter-binding walk descend
-# into. A sequence holds its shape on the element type; a mapping does not,
-# and descending into one would treat a ``dict[str, ...]`` key as a
-# shape-bearing arm.
+# Container origins the annotation walk descends into. A sequence holds its
+# shape on the element type; a mapping does not, and descending into one would
+# treat a ``dict[str, ...]`` key as a shape-bearing arm.
 _SEQUENCE_ORIGINS: Final[frozenset] = frozenset({list, set, tuple, frozenset})
-_SEQUENCE_NAMES: Final[frozenset[str]] = frozenset({"list", "set", "tuple", "frozenset"})
 
 
 # Validators that count as typed-alias coverage. A field whose Pydantic
@@ -493,26 +500,14 @@ def _discover_fastapi_route_params() -> list[tuple[Callable, str, type]]:
 
 
 # ---------------------------------------------------------------------------
-# FastMCP tool-parameter gate (Pattern 2: TypeAdapter in body)
+# FastMCP tool-parameter gate (Pattern 2: refused before the vault is opened)
 # ---------------------------------------------------------------------------
 
 
-def _registered_fastmcp_tools() -> list[Callable]:
-    """Every tool function registered on the module-level ``mcp`` instance.
-
-    Importing ``sage.mcp_server`` is the side-effect that registers
-    everything; by the time this function is called, the registry is
-    populated.
-    """
-    mcp = fastmcp_server_mod.mcp
-    tools = mcp._tool_manager._tools  # noqa: SLF001 -- FastMCP exposes no public API
-    return [t.fn for t in tools.values()]
-
-
-# Keyed by (qualified_callable_name, param_name). One-line reason values.
+# Keyed by (published tool name, param_name). One-line reason values.
 KNOWN_FASTMCP_VIOLATIONS: Final[dict[tuple[str, str], str]] = {
     (
-        "sage.sage_api_tools.ingest_document",
+        "ingest_document",
         "document_date",
     ): (
         "Tripwire parameter, not a functional argument: ingest_document "
@@ -524,7 +519,7 @@ KNOWN_FASTMCP_VIOLATIONS: Final[dict[tuple[str, str], str]] = {
         "complaint instead of the message naming the nested shape."
     ),
     (
-        "sage.sage_api_tools.search",
+        "search",
         "source_id",
     ): (
         "Tripwire parameter, not a functional argument: search publishes the "
@@ -536,7 +531,7 @@ KNOWN_FASTMCP_VIOLATIONS: Final[dict[tuple[str, str], str]] = {
         "of the message naming the nested shape."
     ),
     (
-        "sage.sage_api_tools.search",
+        "search",
         "target_id",
     ): (
         "Tripwire parameter, not a functional argument: the target_id half of "
@@ -544,7 +539,7 @@ KNOWN_FASTMCP_VIOLATIONS: Final[dict[tuple[str, str], str]] = {
         "left unvalidated for the same reason."
     ),
     (
-        "sage.sage_api_tools.search",
+        "search",
         "document_ids",
     ): (
         "Tripwire parameter, not a functional argument: the collection-shaped "
@@ -557,215 +552,69 @@ KNOWN_FASTMCP_VIOLATIONS: Final[dict[tuple[str, str], str]] = {
 }
 
 
-# Cache: ``module → {adapter_name → alias_class}`` computed via AST.
-# Keyed by module identity so re-parsing happens at most once per module.
-_TYPEADAPTER_BINDINGS_CACHE: dict[int, dict[str, type]] = {}
+def _code_raised_by(alias: type) -> str | None:
+    """The error code ``alias``'s validator raises, read by provoking it.
 
-# Cache: ``function id → list[(adapter_name, param_name)]`` extracted via
-# AST walk of the function body. The list captures every call of the
-# form ``<adapter_name>.validate_python(<param_name>)`` where the arg
-# is a bare ``Name`` node (not an expression, attribute, or constant).
-_VALIDATE_PYTHON_CALLS_CACHE: dict[int, list[tuple[str, str]]] = {}
-
-
-def _module_typeadapter_bindings(module: ModuleType) -> dict[str, type]:
-    """Map ``adapter_name → alias_class`` from module-scope assignments.
-
-    Walks the module's AST looking for top-level statements of the form::
-
-        <NAME>: TypeAdapter[...] = TypeAdapter(<AliasName>)
-        <NAME> = TypeAdapter(<AliasName>)
-        <NAME>: TypeAdapter[...] = TypeAdapter(list[<AliasName>])
-
-    where ``<AliasName>`` resolves to one of the typed aliases. Only
-    module-scope bindings count — adapters constructed inside function
-    bodies are not discoverable here.
-
-    The third form is the collection shape. A sequence adapter binds to its
-    *element* alias: the shape contract belongs to the element, and the
-    binding is what lets the Pattern 2 detector credit a
-    ``validate_python(<collection_param>)`` call.
+    Read from the validator rather than derived from the alias's spelling, so
+    an alias renamed without its code, or given a code that does not match its
+    name, is described by what a caller would actually receive. The empty
+    string is the probe because no alias in the family accepts it.
     """
-    cached = _TYPEADAPTER_BINDINGS_CACHE.get(id(module))
-    if cached is not None:
-        return cached
+    validator = next(
+        (m.func for m in getattr(alias, "__metadata__", ()) if isinstance(m, AfterValidator)),
+        None,
+    )
+    return None if validator is None else _provoke(validator)
 
-    bindings: dict[str, type] = {}
+
+def _provoke(validator: Callable) -> str | None:
+    """The code ``validator`` raises against a value no alias accepts."""
     try:
-        src = inspect.getsource(module)
-    except OSError, TypeError:
-        _TYPEADAPTER_BINDINGS_CACHE[id(module)] = bindings
-        return bindings
-
-    tree = ast.parse(src)
-    for node in tree.body:
-        # Capture both ``x = TypeAdapter(...)`` (ast.Assign) and
-        # ``x: TypeAdapter[...] = TypeAdapter(...)`` (ast.AnnAssign).
-        targets: list[ast.Name] = []
-        value: ast.expr | None = None
-        if isinstance(node, ast.Assign):
-            for t in node.targets:
-                if isinstance(t, ast.Name):
-                    targets.append(t)
-            value = node.value
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            targets.append(node.target)
-            value = node.value
-
-        if value is None:
-            continue
-        if not isinstance(value, ast.Call):
-            continue
-        if not (isinstance(value.func, ast.Name) and value.func.id == "TypeAdapter"):
-            continue
-        if not value.args:
-            continue
-        arg = value.args[0]
-        # ``TypeAdapter(list[Alias])`` parses as a Subscript, not a Name.
-        # Unwrap one sequence layer to the element alias.
-        if (
-            isinstance(arg, ast.Subscript)
-            and isinstance(arg.value, ast.Name)
-            and arg.value.id in _SEQUENCE_NAMES
-        ):
-            arg = arg.slice
-        if not isinstance(arg, ast.Name):
-            continue
-        alias_cls = getattr(module, arg.id, None)
-        if alias_cls is None:
-            continue
-        for t in targets:
-            bindings[t.id] = alias_cls
-
-    _TYPEADAPTER_BINDINGS_CACHE[id(module)] = bindings
-    return bindings
+        validator("")
+    except PydanticCustomError as exc:
+        return exc.type
+    except Exception:  # noqa: BLE001 - a validator failing another way names no code
+        return None
+    return None
 
 
-def _validate_python_calls_in_function(fn: Callable) -> list[tuple[str, str]]:
-    """Return ``[(adapter_name, param_name), ...]`` from the function's body.
+def _admits_string(schema: dict) -> bool:
+    """Whether a published argument takes a string, or a list of them."""
+    arms = schema.get("anyOf") or schema.get("oneOf")
+    if arms:
+        return any(_admits_string(arm) for arm in arms)
+    declared = schema.get("type", "string")
+    if declared == "array":
+        return _admits_string(schema.get("items", {}))
+    return declared == "string"
 
-    Walks the AST of ``fn`` looking for calls of the form::
 
-        <adapter_name>.validate_python(<param_name>)
+def _discover_fastmcp_tool_params() -> list[tuple[str, str, type]]:
+    """``(tool, argument, expected_alias)`` for every shape-bearing published argument."""
+    return [
+        (name, argument, expected)
+        for name, tool in sorted(published_tools().items())
+        for argument, schema in tool.parameters.get("properties", {}).items()
+        if (expected := _expected_alias(argument)) is not None and _admits_string(schema)
+    ]
 
-    Only matches when the argument is a bare ``Name`` node — the
-    parameter is being validated by name, not through an expression.
-    Closures and nested functions inside ``fn`` are included so a
-    plumbed registration helper does not hide the validation.
+
+#: What a family alias answers a malformed value with.
+_ALIAS_CODES: Final[frozenset] = frozenset(_provoke(v) for v in _TYPED_VALIDATORS) - {None}
+
+
+def _answer_to_malformed(tool: str, argument: str) -> dict:
+    """What ``tool`` answers when only ``argument`` is malformed.
+
+    The vault is absent, so a shape refusal can only come from a check made
+    before the vault is looked up. Without that, a tool that checks late, or
+    leaves the check to the service, would look the same.
     """
-    cached = _VALIDATE_PYTHON_CALLS_CACHE.get(id(fn))
-    if cached is not None:
-        return cached
-
-    out: list[tuple[str, str]] = []
-    try:
-        src = inspect.getsource(fn)
-    except OSError, TypeError:
-        _VALIDATE_PYTHON_CALLS_CACHE[id(fn)] = out
-        return out
-
-    # ``getsource`` of a nested ``def`` returns the def text indented
-    # relative to its enclosing scope; ``ast.parse`` rejects leading
-    # whitespace. Use ``textwrap.dedent``.
-    import textwrap
-
-    src = textwrap.dedent(src)
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if not (isinstance(func, ast.Attribute) and func.attr == "validate_python"):
-            continue
-        if not isinstance(func.value, ast.Name):
-            continue
-        adapter_name = func.value.id
-        if not node.args:
-            continue
-        arg = node.args[0]
-        if not isinstance(arg, ast.Name):
-            continue
-        out.append((adapter_name, arg.id))
-
-    _VALIDATE_PYTHON_CALLS_CACHE[id(fn)] = out
-    return out
-
-
-def _alias_carries_typed_validator(alias_cls: type) -> bool:
-    """True iff ``alias_cls`` is an ``Annotated[str, AfterValidator(<known>)]``
-    whose validator function is in ``_TYPED_VALIDATORS``.
-
-    Mirrors the BaseModel gate's relaxation: any typed alias counts as
-    coverage for a shape-bearing site, not only the registry-chosen one.
-    This lets ``_EDGE_ID_ADAPTER.validate_python(retracted_edge_id)`` pass
-    the ``*_id`` registry entry (which defaults to ``DocumentIdStr``)
-    without a false positive — semantically the field is an edge id and
-    the validator is the appropriate one.
-    """
-    if not hasattr(alias_cls, "__metadata__"):
-        return False
-    for m in alias_cls.__metadata__:
-        if isinstance(m, AfterValidator) and m.func in _TYPED_VALIDATORS:
-            return True
-    return False
-
-
-def _tool_has_typeadapter_validation(
-    tool_fn: Callable, param_name: str, expected_alias: type
-) -> bool:
-    """Pattern 2 check: ``_<X>_ADAPTER.validate_python(<param_name>)`` in body.
-
-    True iff:
-
-    1. The tool function's enclosing module declares a module-scope
-       ``TypeAdapter[...] = TypeAdapter(<Alias>)`` binding where
-       ``<Alias>`` is in ``_TYPED_VALIDATORS`` (any typed alias counts).
-    2. The tool function's body contains a call
-       ``<that_name>.validate_python(<param_name>)``.
-
-    The ``expected_alias`` argument is used only for the failure-message
-    hint; coverage is satisfied by any typed-alias validator on the
-    parameter (parallels the BaseModel-side relaxation).
-    """
-    module = inspect.getmodule(tool_fn)
-    if module is None:
-        return False
-    bindings = _module_typeadapter_bindings(module)
-    calls = _validate_python_calls_in_function(tool_fn)
-    for adapter_name, validated_arg in calls:
-        if validated_arg != param_name:
-            continue
-        alias_cls = bindings.get(adapter_name)
-        if alias_cls is None:
-            continue
-        if _alias_carries_typed_validator(alias_cls):
-            return True
-    return False
-
-
-def _discover_fastmcp_tool_params() -> list[tuple[Callable, str, type]]:
-    """Yield ``(tool_fn, param_name, expected_alias)`` for every shape-bearing
-    parameter on every FastMCP tool registered on the module-level ``mcp``
-    instance.
-    """
-    rows: list[tuple[Callable, str, type]] = []
-    for tool_fn in _registered_fastmcp_tools():
-        try:
-            sig = inspect.signature(tool_fn)
-        except TypeError, ValueError:
-            continue
-        for param_name, param in sig.parameters.items():
-            expected = _expected_alias(param_name)
-            if expected is None:
-                continue
-            annotation = param.annotation
-            if annotation is inspect.Parameter.empty:
-                continue
-            has_str, _ = _walk_annotation(annotation)
-            if not has_str:
-                continue
-            rows.append((tool_fn, param_name, expected))
-    return rows
+    sample = next((c for c in SAMPLE_CALLS[tool] if argument in c), SAMPLE_CALLS[tool][0])
+    schema = published_tools()[tool].parameters["properties"][argument]
+    takes_list = any(arm.get("type") == "array" for arm in (schema, *schema.get("anyOf", ())))
+    malformed = ["!!"] if takes_list else "!!"
+    return call(tool, {**sample, argument: malformed}, vault_exists=False)
 
 
 # ---------------------------------------------------------------------------
@@ -929,74 +778,137 @@ def test_known_fastapi_violations_reference_real_params():
 # ---------------------------------------------------------------------------
 
 
-def test_discovered_fastmcp_tools_are_nonempty():
-    """Sanity: tool discovery finds registered tools on the mcp instance."""
-    tools = _registered_fastmcp_tools()
-    names = {fn.__name__ for fn in tools}
-    assert "ingest_document" in names, "Missing ingest_document tool registration"
-    assert "get_document" in names, "Missing get_document tool registration"
-    assert "delete_edge" in names, "Missing delete_edge tool registration (Pattern 2 precedent)"
-    assert "list_directory" in names, "Missing list_directory tool registration"
-    assert len(tools) >= 25, f"Discovery surfaced only {len(tools)} tools; expected at least 25."
+def test_every_published_tool_has_sample_calls():
+    """The table names the published tools and no others.
+
+    The checks below run once for each entry, so a tool missing from the table
+    would be checked by none of them.
+    """
+    assert set(SAMPLE_CALLS) == set(published_tools())
+
+
+def test_every_argument_is_in_a_sample_call():
+    """Each published argument is sent by a sample call, or refused on sight.
+
+    What a tool does with an argument is observed only when a call sends it.
+    The exceptions are arguments a tool publishes only to refuse, which answer
+    with the place the value belongs.
+    """
+    unsent = {
+        (name, argument)
+        for name, tool in published_tools().items()
+        for argument in tool.parameters.get("properties", {})
+        if not any(argument in sample for sample in SAMPLE_CALLS[name])
+    }
+    answers = {
+        (tool, argument): call(tool, {**SAMPLE_CALLS[tool][0], argument: "x"}).get("error")
+        for tool, argument in unsent
+    }
+    refused_on_sight = {"misplaced_metadata", "misplaced_filters"}
+    assert {site: code for site, code in answers.items() if code not in refused_on_sight} == {}
+
+
+@pytest.mark.parametrize("tool", sorted(SAMPLE_CALLS))
+def test_every_sample_call_is_accepted(tool: str) -> None:
+    """A sample the tool refuses stops early, and shows nothing of what follows."""
+    for sample in SAMPLE_CALLS[tool]:
+        answer = call(tool, sample)
+        assert "error" not in answer, answer
+
+
+def test_each_tool_builds_the_request_models_declared_for_it():
+    """A model the watch stops seeing takes its error codes and probes with it.
+
+    Compared with a declared table, because every check built on the models seen
+    would otherwise just have less to check, and pass.
+    """
+    observed = {
+        tool: {model.__name__ for model in models_validated_by(tool)} for tool in SAMPLE_CALLS
+    }
+    assert {tool: models for tool, models in observed.items() if models} == REQUEST_MODELS
+
+
+def test_every_model_tool_code_names_is_built_by_a_sample_call():
+    """No branch hides a request model from the sample calls.
+
+    Read from loaded code, where every branch is present, and matched with the
+    code that was running when each model was built.
+    """
+    built: dict[CodeType, set[type]] = {}
+    for tool in SAMPLE_CALLS:
+        for seen in built_by(tool):
+            for code in seen.within:
+                built.setdefault(code, set()).add(seen.model)
+    unbuilt = {
+        (code.co_qualname, model.__name__)
+        for module in TOOL_MODULES
+        for code in functions_in(module)
+        for model in models_named_by(code, module) - built.get(code, set())
+    }
+    assert unbuilt == set(NAMED_NOT_BUILT)
+
+
+def test_every_request_model_is_built_by_a_declared_tool_module():
+    """Code that turns a call into a request is tool code, whatever registered it.
+
+    The test above reads ``TOOL_MODULES`` alone. A handler module listed as
+    support instead would drop out of it, and a shared builder would hide that,
+    because every tool is then registered by the builder.
+    """
+    elsewhere = {
+        (tool, seen.model.__name__, seen.by)
+        for tool in SAMPLE_CALLS
+        for seen in built_by(tool)
+        if seen.model.__name__ in REQUEST_MODELS.get(tool, ()) and seen.by not in TOOL_MODULES
+    }
+    assert elsewhere == set()
+
+
+def test_the_declared_tables_excuse_only_what_exists_and_say_why():
+    """An exception carries its reason, and names something there is to excuse."""
+    for table in (SUPPORT_MODULES, SUPPORT_PACKAGES, NAMED_NOT_BUILT, ANSWER_MODELS):
+        assert all(reason.strip() for reason in table.values()), table
+    assert set(TOOL_MODULES) & set(SUPPORT_MODULES) == set()
+    assert not [m for m in TOOL_MODULES if m.startswith(tuple(SUPPORT_PACKAGES))]
+    built = {seen.model.__name__ for tool in SAMPLE_CALLS for seen in built_by(tool)}
+    declared = {name for models in REQUEST_MODELS.values() for name in models}
+    assert set(ANSWER_MODELS) <= built - declared
 
 
 @pytest.mark.parametrize(
-    "tool_fn,param_name,expected_alias",
+    "tool,argument,expected_alias",
     [
-        pytest.param(
-            tool_fn,
-            param_name,
-            expected,
-            id=f"{tool_fn.__module__}.{tool_fn.__name__}.{param_name}",
-        )
-        for tool_fn, param_name, expected in _discover_fastmcp_tool_params()
+        pytest.param(tool, argument, expected, id=f"{tool}.{argument}")
+        for tool, argument, expected in _discover_fastmcp_tool_params()
     ],
 )
-def test_fastmcp_tool_param_coverage(
-    tool_fn: Callable, param_name: str, expected_alias: type
-) -> None:
-    """Every shape-bearing FastMCP tool parameter is wrapped with the TypeAdapter
-    matching its expected alias, or pinned in KNOWN_FASTMCP_VIOLATIONS.
+def test_fastmcp_tool_param_coverage(tool: str, argument: str, expected_alias: type) -> None:
+    """Every shape-bearing tool argument is refused when malformed, before the
+    vault is looked up, or is pinned in KNOWN_FASTMCP_VIOLATIONS.
 
-    Pattern 2 detection: a module-scope ``_<ALIAS>_ADAPTER: TypeAdapter[str]
-    = TypeAdapter(<ExpectedAlias>)`` exists, and the function body calls
-    ``_<ALIAS>_ADAPTER.validate_python(<param_name>)``.
+    Any family alias counts, not only the one the registry expects: an edge id
+    held to ``EdgeIdStr`` is covered although ``*_id`` expects ``DocumentIdStr``.
     """
-    qualified = f"{tool_fn.__module__}.{tool_fn.__name__}"
-    key = (qualified, param_name)
-    has_validation = _tool_has_typeadapter_validation(tool_fn, param_name, expected_alias)
-    allowlisted = key in KNOWN_FASTMCP_VIOLATIONS
+    answer = _answer_to_malformed(tool, argument)
+    validated = answer.get("error") in _ALIAS_CODES
+    reason = KNOWN_FASTMCP_VIOLATIONS.get((tool, argument))
 
-    if has_validation and allowlisted:
-        pytest.fail(
-            f"{qualified}({param_name}) is validated via a module-scope TypeAdapter "
-            f"AND is allowlisted in KNOWN_FASTMCP_VIOLATIONS. Remove the stale entry "
-            f"({KNOWN_FASTMCP_VIOLATIONS[key]!r})."
-        )
-    if has_validation:
-        return
-    if allowlisted:
-        return
-
-    expected_name = _alias_display_name(expected_alias)
-    adapter_hint = f"_{expected_name.replace('Str', '').upper()}_ADAPTER"
-    pytest.fail(
-        f"{qualified}({param_name}) is shape-bearing (registry expects "
-        f"{expected_name}) but has no module-scope TypeAdapter validation in "
-        f"the function body. Pattern 2: declare "
-        f"`{adapter_hint}: TypeAdapter[str] = TypeAdapter({expected_name})` at "
-        f"module scope and call `{adapter_hint}.validate_python({param_name})` "
-        f"inside the tool body (before any use), or add "
-        f'("{qualified}", "{param_name}") to KNOWN_FASTMCP_VIOLATIONS '
-        "with a comment explaining why."
+    assert not (validated and reason), (
+        f"{tool}({argument}) refuses a malformed value AND is allowlisted in "
+        f"KNOWN_FASTMCP_VIOLATIONS. Remove the stale entry ({reason!r})."
+    )
+    assert validated or reason, (
+        f"{tool}({argument}) is shape-bearing (registry expects "
+        f"{_alias_display_name(expected_alias)}) but answered a malformed value with "
+        f"{answer!r}. Validate it through a module-scope TypeAdapter before any use, or "
+        f'add ("{tool}", "{argument}") to KNOWN_FASTMCP_VIOLATIONS with a comment '
+        "explaining why."
     )
 
 
 def test_known_fastmcp_violations_reference_real_params():
     """Every KNOWN_FASTMCP_VIOLATIONS entry must correspond to a real param."""
-    shape_bearing = {
-        (f"{fn.__module__}.{fn.__name__}", n) for fn, n, _ in _discover_fastmcp_tool_params()
-    }
+    shape_bearing = {(tool, argument) for tool, argument, _ in _discover_fastmcp_tool_params()}
     stale = sorted(set(KNOWN_FASTMCP_VIOLATIONS) - shape_bearing)
     assert not stale, (
         f"KNOWN_FASTMCP_VIOLATIONS contains entries that do not correspond to any "
@@ -1207,12 +1119,10 @@ def test_registry_enumerates_plural_collection_sites():
     ):
         assert site in model_sites, f"{site} escaped the BaseModel gate; got {sorted(model_sites)}"
 
-    tool_sites = {
-        (f"{fn.__module__}.{fn.__name__}", name) for fn, name, _ in _discover_fastmcp_tool_params()
-    }
+    tool_sites = {(tool, argument) for tool, argument, _ in _discover_fastmcp_tool_params()}
     for site in (
-        ("sage.sage_api_tools.verify_hash", "hashes"),
-        ("sage.sage_api_tools.search", "document_ids"),
+        ("verify_hashes", "hashes"),
+        ("search", "document_ids"),
     ):
         assert site in tool_sites, f"{site} escaped the FastMCP gate"
 
@@ -1241,125 +1151,14 @@ def test_boolean_flag_ending_in_a_shape_word_is_not_enumerated():
     )
     assert _walk_annotation(bool) == (False, False)
 
-    tool_sites = {
-        (f"{fn.__module__}.{fn.__name__}", name) for fn, name, _ in _discover_fastmcp_tool_params()
-    }
-    assert ("sage.sage_api_tools.verify_vault_source_files", "check_hashes") not in tool_sites
-
-
-def test_module_typeadapter_bindings_resolve_collection_adapters():
-    """A collection adapter is discoverable as a Pattern 2 binding.
-
-    ``TypeAdapter(list[Sha256Str])`` is an ``ast.Subscript``, not the
-    ``ast.Name`` the scalar form produces. Left unresolved, the Pattern 2
-    detector cannot see the adapter and the tool fails the gate despite
-    validating its parameter correctly.
-    """
-    from sage import sage_api_tools
-
-    bindings = _module_typeadapter_bindings(sage_api_tools)
-    assert bindings.get("_SHA256_LIST_ADAPTER") is Sha256Str, sorted(bindings)
-    # The scalar bindings are unaffected.
-    assert bindings.get("_DOCUMENT_ID_ADAPTER") is DocumentIdStr, sorted(bindings)
-
-
-def test_module_typeadapter_bindings_unwrap_only_declared_sequences(tmp_path) -> None:
-    """Only a subscript whose container is a declared sequence unwraps.
-
-    Exercised against a synthesized module because no production module
-    declares a non-sequence adapter subscript, which is exactly what leaves
-    the container check unfalsifiable in place. Without it the rule degrades
-    to "unwrap any single-argument subscript", and the gate would credit an
-    adapter whose element position it has not reasoned about as though it
-    validated the element.
-    """
-    import importlib.util
-
-    probe = tmp_path / "adapter_binding_probe.py"
-    probe.write_text(
-        "from typing import Optional\n\n"
-        "from pydantic import TypeAdapter\n\n"
-        "from sage.models.schemas import DocumentIdStr\n\n"
-        "SEQ_ADAPTER: TypeAdapter[list[str]] = TypeAdapter(list[DocumentIdStr])\n"
-        "NON_SEQ_ADAPTER: TypeAdapter[str] = TypeAdapter(Optional[DocumentIdStr])\n"
-    )
-    spec = importlib.util.spec_from_file_location("adapter_binding_probe", probe)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    bindings = _module_typeadapter_bindings(module)
-    assert bindings.get("SEQ_ADAPTER") is DocumentIdStr, sorted(bindings)
-    assert "NON_SEQ_ADAPTER" not in bindings, (
-        f"a non-sequence subscript must not unwrap to its argument; got {sorted(bindings)}"
-    )
+    tool_sites = {(tool, argument) for tool, argument, _ in _discover_fastmcp_tool_params()}
+    assert ("verify_vault_source_files", "check_hashes") not in tool_sites
 
 
 # ---------------------------------------------------------------------------
 # Docstring contract: a tool whose parameter carries a family alias declares
 # that alias's 400 in its ``Error modes:`` block
 # ---------------------------------------------------------------------------
-
-
-def _code_raised_by(alias: type) -> str | None:
-    """The error code ``alias``'s validator raises, read by provoking it.
-
-    Read from the validator rather than derived from the alias's spelling, so
-    an alias renamed without its code, or given a code that does not match its
-    name, is described by what a caller would actually receive. The empty
-    string is the probe because no alias in the family accepts it.
-    """
-    validator = next(
-        (m.func for m in getattr(alias, "__metadata__", ()) if isinstance(m, AfterValidator)),
-        None,
-    )
-    return None if validator is None else _provoke(validator)
-
-
-def _provoke(validator: Callable) -> str | None:
-    """The code ``validator`` raises against a value no alias accepts."""
-    try:
-        validator("")
-    except PydanticCustomError as exc:
-        return exc.type
-    except Exception:  # noqa: BLE001 - a validator failing another way names no code
-        return None
-    return None
-
-
-def _models_validated_in(fn: Callable) -> list[type[BaseModel]]:
-    """Every ``BaseModel`` the tool body validates caller input through.
-
-    Pattern 3: a bulk tool takes ``items`` as a list of plain dicts and hands
-    each to a request or item model, so the aliases those entries are refused
-    by are declared on the model's fields and not on any parameter of the
-    tool. Reading only the signature stops at the container and reports the
-    tool as refusing nothing an item can carry -- the same shape that made the
-    HTTP-side walk miss every request body until it read a field's metadata.
-
-    Resolved from the body's own call sites rather than from a table: a class
-    named in a ``model_validate`` call or constructed by name in the tool is
-    one this tool passes caller data into.
-    """
-    try:
-        source = textwrap.dedent(inspect.getsource(fn))
-    except OSError:  # pragma: no cover - every registered tool has source today
-        return []
-    names: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
-            continue
-        called = node.func
-        if isinstance(called, ast.Attribute) and called.attr == "model_validate":
-            if isinstance(called.value, ast.Name):
-                names.add(called.value.id)
-        elif isinstance(called, ast.Name):
-            names.add(called.id)
-    found: list[type[BaseModel]] = []
-    for name in sorted(names):
-        obj = fn.__globals__.get(name)
-        if isinstance(obj, type) and issubclass(obj, BaseModel):
-            found.append(obj)
-    return found
 
 
 def _codes_reachable_from(model: type[BaseModel], seen: set | None = None) -> set[str]:
@@ -1383,61 +1182,48 @@ def _codes_reachable_from(model: type[BaseModel], seen: set | None = None) -> se
     return codes
 
 
-def _fastmcp_tool_declared_codes() -> list[tuple[Callable, str]]:
+def _fastmcp_tool_declared_codes() -> list[tuple[str, str]]:
     """``(tool, code)`` for every boundary code a registered tool can raise.
 
     Two sources, because a tool refuses caller input at two depths. Its own
-    parameters come from the discovery the parameter-coverage gate runs on, so
-    a parameter this module holds to an alias is a parameter whose refusal the
-    docstring has to disclose. Its bulk payloads come from the models the body
-    validates entries through, which no parameter names.
+    arguments come from the discovery the argument-coverage gate runs on, so an
+    argument this module holds to an alias is one whose refusal the docstring
+    has to disclose. Its bulk payloads come from the models it builds from
+    their entries, which no argument names.
 
-    The walk reaches what the tool validates in its own body and no further: a
-    refusal raised inside a service the tool calls is outside it, and a tool
-    disclosing one of those declares more than this roster requires rather
-    than less.
+    The models are those the tool's own code builds. A refusal raised inside a
+    service the tool calls is outside them, and a tool disclosing one of those
+    declares more than this roster requires rather than less.
     """
-    pairs: set[tuple[str, str]] = set()
-    by_name: dict[str, Callable] = {}
-    for fn, _param, alias in _discover_fastmcp_tool_params():
-        code = _code_raised_by(alias)
-        if code is None:
-            continue
-        by_name[_qualified_callable_name(fn)] = fn
-        pairs.add((_qualified_callable_name(fn), code))
-    # Every registered tool, not only those already carrying a top-level alias:
-    # a tool whose only refusals come from a model it validates has no such
-    # parameter, so gating the body walk on the first source would skip exactly
-    # the tools the walk exists for.
-    for fn in _registered_fastmcp_tools():
-        codes = {
-            code for model in _models_validated_in(fn) for code in _codes_reachable_from(model)
-        }
-        if not codes:
-            continue
-        by_name.setdefault(_qualified_callable_name(fn), fn)
-        pairs.update((_qualified_callable_name(fn), code) for code in codes)
-    rows = [(by_name[name], code) for name, code in pairs]
-    return sorted(rows, key=lambda row: (row[0].__name__, row[1]))
+    pairs = {
+        (tool, code)
+        for tool, _argument, alias in _discover_fastmcp_tool_params()
+        if (code := _code_raised_by(alias)) is not None
+    }
+    pairs |= {
+        (tool, code)
+        for tool in SAMPLE_CALLS
+        for model in models_validated_by(tool)
+        for code in _codes_reachable_from(model)
+    }
+    return sorted(pairs)
 
 
 _FASTMCP_TOOL_CODES = _fastmcp_tool_declared_codes()
 
-# Anti-vacuity floor for the roster above. 57 pairs today across 33 tools, of
-# which 49 come from tool parameters and 8 from the models a tool body
-# validates. The floor sits above the parameter-only count so a collapse of
-# *either* source trips it: at 30 the body walk could return nothing -- the
-# silent shape its own docstring warns about -- and the roster would still
-# clear the floor while every per-pair case simply stopped being generated.
-MIN_FASTMCP_TOOL_CODES: int = 52
+# Anti-vacuity floor for the roster above. It sits above the number of pairs the
+# tools' arguments give alone, so a collapse of *either* source trips it rather
+# than quietly generating fewer cases. ``REQUEST_MODELS`` names what the other
+# source must yield.
+MIN_FASTMCP_TOOL_CODES: int = 60
 
 
 @pytest.mark.parametrize(
     "tool, code",
     _FASTMCP_TOOL_CODES,
-    ids=[f"{fn.__name__}-{code}" for fn, code in _FASTMCP_TOOL_CODES],
+    ids=[f"{tool}-{code}" for tool, code in _FASTMCP_TOOL_CODES],
 )
-def test_fastmcp_tool_docstrings_declare_their_400(tool: Callable, code: str) -> None:
+def test_fastmcp_tool_docstrings_declare_their_400(tool: str, code: str) -> None:
     """The docstring contract, asserted as a property rather than per tool.
 
     The steering document states it for the MCP surface and the sibling gate in
@@ -1446,9 +1232,9 @@ def test_fastmcp_tool_docstrings_declare_their_400(tool: Callable, code: str) ->
     code, and a tool docstring is the only contract an agent choosing that tool
     reads, so a refusal it omits is one the caller learns by provoking it.
     """
-    block = _error_modes_block(tool)
+    block = _error_modes_block(published_tools()[tool].fn)
     assert f"``{code}``" in block, (
-        f"{_qualified_callable_name(tool)} validates a parameter through the alias that "
+        f"{tool} validates a parameter through the alias that "
         f"raises {code}, but its Error modes: block does not declare it"
     )
 
@@ -1458,7 +1244,7 @@ def test_fastmcp_docstring_roster_is_not_vacuous() -> None:
     assert len(_FASTMCP_TOOL_CODES) >= MIN_FASTMCP_TOOL_CODES, (
         f"roster collapsed to {len(_FASTMCP_TOOL_CODES)} pairs"
     )
-    named = {(fn.__name__, code) for fn, code in _FASTMCP_TOOL_CODES}
+    named = set(_FASTMCP_TOOL_CODES)
     for expected in (
         ("get_document", "invalid_document_id"),
         ("get_document", "invalid_vault_id"),
