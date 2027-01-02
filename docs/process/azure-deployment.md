@@ -546,8 +546,8 @@ to one value.
 ## Container images and the ACR push
 
 The [`CI`](../../.github/workflows/ci.yml) workflow builds the SAGE and CAS BFF
-images and runs the container smoke tests on every push to `main` and
-merge-group entry, and on a pull request when the image recipe or the embedding
+images and runs the container smoke tests on every push to `main` or
+`v4` and merge-group entry, and on a pull request when the image recipe or the embedding
 trial's surface changes (see [branch protection](branch_protection.md)), via the
 shared reusable [`build-images`](../../.github/workflows/build-images.yml)
 workflow with the push **disabled** — CI is the regression gate, not a publisher.

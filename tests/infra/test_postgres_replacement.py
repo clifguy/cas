@@ -308,7 +308,10 @@ def test_cutover_fence_survives_resource_group_redeployment() -> None:
     assert "union(tags," in group
 
 
-@pytest.mark.parametrize("ref,allowed", [("refs/heads/main", True), ("refs/heads/feature", False)])
+@pytest.mark.parametrize(
+    "ref,allowed",
+    [("refs/heads/main", True), ("refs/heads/v4", False), ("refs/heads/feature", False)],
+)
 def test_migration_dispatch_checks_main_before_login(ref: str, allowed: bool) -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/postgres-migration.yml").read_text())
     job = workflow["jobs"]["migration"]

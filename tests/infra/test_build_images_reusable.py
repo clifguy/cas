@@ -21,10 +21,13 @@ model this build path serves is recorded in CAS-ADR-042.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Final
 
+import pytest
 import yaml
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -149,6 +152,26 @@ def _first_index(steps: list[dict], predicate) -> int | None:
         if predicate(step):
             return index
     return None
+
+
+@pytest.mark.parametrize(
+    ("ref", "allowed"),
+    [("refs/heads/main", True), ("refs/heads/v4", False), ("refs/heads/feature", False)],
+)
+def test_only_main_can_push_images(ref: str, allowed: bool) -> None:
+    """The push arm refuses any other branch before it does anything else.
+
+    The build-only arm carries no guard: CI runs it on branches and pull requests.
+    """
+    guard = _steps()[0]
+    assert guard.get("if") == "inputs.push"
+    assert "continue-on-error" not in guard
+    result = subprocess.run(
+        ["bash", "-e", "-c", guard["run"]],
+        env={**os.environ, "GITHUB_REF": ref},
+        capture_output=True,
+    )
+    assert (result.returncode == 0) is allowed
 
 
 def test_gha_cache_flags_require_exposed_runtime_credentials() -> None:

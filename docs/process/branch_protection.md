@@ -43,7 +43,7 @@ A merge queue would supply the strict policy's guarantee without its price, by b
 
 **`ci.yml` still answers the `merge_group` event, dormantly and on purpose.** The event never fires without a queue, so the trigger costs nothing; retaining it keeps the workflow ready if the ownership question is ever revisited, and removing it would mean editing the trigger set and the secret scan's merge-group arm for no present benefit.
 
-Per push to a pull-request branch there is exactly one CI run, where an unrestricted `push` trigger previously fired a second run on the same commit. The trade is that a branch pushed with no open pull request, and a tag push, get no run at all; opening a draft pull request is enough to get one.
+The `push` trigger names two branches, `main` and `v4`. Per push to any other pull-request branch there is exactly one CI run, where an unrestricted `push` trigger previously fired a second run on the same commit. The trade is that a branch pushed with no open pull request, and a tag push, get no run at all; opening a draft pull request is enough to get one.
 
 **The `main` push run is deliberately kept.** Three reasons, one of them new. The ruleset grants the repository-admin role an always-on bypass, so a direct push to `main` is reachable and would otherwise receive no CI at all. It is the only run whose coverage artifact is attributable to a `main` commit rather than to a transient branch. And it is now the sole detector for the semantic-conflict class described above. All three depend on that run actually happening, which is why the workflow's concurrency group is keyed per commit for a push rather than per ref: a shared `main` group holds one running and one pending run, so a third landing inside the test job's window would evict the second one's pending run and take away exactly what this paragraph is keeping.
 
@@ -69,7 +69,7 @@ The PostgreSQL 17 full-suite job is the storage gate. The temporary PostgreSQL 1
 check is retired together with its live ruleset entry; keep the captured ruleset
 and the live configuration synchronized.
 
-Unlike the backend jobs, `eslint`, `vitest` and `playwright-e2e` are **path-gated** on `app/**` (via the `paths-filter` job): a pull request that touches no `app/` files skips them, and GitHub counts a skipped required check as satisfied. They therefore block a merge only when the change can affect the frontend, while remaining mandatory whenever `app/` is touched.
+Unlike the backend jobs, `eslint`, `vitest` and `playwright-e2e` are **path-gated** on `app/**` and the few other files they read (via the `paths-filter` job): a pull request into `main` that touches none of those files skips them, and GitHub counts a skipped required check as satisfied. They therefore block a merge only when the change can affect the frontend, while remaining mandatory whenever `app/` is touched. On `v4`, and on pull requests into it, a change under `sage/` or `docs/fs/` runs `vitest` and `playwright-e2e` as well.
 
 ### Prelude jobs and the skipped-check rule
 
@@ -81,7 +81,15 @@ The prelude is built to make that unlikely: it sparse-checks out two tracked fil
 
 **The guard is that `versions` is itself a required context**, so its failure blocks the merge directly rather than being laundered into skips. That entry is live, and it is what makes the preludes' fail-fast form safe: they read each value into a shell variable so `set -e` fails the job on a manifest path that does not resolve. Before the entry existed the preludes deliberately used a form that could not fail — writing `k=null` and letting the consuming job go red — because a loud failure was better than a silent skip. Removing `versions` from the required checks without reverting that form would reopen the gap in its worst shape.
 
-The `paths-filter` job is required for the same reason: `eslint`, `vitest` and `playwright-e2e` need it, so its failure would otherwise skip all three. It needs no special checkout depth. The filter resolves each event's base itself — the merge group's `base_sha`, the push event's `before` — and fetches that commit when the checkout does not already carry it.
+The `paths-filter` job is required for the same reason: `eslint`, `vitest` and `playwright-e2e` need it, so its failure would otherwise skip all three. It needs no special checkout depth. The filter resolves each event's base itself and fetches that commit when the checkout does not already carry it. For a merge group it is the `base_sha`. For a push it is the previous push to the same branch, because the workflow passes that branch as the filter's `base`; without it, a push to `v4` would be compared with `main`.
+
+## The `v4` branch
+
+Version 4.0 is assembled on the branch `v4` before it reaches `main` as one pull request. A second ruleset, `v4-protection`, covers that branch. It requires the same nine status checks, a pull request and a squash merge, forbids force-push and deletion, and grants no bypass.
+
+CI, the Security workflow and, when a lockfile changes, the dependency audit also run on each push to `v4`. There the browser tests and `vitest` run for changes under `sage/` and `docs/fs/` too, because a server change can break the client without touching `app/`.
+
+The captured ruleset below and the scheduled drift check cover `main-protection` only, so a change to `v4-protection` is not reported. Deployment environments still admit `main` alone.
 
 ## Required reviews
 

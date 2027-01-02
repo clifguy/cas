@@ -6,13 +6,14 @@ name: CI
 # from that run. `merge_group` is answered but dormant: no merge queue dispatches
 # it, because merge queues are offered only on organization-owned repositories.
 # The event costs nothing while idle and keeps the workflow ready if that
-# changes. `push` is restricted to `main`: unrestricted, it fires alongside
-# `pull_request` on the same commit and runs everything twice on every push to a
-# branch. It is kept for `main` because the ruleset grants the repository-admin
-# role an always-on bypass, so a direct push is reachable and would otherwise get
-# no CI at all; because it is the only run whose coverage artifact belongs to a
-# `main` commit; and because with no strict up-to-date policy it is the only run
-# that sees the merged tree.
+# changes. `push` is restricted to `main` and `v4`, the branch version 4.0 is
+# assembled on: unrestricted, it fires alongside `pull_request` on the same commit
+# and runs everything twice on every push to a branch. It is kept for `main`
+# because the ruleset grants the repository-admin role an always-on bypass, so a
+# direct push is reachable and would otherwise get no CI at all; because it is the
+# only run whose coverage artifact belongs to a `main` commit; and, for both
+# branches, because with no strict up-to-date policy it is the only run that sees
+# the merged tree.
 #
 # The trade the restriction makes: a branch pushed without an open pull request,
 # and a tag push, now get no run at all. Open the pull request (draft is enough)
@@ -21,7 +22,7 @@ on:
   pull_request:
   merge_group:
   push:
-    branches: [main]
+    branches: [main, v4]
 
 concurrency:
   # Per commit for a push, per ref otherwise. A shared per-`main` group holds at
@@ -45,20 +46,30 @@ jobs:
   paths-filter:
     # Gate frontend jobs (vitest, playwright-e2e) on app/ changes so runs that
     # touch only sage/, root_harness/, docs/, etc. skip the expensive Node +
-    # Playwright + browser-install setup. On a pull request the container job
+    # Playwright + browser-install setup. On `v4`, and on pull requests into it,
+    # a change to the server or its contract (`server`) runs those two jobs as
+    # well, because it can break the client without touching app/; `browser`
+    # carries that decision. On a pull request the container job
     # is gated too: `image` names what the images are built from, apart from the
     # application source they copy whole, and `embedding` names what the
     # embedding trial measures. `scan` names what can change the images' OS
     # packages or how they are scanned. The other Python jobs are not gated; they run
     # on every event this workflow answers.
     #
-    # The filter resolves each event's base itself — the merge group's base_sha,
-    # the push event's `before` — and fetches it when the checkout does not
-    # already carry it, so this job needs no special checkout depth.
+    # The filter resolves each event's base itself and fetches it when the
+    # checkout does not already carry it, so this job needs no special checkout
+    # depth. For a merge group that is its base_sha. For a push it is the event's
+    # `before`, but only when `base` names the pushed branch; without `base` a
+    # push to `v4` would be compared with `main`, and one that returns a file to
+    # what `main` holds would show no change. A pull request ignores `base`.
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       app: ${{ steps.f.outputs.app }}
+      browser: >-
+        ${{ steps.f.outputs.app == 'true'
+        || ((github.base_ref == 'v4' || github.ref == 'refs/heads/v4')
+        && steps.f.outputs.server == 'true') }}
       image: ${{ steps.f.outputs.image }}
       embedding: ${{ steps.f.outputs.embedding }}
       scan: ${{ steps.f.outputs.scan }}
@@ -69,12 +80,16 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: f
         with:
+          base: ${{ github.event_name == 'push' && github.ref || '' }}
           filters: |
             app:
               - 'app/**'
               - '.github/workflows/ci.yml'
               - 'tests/fixtures/ci_cas_vault_config.yaml'
               - 'docs/fs/sage/examples/edge_vocabulary.example.json'
+            server:
+              - 'sage/**'
+              - 'docs/fs/**'
             image:
               - 'Dockerfile*'
               - '.dockerignore'
@@ -439,9 +454,10 @@ jobs:
     # It runs on every event except a pull request, and on a pull request only
     # when the image recipe or the embedding trial's surface changes. A pull
     # request that changes only application source skips it: the test-shard
-    # jobs cover that code natively, and the default-branch push still builds and
-    # smokes the merged tree before any deploy can take it. A Dockerfile,
-    # lockfile or other recipe regression still cannot merge without this run.
+    # jobs cover that code natively, and the push to `main` or `v4` still builds
+    # and smokes the merged tree, on `main` before any deploy can take it. A
+    # Dockerfile, lockfile or other recipe regression still cannot merge without
+    # this run.
     #
     # This job is the only place the container smoke tests run. The deploy arm
     # skips them and accepts its artifact on the strength of the default-branch
@@ -635,12 +651,13 @@ jobs:
   vitest:
     # Frontend unit tests + TypeScript/Vite build gate for the CAS app.
     # Pure Node; no Python or backend needed. Gated on
-    # app/** changes via paths-filter. The build step (`npm run build` =
+    # app/** changes via paths-filter, and on `v4` on server and contract changes
+    # too. The build step (`npm run build` =
     # `tsc -b && vite build`) catches type errors and bundling failures
     # that the dev server (Vite) tolerates silently; this gate exists
     # because previously such errors could sit on main undetected.
     needs: [paths-filter, versions]
-    if: needs.paths-filter.outputs.app == 'true'
+    if: needs.paths-filter.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -673,7 +690,7 @@ jobs:
     # (MLX is Apple Silicon-only; the runner is ubuntu-latest). The
     # Playwright global setup creates the fixture vaults via the API if needed.
     needs: [paths-filter, versions]
-    if: needs.paths-filter.outputs.app == 'true'
+    if: needs.paths-filter.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

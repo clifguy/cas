@@ -3,7 +3,8 @@
   "project": "cas",
   "commit": {
     "protected_branches": [
-      "main"
+      "main",
+      "v4"
     ],
     "remote": "origin",
     "frontend_lint": "nearest-package-npm",

@@ -20,7 +20,7 @@ name: Security
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, v4]
   schedule:
     - cron: "0 7 * * 1"  # Mondays 07:00 UTC
   workflow_dispatch:
