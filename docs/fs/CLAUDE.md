@@ -11,6 +11,7 @@ Executable specifications for CAS: API contracts, configuration schemas, data mo
 - `manifest.json` is the inventory. Update it whenever schemas are added, removed, or promoted.
 - Versions follow CAS-ADR-008. A release is a tag, and no file here carries its number: both served specifications declare a fixed placeholder `info.version`, and the manifest's `revision_history` is closed. A change to the published contract adds a change record under `changes/records/`; see `changes/README.md`. The release procedure is `docs/process/substrate-releases.md`.
 - `sage/sage_mcp_tools.catalog.json` is generated. Regenerate it with `python -m scripts.dump_mcp_catalog --write` whenever an MCP tool's signature or docstring changes; a test gate fails while it is stale.
+- `vocabulary.yaml` lists the names v4 renames, moves, removes or introduces, with a state for each place a v3 name is published. A change that renames or removes a published name sets the state of its location in the same change. One that publishes a retired word where it means something else adds that location under `keep`. `tests/test_vocabulary.py` enforces this.
 
 ## Null fields on the wire
 

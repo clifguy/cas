@@ -1,0 +1,43 @@
+{
+  "request_schema": "IngestDocumentsRequest",
+  "request": {
+    "files": [
+      {
+        "file_path": "/home/user/travel-policy.docx",
+        "metadata": {
+          "title": "Travel Policy",
+          "doc_type": "policy",
+          "version_label": "v4"
+        },
+        "predecessor_id": "11aa22bb_travel_policy",
+        "expected_head_version_token": "1"
+      }
+    ]
+  },
+  "response_schema": "IngestDocumentsResponse",
+  "response": {
+    "results": [
+      {
+        "file_index": 0,
+        "filename": "travel-policy.docx",
+        "status": "success",
+        "created": true,
+        "document": {
+          "document_id": "33cc44dd_travel_policy",
+          "title": "Travel Policy",
+          "version_label": "v4",
+          "doc_type": "policy",
+          "lifecycle_status": "active",
+          "pipeline_status": "projection_complete",
+          "version_token": "1",
+          "metadata_confirmed": true
+        },
+        "predecessor_id": "11aa22bb_travel_policy"
+      }
+    ],
+    "success_count": 1,
+    "error_count": 0,
+    "total": 1,
+    "dry_run": false
+  }
+}
