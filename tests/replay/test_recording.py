@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -12,11 +13,15 @@ from typing import Any
 import pytest
 
 from tests.replay import record as record_module
-from tests.replay.record import NotRecorded, file_text, record, write
-from tests.replay.replay import RECORDINGS, sequences
+from tests.replay import replay as replay_module
+from tests.replay.comparison import Answer
+from tests.replay.planted import INVENTED, OWN_CALLS, invented_names
+from tests.replay.record import NotRecorded, record, write
+from tests.replay.replay import RECORDINGS, Played, read_sequence, sequences
 from tests.replay.server import (
     CHECKOUT,
     VERSION_3,
+    Build,
     Checkout,
     ServerFault,
     running_server,
@@ -100,36 +105,102 @@ def test_unexpected_outcome_is_not_written(
     assert happened in str(caught.value)
 
 
-def test_recorded_answer_is_not_overwritten(old: Checkout, tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def own_old(old: Checkout, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The sequence ``own``, recorded from version 3. Only read it."""
+    root = tmp_path_factory.mktemp("own-old")
+    write(OWN_CALLS, root)
+    write(record("own", old, root), root)
+    return root
+
+
+def test_recorded_answer_is_not_overwritten(old: Checkout, own_old: Path, tmp_path: Path) -> None:
     """A recorded answer is compared and kept; a changed one stops the recording."""
-    root = tmp_path / "recordings"
-    shutil.copytree(RECORDINGS / "documents", root / "documents")
-    call = "documents/01_read_chain_rest"
-    path = root / f"{call}.json"
-    kept = path.read_text()
-    last = root / "documents" / "06_refuse_duplicate_mcp.json"
-    request = {k: v for k, v in json.loads(last.read_text()).items()}
-    for key in ("recorded_from", "status", "body"):
-        del request[key]
-    complete = last.read_text()
-    last.write_text(json.dumps(request))
-    made = record("documents", old, root)
-    assert file_text(made[call]) == kept
-    assert file_text(made["documents/06_refuse_duplicate_mcp"]) == complete
+    shutil.copytree(own_old / "own", tmp_path / "own")
+    whole = read_sequence("own", tmp_path)
+    call = "own/01_read_chain_rest"
+    # One answer is missing, in the middle; recording fills it in as it was.
+    missing = "own/05_refuse_mcp"
+    write({missing: OWN_CALLS[missing]}, tmp_path)
+    assert "status" not in read_sequence("own", tmp_path)[missing]
+    assert record("own", old, tmp_path) == whole
 
-    path.write_text(kept.replace('"is_linear": true', '"is_linear": false'))
+    changed = {**whole[call], "body": {**whole[call]["body"], "is_linear": False}}
+    write({call: changed}, tmp_path)
     with pytest.raises(NotRecorded, match="/is_linear: value changed"):
-        record("documents", old, root)
+        record("own", old, tmp_path)
 
 
-def test_lost_recording_stops_the_recorder(old: Checkout, tmp_path: Path) -> None:
+def test_lost_recording_stops_the_recorder(
+    old: Checkout, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Otherwise recording again would quietly take the call off the list."""
-    root = tmp_path / "recordings"
-    shutil.copytree(RECORDINGS, root)
-    last = max((root / "documents").iterdir())
-    last.unlink()
-    with pytest.raises(NotRecorded, match=f"documents/{last.stem}: is listed but has no file"):
-        record("documents", old, root)
+    listed = tmp_path / "recorded_calls.txt"
+    listed.write_text("".join(f"{call}\n" for call in INVENTED))
+    monkeypatch.setattr(replay_module, "CALL_LIST", listed)
+    *kept, lost = INVENTED
+    write({call: INVENTED[call] for call in kept}, tmp_path / "recordings")
+    with pytest.raises(NotRecorded, match=f"{lost}: is listed but has no file"):
+        record("invented", old, tmp_path / "recordings")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda full: {"rows": [1, 2], "size": len(full)}, "/size: value changed"),
+        (lambda full: {"rows": [2, 1] if "dirty" in full else [1, 2]}, "/rows: list order changed"),
+        (lambda full: {"rows": [1, 2], "build": full}, None),
+    ],
+    ids=["a size that counts the build number", "no fixed order", "only the build number"],
+)
+def test_answer_that_does_not_come_again_is_not_written(
+    change: Callable[[str], Any], message: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When played again, every answer holds a longer build number."""
+    short = Checkout(
+        Path("/x"), Build("3.20.0+abcdef0", "3.20.0"), {"SAGE_BUILD_IDENTITY": "abcdef0"}
+    )
+    started: list[Checkout] = []
+
+    @contextlib.contextmanager
+    def server(checkout: Checkout, *args: Any, **kwargs: Any) -> Iterator[Checkout]:
+        assert checkout.build.full == f"3.20.0+{checkout.stamp['SAGE_BUILD_IDENTITY']}"
+        started.append(checkout)
+        yield checkout
+
+    def play(running: Checkout, recordings: Any, *args: Any) -> Iterator[Played]:
+        for call in recordings:
+            names = invented_names()
+            names.bind("build", "full", running.build.full)
+            yield Played(call, Answer(200, change(running.build.full)), names)
+
+    for module in (record_module, replay_module):
+        monkeypatch.setattr(module, "running_server", server)
+        monkeypatch.setattr(module, "play", play)
+    call = _call(OK, {"method": "GET", "path": "/x"}, "anything")
+    names = invented_names()
+    names.bind("build", "full", short.build.full)
+    made = {"s/01_x": {**call, "status": 200, "body": names.render(change(short.build.full))}}
+    if message is None:
+        record_module.confirm("s", made, short)
+    else:
+        with pytest.raises(NotRecorded, match=message):
+            record_module.confirm("s", made, short)
+    longer = len(short.build.full) + len("-dirty")
+    assert [len(c.build.full) for c in started] == [longer] * record_module.PLAYINGS
+
+
+def test_command_confirms_before_it_writes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise NotRecorded("planted")
+
+    monkeypatch.setattr(record_module, "record", lambda *a, **k: dict(INVENTED))
+    monkeypatch.setattr(record_module, "confirm", refuse)
+    monkeypatch.setattr(record_module, "version_3", contextlib.nullcontext)
+    monkeypatch.setattr("sys.argv", ["record", "invented", "--out", str(tmp_path / "out")])
+    with pytest.raises(NotRecorded):
+        record_module.main()
+    assert not (tmp_path / "out").exists()
 
 
 def test_nothing_is_written_after_a_failure(
@@ -139,7 +210,7 @@ def test_nothing_is_written_after_a_failure(
         raise NotRecorded("planted")
 
     monkeypatch.setattr(record_module, "record", refuse)
-    monkeypatch.setattr("sys.argv", ["record", "documents", "--out", str(tmp_path / "out")])
+    monkeypatch.setattr("sys.argv", ["record", "invented", "--out", str(tmp_path / "out")])
     with pytest.raises(NotRecorded):
         record_module.main()
     assert not (tmp_path / "out").exists()

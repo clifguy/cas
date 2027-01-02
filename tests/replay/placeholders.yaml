@@ -17,11 +17,13 @@
 #   later use. A time must also fall within the run, or, in a field listed under
 #   future_times, at most one day after it.
 # - What a write did beyond the documents, links and staged links. A sequence that
-#   changes them must afterwards read every one of them back, or the check fails. Other
-#   stored data, such as passages and settings, is checked only as far as a call shows
-#   it. In a sequence that changes nothing, so is everything.
+#   changes them must afterwards read every one of them back, in every vault, or the
+#   check fails. Other stored data, such as passages and settings, is checked only as
+#   far as a call shows it. In a sequence that changes nothing, so is everything.
+# - Columns that no answer shows, such as a document's is_chain_head and a link's notes.
 # - Response headers listed under ignored_headers, and the framing of an event stream
-#   beyond "one data line, one blank line".
+#   beyond "one data line, one blank line". The line ": keepalive" is passed over: it is
+#   sent after a silence, so whether and how often it comes is a matter of time.
 # - The fingerprint of the vault's settings. It is read from the server under test,
 #   so a server that always gives the same wrong fingerprint passes.
 # - A stored time that is wrong but plausible. Stored times must fall within the run,

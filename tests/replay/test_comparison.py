@@ -23,28 +23,28 @@ from tests.replay.comparison import (
     read_rules,
     rule_faults,
 )
-from tests.replay.planted import STARTED, invented_names, invented_play
-from tests.replay.replay import Played, check, read_all, read_sequence
+from tests.replay.planted import INVENTED, STARTED, invented_names, invented_play
+from tests.replay.replay import Played, check, read_all, read_sequence, sequences
 
-CHAIN_REST = "documents/01_read_chain_rest"
-CHAIN_MCP = "documents/02_read_chain_mcp"
-STORE_REST = "documents/03_store_version_rest"
-REFUSED_REST = "documents/05_refuse_duplicate_rest"
-REFUSED_MCP = "documents/06_refuse_duplicate_mcp"
+CHAIN_REST = "invented/01_read_chain_rest"
+CHAIN_MCP = "invented/02_read_chain_mcp"
+STORE_REST = "invented/03_store_version"
+REFUSED_REST = "invented/04_refuse_rest"
+REFUSED_MCP = "invented/05_refuse_mcp"
 
 
 def planted(call: str, change: Callable[[Any], Any]) -> list[tuple[str, str, str]]:
-    """Damage one answer of the recorded sequence, and return what the check reports."""
-    recordings = read_sequence("documents")
+    """Damage one answer, and return what the check reports."""
     played: list[Played] = []
-    for one in invented_play(recordings):
+    for one in invented_play(INVENTED):
         assert one.answer is not None
         if one.call == call:
             body = copy.deepcopy(one.answer.body)
             status = change(body)
-            one = replace(one, answer=Answer(one.answer.status if status is None else status, body))
+            status = one.answer.status if status is None else status
+            one = replace(one, answer=Answer(status, body, one.answer.headers))
         played.append(one)
-    return [(f.call, f.path, f.message) for f in check(recordings, played)]
+    return [(f.call, f.path, f.message) for f in check(INVENTED, played)]
 
 
 def _swap_ids(body: Any) -> None:
@@ -129,27 +129,26 @@ def test_planted_fault_is_named(
 
 
 def test_call_that_was_not_replayed_is_named() -> None:
-    recordings = read_sequence("documents")
-    played = [p for p in invented_play(recordings) if p.call != CHAIN_MCP]
-    assert [(f.call, f.message) for f in check(recordings, played)] == [(CHAIN_MCP, "not replayed")]
-    assert len(check(recordings, [])) == len(recordings) >= 6
+    played = [p for p in invented_play(INVENTED) if p.call != CHAIN_MCP]
+    assert [(f.call, f.message) for f in check(INVENTED, played)] == [(CHAIN_MCP, "not replayed")]
+    assert len(check(INVENTED, [])) == len(INVENTED)
 
 
 def test_call_without_a_recording_or_sent_twice_is_named() -> None:
-    recordings = read_sequence("documents")
-    played = invented_play(recordings)
-    extra = replace(played[0], call="documents/99_other")
-    found = check(recordings, [*played, extra, played[0]])
+    played = invented_play(INVENTED)
+    extra = replace(played[0], call="invented/99_other")
+    found = check(INVENTED, [*played, extra, played[0]])
     assert [(f.call, f.message) for f in found] == [
-        ("documents/99_other", "has no recording"),
+        ("invented/99_other", "has no recording"),
         (CHAIN_REST, "replayed twice"),
     ]
 
 
-def test_undamaged_answers_match() -> None:
-    for name in {call.partition("/")[0] for call in read_all()}:
-        recordings = read_sequence(name)
-        assert check(recordings, invented_play(recordings)) == []
+@pytest.mark.parametrize("sequence", ["invented", *sequences()])
+def test_undamaged_answers_match(sequence: str) -> None:
+    """Whatever the recordings hold: headers, numbers that vary, events, secrets."""
+    recordings = INVENTED if sequence == "invented" else read_sequence(sequence)
+    assert check(recordings, invented_play(recordings)) == []
 
 
 def test_finding_names_call_path_and_both_values() -> None:

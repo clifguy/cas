@@ -7,7 +7,10 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
+
+import yaml
 
 from tests.replay.client import request_faults, send
 from tests.replay.comparison import (
@@ -21,20 +24,21 @@ from tests.replay.comparison import (
     surface_of,
 )
 from tests.replay.known_values import (
-    ReadBack,
-    Store,
+    Vaults,
     name_request,
-    name_store,
     split_whole_seconds,
 )
 from tests.replay.server import VERSION_3, Checkout, Server, running_server
-from tests.replay.vault import VAULT, build_vault, copy_files, name_run
+from tests.replay.vault import build_vault, copy_files, name_run
 
 HERE: Final = Path(__file__).resolve().parent
 RECORDINGS: Final = HERE / "recordings"
 CALL_LIST: Final = HERE / "recorded_calls.txt"
 DIFFERENCES: Final = HERE / "differences.yaml"
 _FILE_NAME: Final = re.compile(r"(\d\d)_([a-z0-9_]+)\.json")
+_SETTINGS: Final = "settings.yaml"
+#: Every run makes these itself, so that none reaches another run's database.
+_NOT_SETTABLE: Final = frozenset({"storage_backend", "postgres"})
 _REQUEST_KEYS: Final = frozenset({"operation", "expect", "request"})
 _ALL_KEYS: Final = _REQUEST_KEYS | {"recorded_from", "status", "body"}
 
@@ -49,7 +53,8 @@ def folder_faults(root: Path) -> list[str]:
     for folder in folders:
         names = sorted(p.name for p in folder.iterdir())
         good = [m for n in names if (m := _FILE_NAME.fullmatch(n))]
-        faults += [f"stray file: {folder.name}/{n}" for n in names if not _FILE_NAME.fullmatch(n)]
+        stray = [n for n in names if n != _SETTINGS and not _FILE_NAME.fullmatch(n)]
+        faults += [f"stray file: {folder.name}/{n}" for n in stray]
         if not good:
             faults.append(f"empty sequence: {folder.name}")
         if [int(m[1]) for m in good] != list(range(1, len(good) + 1)):
@@ -57,6 +62,39 @@ def folder_faults(root: Path) -> list[str]:
         if len({m[2] for m in good}) != len(good):
             faults.append(f"two calls in {folder.name} have the same name")
     return faults
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What a sequence needs of its server beyond the usual."""
+
+    #: Merged into the server's stack configuration.
+    stack: Mapping[str, Any] = field(default_factory=dict)
+    #: Whether the server, once the vault is built, cannot read the caller's files.
+    caller_files_out_of_reach: bool = False
+
+
+def read_settings(sequence: str, root: Path = RECORDINGS) -> Settings:
+    """The settings of one sequence, from its ``settings.yaml`` if it has one.
+
+    Raises:
+        ValueError: The file holds anything but these two, or chooses a database.
+    """
+    path = root / sequence / _SETTINGS
+    if not path.exists():
+        return Settings()
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    wanted = {"stack": dict, "caller_files_out_of_reach": bool}
+    if not isinstance(data, dict) or not data or not set(data) <= set(wanted):
+        raise ValueError(
+            f"{sequence}/{_SETTINGS} may hold {' and '.join(wanted)}, and nothing else"
+        )
+    for name, value in data.items():
+        if type(value) is not wanted[name]:
+            raise ValueError(f"{sequence}/{_SETTINGS}: {name} is not a {wanted[name].__name__}")
+    if taken := _NOT_SETTABLE & set(data.get("stack", {})):
+        raise ValueError(f"{sequence}/{_SETTINGS}: a run makes its own {', '.join(taken)}")
+    return Settings(**data)
 
 
 def sequences(root: Path = RECORDINGS) -> list[str]:
@@ -130,7 +168,10 @@ def call_name(call: str) -> str:
 
 
 def play(
-    server: Server, recordings: Mapping[str, Mapping[str, Any]], before: list[Finding]
+    server: Server,
+    recordings: Mapping[str, Mapping[str, Any]],
+    before: list[Finding],
+    settings: Settings = Settings(),
 ) -> Iterator[Played]:
     """Build the vault, then send each request in turn.
 
@@ -141,10 +182,10 @@ def play(
     """
     copy_files(server.files)
     names = name_run(server)
-    store: Store = build_vault(server, names)
-    names.bind("hash", "vault settings", server.fingerprint(VAULT))
-    before += name_store(names, store)
-    read_back = ReadBack(store)
+    vaults = Vaults(names, build_vault(server, names), server.fingerprints)
+    before += vaults.before
+    if settings.caller_files_out_of_reach:
+        server.put_caller_files_out_of_reach()
     last = list(recordings)[-1]
     for call, recording in recordings.items():
         name = call_name(call)
@@ -156,11 +197,9 @@ def play(
         name_request(names, request)
         answer = send(server, request)
         server.settle()
-        names.bind("hash", f"vault settings after {name}", server.fingerprint(VAULT))
-        stored = name_store(names, store, name)
-        read_back.after(name, answer.body)
+        stored = vaults.after(name, answer.body)
         names.call = name
-        yield Played(call, answer, names, stored + (read_back.faults() if call == last else []))
+        yield Played(call, answer, names, stored + (vaults.faults() if call == last else []))
 
 
 def check(
@@ -191,16 +230,18 @@ def check(
     return findings + [Finding("call", "not replayed", call=call) for call in missed]
 
 
-def _run_once(
+def run_once(
     sequence: str,
     recordings: Mapping[str, Mapping[str, Any]],
     checkout: Checkout,
-    extra: Mapping[str, Any],
-    entries: Sequence[Mapping[str, Any]],
+    settings: Settings = Settings(),
+    extra: Mapping[str, Any] = MappingProxyType({}),
+    entries: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[Finding], list[Finding]]:
+    """Play one sequence once. Returns the differences, and apart the times on a whole second."""
     before: list[Finding] = []
-    with running_server(checkout, **extra) as server:
-        findings = check(recordings, play(server, recordings, before), entries)
+    with running_server(checkout, settings.stack, **extra) as server:
+        findings = check(recordings, play(server, recordings, before, settings), entries)
     findings = [replace(f, call=f"{sequence}/before the first call") for f in before] + findings
     return split_whole_seconds(findings)
 
@@ -222,9 +263,10 @@ def replay(
     """
     recordings = read_sequence(sequence, root)
     entries = read_differences(DIFFERENCES, read_all(root)) if root == RECORDINGS else []
-    findings, whole_seconds = _run_once(sequence, recordings, checkout, extra, entries)
+    settings = read_settings(sequence, root)
+    findings, whole_seconds = run_once(sequence, recordings, checkout, settings, extra, entries)
     if whole_seconds:
-        again, whole_again = _run_once(sequence, recordings, checkout, extra, entries)
+        again, whole_again = run_once(sequence, recordings, checkout, settings, extra, entries)
         findings += [f for f in again if f not in findings]
         findings += repeated(whole_seconds, whole_again)
     return findings

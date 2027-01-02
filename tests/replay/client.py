@@ -17,6 +17,8 @@ _TOOL_KEYS: Final = frozenset({"mount", "tool", "arguments"})
 _HTTP_KEYS: Final = frozenset(
     {"method", "path", "query", "json", "headers", "files", "form", "content"}
 )
+#: Sent after a silence, so whether it comes depends only on how long the work took.
+_KEEPALIVE: Final = ": keepalive"
 _MOUNTS: Final = ("/mcp", "/mcp_maint")
 
 
@@ -115,11 +117,12 @@ def read_response(response: httpx.Response) -> Answer:
             if not line:
                 ended = True
                 continue
-            if not line.startswith("data: "):
+            if line != _KEEPALIVE and not line.startswith("data: "):
                 raise UnreadableAnswer(f"an event-stream line is not compared: {line[:80]!r}")
             if not ended:
                 raise UnreadableAnswer("no blank line between two events of the stream")
-            events.append(json.loads(line.removeprefix("data: ")))
+            if line != _KEEPALIVE:
+                events.append(json.loads(line.removeprefix("data: ")))
             ended = False
         if rest or not ended:
             raise UnreadableAnswer("the event stream stops in the middle of an event")

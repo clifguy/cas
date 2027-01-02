@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from sage.services.streamed_run import KEEPALIVE
 from tests.replay import server as server_module
 from tests.replay.client import read_response, read_tool_result, request_faults, send
 from tests.replay.comparison import Names, UnreadableAnswer, outcome
@@ -150,6 +155,39 @@ def test_event_stream_line_is_not_dropped(line: str) -> None:
         read(f'{line}\ndata: {{"a": 1}}\n\n')
 
 
+def _events(text: str) -> Any:
+    response = httpx.Response(200, headers={"content-type": EVENTS}, content=text.encode())
+    return read_response(response).body["events"]
+
+
+def test_keepalive_is_passed_over() -> None:
+    """Version 3 sends it after a silence, so whether it comes is a matter of time."""
+    first, second = 'data: {"a": 1}\n\n', 'data: {"a": 2}\n\n'
+    for text in (
+        f"{KEEPALIVE}{first}{second}",
+        f"{first}{KEEPALIVE}{KEEPALIVE}{second}",
+        f"{first}{second}{KEEPALIVE}",
+    ):
+        assert _events(text) == [{"a": 1}, {"a": 2}]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ": keepalive \n\n",
+        ": keepalive 2\n\n",
+        ":keepalive\n\n",
+        "event: keepalive\n\n",
+        ": keepalive\n",
+        ': keepalive\ndata: {"a": 1}\n\n',
+        'data: {"a": 1}\n: keepalive\n\n',
+    ],
+)
+def test_no_other_line_passes_as_a_keepalive(text: str) -> None:
+    with pytest.raises(UnreadableAnswer):
+        _events(f'data: {{"a": 0}}\n\n{text}')
+
+
 @pytest.mark.parametrize(
     "text",
     ['data: {"a": 1}\ndata: {"a": 2}\n\n', 'data: {"a": 1}\n', 'data: {"a": 1}'],
@@ -195,6 +233,43 @@ def test_unread_part_of_an_answer_is_refused() -> None:
 )
 def test_no_part_of_a_request_is_ignored(request_: dict[str, Any], fault: str) -> None:
     assert any(fault in found for found in request_faults(request_))
+
+
+def test_each_request_has_a_connection_of_its_own(tmp_path: Path) -> None:
+    """A server may close a connection after an answer, without saying so beforehand."""
+    connections: list[Any] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            connections.append(self.request)
+            super().setup()
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as listening:
+        listening.daemon_threads = True
+        threading.Thread(target=listening.serve_forever, daemon=True).start()
+        server = Server(
+            this_checkout(), tmp_path, datetime.now(UTC), None, 0, "", "", "",  # type: ignore[arg-type]
+            "", port=listening.server_port,
+        )  # fmt: skip
+        try:
+            with server.http:
+                for _ in range(3):
+                    assert send(server, {"method": "GET", "path": "/x"}).body == {}
+        finally:
+            listening.shutdown()
+    assert len(connections) == 3
 
 
 def test_waiting_outlasts_the_claim() -> None:

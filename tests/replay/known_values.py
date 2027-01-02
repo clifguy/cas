@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +34,8 @@ class Store:
 
     conn: psycopg.Connection[Any]
     schema: str
+    #: What the names of its settings begin with.
+    label: str = "vault"
     #: Document id to the step or call that stored it.
     documents: dict[str, str] = field(default_factory=dict)
 
@@ -66,6 +68,15 @@ def name_request(names: Names, request: Mapping[str, Any]) -> None:
         for kind, value in names.split(text):
             if kind is not None and value not in names.by_value:
                 names.bind(kind, f"sent {value}", value, given=True)
+
+
+def vault_schemas(conn: psycopg.Connection[Any]) -> list[str]:
+    """Every vault in the database. A vault's schema has the vault's id as its name."""
+    rows = conn.execute(
+        "SELECT table_schema FROM information_schema.columns WHERE table_name = 'documents' "
+        "AND column_name = 'pipeline_status' ORDER BY table_schema"
+    )
+    return [r[0] for r in rows]
 
 
 def _tables(store: Store) -> list[str]:
@@ -138,7 +149,7 @@ def _holder(store: Store, table: str, row: Mapping[str, Any], seen: dict[str, in
     if table == "documents":
         return store.documents[row["id"]]
     if table == "vault_config":
-        return "vault"
+        return store.label
     if table in _LINKS:
         ends = [store.documents.get(row[c], "nothing") for c in ("source_id", "target_id")]
         label = f"{ends[0]} {row['edge_type']} {ends[1]}"
@@ -231,20 +242,22 @@ def split_whole_seconds(findings: Iterable[Finding]) -> tuple[list[Finding], lis
 
 
 #: What one object of a later answer must show of a row, so that it counts as read back.
+#: A light list of links leaves out ``created_at``, and with it most of the link.
+_LINK_SHOWN: Final = ("id", "source_id", "target_id", "edge_type", "created_at")
 _SHOWN: Final = {
     "documents": ("id", "title"),
-    "edges": ("id", "source_id", "target_id", "edge_type"),
-    "staging_edges": ("id", "source_id", "target_id", "edge_type"),
+    "edges": _LINK_SHOWN,
+    "staging_edges": _LINK_SHOWN,
 }
 
 
 def _objects(value: Any) -> Iterator[tuple[bool, set[str]]]:
     """The texts directly in each object of an answer, without the zone of a time.
 
-    Also whether the object is a link. A link names two documents but shows neither.
+    Also whether the object is a link. A link names documents but does not show them.
     """
     if isinstance(value, dict):
-        link = {"source_id", "target_id"} <= set(value)
+        link = "source_id" in value
         yield link, {_bare(v) for v in value.values() if isinstance(v, str)}
         value = list(value.values())
     if isinstance(value, list):
@@ -266,9 +279,12 @@ class ReadBack:
     read by itself, which shows its ``updated_at``.
     """
 
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, *, empty: bool = False) -> None:
+        """Follow ``store`` from its present state, or, if ``empty``, from nothing."""
         self._store = store
         self._rows = self._read()
+        if empty:
+            self._rows = {table: [] for table in self._rows}
         self._changed_by = ""
         #: What is still to be shown: its description to the texts that show it.
         self._unlisted: dict[str, set[str]] = {}
@@ -297,7 +313,9 @@ class ReadBack:
             seen: dict[str, int] = {}
             for row in rows.get(table, []):
                 holder = _holder(self._store, table, row, seen)
-                self._unlisted[f"{table} {holder}"] = {_bare(str(row[c])) for c in columns}
+                # A link that retracts another one has no target.
+                shown_as = {_bare(row[c]) for c in columns if row[c] is not None}
+                self._unlisted[f"{table} {holder}"] = shown_as
         before = {row["id"]: row for row in self._rows["documents"]}
         for row in rows["documents"]:
             if row != before.get(row["id"]):
@@ -317,3 +335,45 @@ class ReadBack:
         """What no call showed after the last change."""
         message = f"was not read back after {self._changed_by} changed the stored data"
         return [Finding(f"stored {what}", message) for what in (*self._unlisted, *self._unread)]
+
+
+class Vaults:
+    """Names and checks what every vault of a run stores, and follows its reading back.
+
+    That is the invented vault and each one a call creates.
+    """
+
+    def __init__(
+        self, names: Names, first: Store, fingerprints: Callable[[], Mapping[str, str]]
+    ) -> None:
+        self._names = names
+        self._first = first.schema
+        self._fingerprints = fingerprints
+        self._stores = {first.schema: first}
+        #: What was wrong with the stored values before the first call.
+        self.before = self._name(None)
+        self._read_back = {s: ReadBack(store) for s, store in self._stores.items()}
+
+    def _name(self, call: str | None) -> list[Finding]:
+        after = f" after {call}" if call else ""
+        for vault, fingerprint in self._fingerprints().items():
+            label = "vault settings" if vault == self._first else f"settings of {vault}"
+            self._names.bind("hash", f"{label}{after}", fingerprint)
+        for schema in vault_schemas(self._stores[self._first].conn):
+            if schema not in self._stores:
+                new = Store(self._stores[self._first].conn, schema, f"vault {schema}")
+                self._stores[schema] = new
+        return [f for store in self._stores.values() for f in name_store(self._names, store, call)]
+
+    def after(self, call: str, body: Any) -> list[Finding]:
+        """Take in one call, when the server is at rest again."""
+        found = self._name(call)
+        for schema, store in self._stores.items():
+            if schema not in self._read_back:
+                self._read_back[schema] = ReadBack(store, empty=True)
+            self._read_back[schema].after(call, body)
+        return found
+
+    def faults(self) -> list[Finding]:
+        """What no call showed after the last change of its vault."""
+        return [f for read_back in self._read_back.values() for f in read_back.faults()]

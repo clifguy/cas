@@ -32,6 +32,7 @@ from tests.helpers.pg_isolation import (
     drop_database,
     rewrite_dsn_dbname,
 )
+from tests.replay.known_values import vault_schemas
 
 CHECKOUT: Final = Path(__file__).resolve().parents[2]
 #: The commit every recording comes from. There is no option to change it.
@@ -241,18 +242,15 @@ class Server:
         """From now on the server offers upload and download recipes."""
         self.ask("remote")
 
-    def fingerprint(self, vault_id: str) -> str:
-        """The fingerprint of a vault's settings, without its ``sha256:``."""
-        return self.ask("state")["fingerprints"][vault_id].removeprefix("sha256:")
+    def fingerprints(self) -> dict[str, str]:
+        """The fingerprint of each vault's settings, without its ``sha256:``."""
+        held = self.ask("state")["fingerprints"]
+        return {vault: text.removeprefix("sha256:") for vault, text in held.items()}
 
     def unfinished(self) -> list[str]:
         """Every stored document that has no final status, with the status it has."""
-        schemas = self.conn.execute(
-            "SELECT table_schema FROM information_schema.columns "
-            "WHERE table_name = 'documents' AND column_name = 'pipeline_status'"
-        ).fetchall()
         found: list[str] = []
-        for (schema,) in schemas:
+        for schema in vault_schemas(self.conn):
             rows = self.conn.execute(
                 sql.SQL("SELECT id, pipeline_status FROM {}").format(
                     sql.Identifier(schema, "documents")

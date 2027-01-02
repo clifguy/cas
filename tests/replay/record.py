@@ -2,7 +2,8 @@
 
 Fills in the answers a sequence does not have yet, after checking those it has. With
 ``--out <folder>`` it records the whole sequence into another folder instead, and
-compares nothing. It writes nothing at all unless every call ends as it must.
+compares nothing. It writes nothing at all unless every call ends as it must, and
+gives the same answer when the sequence is played again.
 """
 
 from __future__ import annotations
@@ -10,9 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from tests.replay.comparison import (
     RULES,
@@ -20,7 +23,9 @@ from tests.replay.comparison import (
     compare_answer,
     mark_numbers,
     outcome,
+    sort_unordered,
     surface_of,
+    walk,
 )
 from tests.replay.known_values import split_whole_seconds
 from tests.replay.replay import (
@@ -31,9 +36,14 @@ from tests.replay.replay import (
     listed_calls,
     play,
     read_sequence,
+    read_settings,
     recording_faults,
+    run_once,
 )
 from tests.replay.server import VERSION_3, Checkout, running_server, version_3
+
+#: How often a new recording is played again before it is written.
+PLAYINGS: Final = 5
 
 
 class NotRecorded(Exception):
@@ -55,7 +65,9 @@ def record(
 ) -> dict[str, dict[str, Any]]:
     """Run a sequence on version 3 and return its complete recordings.
 
-    An answer already recorded is compared and kept. With ``afresh`` it is ignored.
+    An answer already recorded is compared and kept, except what the two lists in
+    ``placeholders.yaml`` have come to cover: such a number is replaced by its type, and
+    such a list put in order. With ``afresh`` a recorded answer is ignored.
 
     Raises:
         NotRecorded: A call did not end as its ``expect`` states, a recorded answer
@@ -78,13 +90,20 @@ def record(
     if faults:
         raise NotRecorded("; ".join(faults))
     complete: dict[str, dict[str, Any]] = {}
+    days = {datetime.now(UTC).date().isoformat()}
     renamed: Mapping[str, str] = {}
     before: list[Finding] = []
     findings: list[Finding] = []
-    with running_server(checkout, **extra) as server:
-        for one in play(server, recordings, before):
+    settings = read_settings(sequence, root)
+    with running_server(checkout, settings.stack, **extra) as server:
+        for one in play(server, recordings, before, settings):
             recording = dict(recordings[one.call])
             answered = "status" in recording
+            numbers = RULES.number_paths(recording["operation"])
+            lists = RULES.unordered_paths(recording["operation"])
+            if answered:
+                body = sort_unordered(recording["body"], lists, None)
+                recording["body"] = mark_numbers(body, numbers)
             found = split_whole_seconds(one.stored)[0]
             if one.answer is None:
                 findings += [replace(f, call=one.call) for f in found]
@@ -99,8 +118,12 @@ def record(
                 if answered:
                     # Only to take over the names it gives to values never stored.
                     compare_answer(recording, one.answer, one.names)
-                body = one.names.render(one.answer.body, mint=True)
-                numbers = RULES.number_paths(recording["operation"])
+                body = sort_unordered(one.answer.body, lists, one.names)
+                body = one.names.render(body, mint=True)
+                days.add(datetime.now(UTC).date().isoformat())
+                if held := [at or "/" for at, text in walk(body) if any(d in text for d in days)]:
+                    message = "holds today's date, so it fails tomorrow; give the document a date"
+                    found += [Finding(at, message) for at in held]
                 recording |= {
                     "recorded_from": VERSION_3,
                     "status": one.answer.status,
@@ -128,6 +151,40 @@ def _rename(value: Any, renamed: Mapping[str, str]) -> Any:
     return value
 
 
+def confirm(
+    sequence: str,
+    made: Mapping[str, Mapping[str, Any]],
+    checkout: Checkout,
+    root: Path = RECORDINGS,
+) -> None:
+    """Play new recordings again, several times at once, with a longer build number.
+
+    A size on disk or the order of equals may differ between two runs of the same code,
+    and a number of bytes depends on how long the build number in the answer is. Such an
+    answer would be recorded without complaint, and fail later for no fault of the code.
+    Several runs at once find most of them: one more run misses an order of two equals
+    half of the time, and a busy machine changes the sizes.
+
+    Raises:
+        NotRecorded: An answer was not the same again.
+    """
+    identity = f"{checkout.stamp['SAGE_BUILD_IDENTITY']}-dirty"
+    longer = replace(
+        checkout,
+        build=replace(checkout.build, full=f"{checkout.build.release}+{identity}"),
+        stamp={**checkout.stamp, "SAGE_BUILD_IDENTITY": identity},
+    )
+    settings = read_settings(sequence, root)
+    with ThreadPoolExecutor(PLAYINGS) as pool:
+        runs = [pool.submit(run_once, sequence, made, longer, settings) for _ in range(PLAYINGS)]
+    places = {(f.call, f.path, f.message): f for run in runs for f in run.result()[0]}
+    if findings := list(places.values()):
+        raise NotRecorded(
+            "not the same when played again; see varying_numbers and unordered in "
+            "placeholders.yaml\n" + "\n".join(map(str, findings))
+        )
+
+
 def write(recordings: Mapping[str, Mapping[str, Any]], root: Path) -> None:
     """Write the recordings, one file for each call."""
     for call, recording in recordings.items():
@@ -144,6 +201,7 @@ def main() -> None:
     arguments = parser.parse_args()
     with version_3() as checkout:
         made = record(arguments.sequence, checkout, RECORDINGS, afresh=arguments.out is not None)
+        confirm(arguments.sequence, made, checkout)
     if arguments.out is not None:
         write(made, arguments.out)
     else:

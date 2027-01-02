@@ -466,6 +466,22 @@ def mark_numbers(value: Any, paths: frozenset[str], at: str = "") -> Any:
     return value
 
 
+def sort_unordered(value: Any, paths: frozenset[str], names: Names | None, at: str = "") -> Any:
+    """Put each list whose order is not promised in one order, for recording.
+
+    ``names`` is ``None`` for a body that holds placeholders already.
+    """
+    if isinstance(value, dict):
+        return {k: sort_unordered(v, paths, names, f"{at}/{k}") for k, v in value.items()}
+    if isinstance(value, list):
+        if at in paths:
+            shown = value if names is None else names.render(value)
+            order = sorted(range(len(value)), key=lambda i: _text(shown[i]))
+            value = [value[i] for i in order]
+        return [sort_unordered(v, paths, names, f"{at}/{i}") for i, v in enumerate(value)]
+    return value
+
+
 def _paths(value: Any, wanted: Callable[[Any], bool], at: str = "") -> set[str]:
     found = {at} if wanted(value) else set()
     items: Iterable[tuple[Any, Any]] = ()

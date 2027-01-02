@@ -16,10 +16,10 @@ from tests.replay.comparison import (
     difference_faults,
     read_differences,
 )
-from tests.replay.planted import invented_names, invented_play
-from tests.replay.replay import DIFFERENCES, check, read_all, read_sequence
+from tests.replay.planted import INVENTED, invented_names, invented_play
+from tests.replay.replay import DIFFERENCES, check, read_all
 
-CALL = "documents/01_read_chain_rest"
+CALL = "invented/01_read_chain_rest"
 RECORDED = {CALL: {"body": {"expires_at": "<time new upload 1>Z"}}}
 
 
@@ -59,7 +59,7 @@ def test_wrong_new_value_is_not_excused(value: Any) -> None:
 def test_entry_excuses_its_own_path_and_call_only() -> None:
     for other in (
         Finding("/is_linear/0", "field missing", True, call=CALL),
-        Finding("/is_linear", "field missing", True, call="documents/02_read_chain_mcp"),
+        Finding("/is_linear", "field missing", True, call="invented/02_read_chain_mcp"),
         CHANGED,
     ):
         assert other in apply_differences([entry()], [other], invented_names())
@@ -74,7 +74,7 @@ def test_unused_entry_fails() -> None:
 @pytest.mark.parametrize(
     ("bad", "fault"),
     [
-        pytest.param(entry(call="documents/*"), "wildcard", id="wildcard call"),
+        pytest.param(entry(call="invented/*"), "wildcard", id="wildcard call"),
         pytest.param(entry(at="/results/*/id"), "wildcard", id="wildcard path"),
         pytest.param(entry(at="is_linear"), "at is neither", id="not a path"),
         pytest.param(
@@ -107,7 +107,7 @@ def test_unused_entry_fails() -> None:
         pytest.param(entry(cited={"text": "See T-" + "0001."}), "text holds", id="ticket id"),
         pytest.param(entry(cited={"text": "At https://x.org"}), "text holds", id="web address"),
         pytest.param(entry(cited={"text": "Ask a@x.org"}), "text holds", id="person"),
-        pytest.param(entry(call="documents/99_x"), "no such call", id="unknown call"),
+        pytest.param(entry(call="invented/99_x"), "no such call", id="unknown call"),
         pytest.param("x", "exactly the keys", id="not an entry"),
     ],
 )
@@ -147,14 +147,13 @@ def test_entry_excuses_exactly_one_time() -> None:
 
 
 def test_listed_difference_is_used_in_a_replay() -> None:
-    recordings = read_sequence("documents")
-    played = invented_play(recordings)
+    played = invented_play(INVENTED)
     body = json.loads(json.dumps(played[0].answer.body))  # type: ignore[union-attr]
     del body["is_linear"]
     played[0] = replace(played[0], answer=Answer(200, body))
-    assert [f.path for f in check(recordings, played)] == ["/is_linear"]
-    assert check(recordings, played, [entry()]) == []
-    unused = check(recordings, invented_play(recordings), [entry()])
+    assert [f.path for f in check(INVENTED, played)] == ["/is_linear"]
+    assert check(INVENTED, played, [entry()]) == []
+    unused = check(INVENTED, invented_play(INVENTED), [entry()])
     assert [f.message for f in unused] == ["listed difference was not found"]
 
 

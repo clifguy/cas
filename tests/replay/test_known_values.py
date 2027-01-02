@@ -7,6 +7,7 @@ import hashlib
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -353,8 +354,10 @@ def following(at_rest: Server) -> Iterator[tuple[psycopg.Connection[Any], ReadBa
 
             return {
                 "documents": rows("SELECT id, title FROM documents"),
-                "links": rows("SELECT id, source_id, target_id, edge_type FROM edges"),
-                "staged": rows("SELECT id, source_id, target_id, edge_type FROM staging_edges"),
+                "links": rows("SELECT id, source_id, target_id, edge_type, created_at FROM edges"),
+                "staged": rows(
+                    "SELECT id, source_id, target_id, edge_type, created_at FROM staging_edges"
+                ),
             }
 
         yield conn, ReadBack(store), lists
@@ -381,15 +384,19 @@ def test_everything_must_be_read_back_after_a_change(following: Any) -> None:
     conn, read_back, lists = following
     one = _opening3(conn)
     conn.execute(_update("title", "'Opening times'"))
-    shown = lists()
     # A link made when a document changed holds its id and that time, but does not show it.
-    for link in shown["links"]:
-        link["created_at"] = one["updated_at"]
+    conn.execute("UPDATE edges SET created_at = %s", (one["updated_at"].replace("Z", "+00:00"),))
+    shown = lists()
     everything = [*shown["documents"], *shown["links"], *shown["staged"]]
     # The changing call's own answer does not count, whatever it shows.
     read_back.after("rename", [*everything, one])
     assert len(read_back.faults()) == len(everything) + 1
     assert all("after rename" in f.message for f in read_back.faults())
+    # A light list of links leaves out most of each link, such as who made it.
+    for links in (shown["links"], shown["staged"]):
+        light = [{k: v for k, v in link.items() if k != "created_at"} for link in links]
+        read_back.after("list links lightly", light)
+    assert len(read_back.faults()) == len(everything) + 1
     # An end of a link is not the document.
     read_back.after("list links", shown["links"])
     assert len(read_back.faults()) == len(everything) + 1 - len(shown["links"])
@@ -410,6 +417,24 @@ def test_everything_must_be_read_back_after_a_change(following: Any) -> None:
         "stored edges, which is now empty: keep one row in it",
         "stored staging_edges, which is now empty: keep one row in it",
     }
+
+
+def test_link_without_a_target_can_be_read_back(following: Any) -> None:
+    """A link that retracts another one names that link, and no second document."""
+    conn, read_back, lists = following
+    conn.execute(
+        "UPDATE edges SET edge_type = 'retracts', target_id = NULL, retracted_edge_id = id "
+        "WHERE id = (SELECT min(id) FROM edges)"
+    )
+    shown = lists()
+    read_back.after("retract", {})
+    read_back.after("list documents", shown["documents"])
+    read_back.after("list staged", shown["staged"])
+    assert len(read_back.faults()) == len(shown["links"])
+    # An answer leaves out a field that has no value.
+    links = [{k: v for k, v in link.items() if v is not None} for link in shown["links"]]
+    read_back.after("list links", links)
+    assert read_back.faults() == []
 
 
 # --- the order of stored times in version 3 ---------------------------------------
@@ -510,21 +535,21 @@ def test_version_3_keeps_the_earlier_time_when_indexing_fails() -> None:
 # --- faults in a running server ---------------------------------------------------
 
 
-def test_document_that_never_ends_stops_the_run() -> None:
+def test_document_that_never_ends_stops_the_run(own: Path) -> None:
     with pytest.raises(
         ServerFault, match=r"did not come to rest.*: 0 at work; .* is abstraction_in_progress"
     ):
-        replay("documents", this_checkout(), planted_fault=NEVER_FINAL, rest_limit=10.0)
+        replay("own", this_checkout(), own, planted_fault=NEVER_FINAL, rest_limit=10.0)
 
 
-def test_server_of_another_build_is_refused() -> None:
+def test_server_of_another_build_is_refused(own: Path) -> None:
     with pytest.raises(ServerFault, match=r"reports build 3\.20\.0\+0000000"):
-        replay("documents", this_checkout(), planted_fault=OTHER_BUILD)
+        replay("own", this_checkout(), own, planted_fault=OTHER_BUILD)
 
 
-def test_answer_naming_another_build_is_reported() -> None:
-    found = replay("documents", this_checkout(), planted_fault=OTHER_BUILD_IN_ANSWERS)
-    named = {c for c, r in read_sequence("documents").items() if "read_meta" in r["body"]}
+def test_answer_naming_another_build_is_reported(own: Path) -> None:
+    found = replay("own", this_checkout(), own, planted_fault=OTHER_BUILD_IN_ANSWERS)
+    named = {c for c, r in read_sequence("own", own).items() if "read_meta" in r["body"]}
     assert {(f.call, f.path) for f in found} == {(c, "/read_meta/server_build") for c in named}
     assert len(named) >= 3
 
@@ -538,30 +563,31 @@ def test_answer_naming_another_build_is_reported() -> None:
     ],
     ids=["20 hours ahead", "whole seconds", "indexed before it existed"],
 )
-def test_server_that_stores_wrong_times_is_reported(fault: str, message: str) -> None:
-    found = replay("documents", this_checkout(), planted_fault=fault)
+def test_server_that_stores_wrong_times_is_reported(fault: str, message: str, own: Path) -> None:
+    found = replay("own", this_checkout(), own, planted_fault=fault)
     assert message in {f.message for f in found}
 
 
-def test_links_deleted_by_a_write_are_reported() -> None:
+def test_links_deleted_by_a_write_are_reported(own: Path) -> None:
     """The write's own answer does not show it; the calls that read back do."""
-    found = replay("documents", this_checkout(), planted_fault=LINKS_DELETED)
-    assert "documents/08_read_back_links" in {f.call for f in found}
-    writes = {"documents/03_store_version_rest", "documents/04_store_request_mcp"}
-    assert not writes & {f.call for f in found}
+    found = replay("own", this_checkout(), own, planted_fault=LINKS_DELETED)
+    assert "own/07_list_links" in {f.call for f in found}
+    assert "own/03_store_version" not in {f.call for f in found}
 
 
-def test_one_time_on_a_whole_second_is_not_a_fault(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_time_on_a_whole_second_is_not_a_fault(
+    own: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A second run settles it: only a place where it happens again counts."""
     message = "stored time has no fraction of a second"
-    chance = Finding("stored documents x.created_at", message, call="documents/a")
+    chance = Finding("stored documents x.created_at", message, call="own/a")
     elsewhere = replace(chance, path="stored documents y.created_at")
-    other = Finding("/a", "value changed", 1, 2, call="documents/a")
+    other = Finding("/a", "value changed", 1, 2, call="own/a")
 
     def runs(*results: tuple[list[Finding], list[Finding]]) -> list[Finding]:
         left = list(results)
-        monkeypatch.setattr(replay_module, "_run_once", lambda *a: left.pop(0))
-        found = replay("documents", this_checkout())
+        monkeypatch.setattr(replay_module, "run_once", lambda *a: left.pop(0))
+        found = replay("own", this_checkout(), own)
         assert left == []
         return found
 
