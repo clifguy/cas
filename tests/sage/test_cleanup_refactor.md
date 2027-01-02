@@ -34,14 +34,16 @@ causes a runtime TypeError.
 
 ## TEST-CLN-003: Module-level imports in MCP server
 
-**Artifact:** `sage/mcp_server.py`
+**Artifact:** `sage/mcp_server.py` and the modules that hold tool code
 **Category:** code organization
 **Decision:** Error classes and utility imports are at module level, not inside functions.
 
-**Test:** Verify the module imports compile without circular import errors.
-- `from sage.api.errors import DocumentNotFoundError, StagingEdgeNotFoundError, ...`
-  is at the top of `sage/mcp_server.py`.
-- The module can be imported: `import sage.mcp_server` succeeds without ImportError.
+**Test:**
+- The module can be imported without a circular import error:
+  `import sage.mcp_server` succeeds.
+- No function in a module that holds tool code imports a name from `sage.api.errors`.
+  This is read from the modules' loaded code. It covers every tool, every helper beside
+  them and every branch that can run.
 
 **Rationale:** Local imports obscure dependencies and make static analysis harder.
 

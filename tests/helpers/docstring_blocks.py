@@ -32,7 +32,12 @@ ERROR_MODES_HEADER_RE: Final[re.Pattern[str]] = re.compile(
 
 
 def error_modes_block(fn: Callable) -> str:
-    """The tool docstring's ``Error modes:`` block, or the empty string.
+    """The ``Error modes:`` block of ``fn``'s docstring, or the empty string."""
+    return error_modes_in(fn.__doc__ or "")
+
+
+def error_modes_in(text: str) -> str:
+    """The ``Error modes:`` block of a docstring or description, or the empty string.
 
     Every such list, not the first: a tool that separates its call-level
     refusals from its per-item ones declares two, and reading one of them
@@ -42,7 +47,7 @@ def error_modes_block(fn: Callable) -> str:
     names the code is the whole point: a caller looking for what a call can
     return reads these.
     """
-    doc = inspect.getdoc(fn) or ""
+    doc = inspect.cleandoc(text)
     blocks: list[str] = []
     for match in ERROR_MODES_HEADER_RE.finditer(doc):
         rest = doc[match.end() :]
