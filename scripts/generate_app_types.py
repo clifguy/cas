@@ -228,8 +228,9 @@ _TYPE_KEYWORDS: Final[dict[str, frozenset[str]]] = {
     "object": frozenset({"properties", "required", "additionalProperties", "propertyNames"}),
     "array": frozenset({"items"}),
 }
-# Keywords that say nothing a TypeScript type could show. Any other keyword a form is not
-# written from is refused, so that no change to a schema's shape goes unnoticed.
+# Keywords that leave a schema's shape alone: they limit its values or describe it. Any
+# other keyword a form is not written from is refused, so that no change to a schema's
+# shape goes unnoticed.
 _NOT_WRITTEN: Final[frozenset[str]] = frozenset(
     {
         "$schema",
@@ -259,12 +260,13 @@ _NOT_WRITTEN: Final[frozenset[str]] = frozenset(
         "maxProperties",
     }
 )
-_JSON_TYPES: Final[dict[type, str]] = {
-    str: "string",
-    bool: "boolean",
-    int: "integer",
-    float: "number",
-    type(None): "null",
+# The types a listed value can have. Other values have no TypeScript literal here.
+_VALUE_TYPES: Final[dict[type, frozenset[str]]] = {
+    str: frozenset({"string"}),
+    bool: frozenset({"boolean"}),
+    int: frozenset({"integer", "number"}),
+    float: frozenset({"number"}),
+    type(None): frozenset({"null"}),
 }
 _EVENT: Final[re.Pattern[str]] = re.compile(r"components\.schemas\.(\w+)")
 
@@ -394,17 +396,24 @@ class _Renderer:
         if "not" in schema and _NOT_WRITTEN.issuperset(schema["not"]):
             read.add("not")  # It rules out some values of the same type.
         if extra := schema.keys() - _NOT_WRITTEN - read:
-            raise UnsupportedSchemaError(f"{where} has {sorted(extra)} beside {form}")
+            raise UnsupportedSchemaError(
+                f"{where}: beside {form}, {sorted(extra)} would go unwritten. If a keyword "
+                "leaves the shape alone, add it to _NOT_WRITTEN; otherwise give it a rendering"
+            )
         if unlisted := set(schema.get("required", [])) - schema.get("properties", {}).keys():
             raise UnsupportedSchemaError(f"{where} requires {sorted(unlisted)}, not listed")
         others = schema.get("additionalProperties")
         described = "propertyNames" in schema or others not in (None, True, False)
         if "properties" in schema and described:
             raise UnsupportedSchemaError(f"{where} lists properties and describes others")
-        if form in ("const", "enum") and kinds:
-            values = schema["enum"] if form == "enum" else [schema["const"]]
-            if {_JSON_TYPES[type(value)] for value in values} != kinds:
-                raise UnsupportedSchemaError(f"{where} has values that are not its {sorted(kinds)}")
+        if form in ("const", "enum"):
+            for value in schema["enum"] if form == "enum" else [schema["const"]]:
+                allowed = _VALUE_TYPES.get(type(value), frozenset())
+                if not allowed & (kinds or allowed):
+                    raise UnsupportedSchemaError(
+                        f"{where} lists the value {value!r}, which is not a plain value "
+                        "of a type the schema allows"
+                    )
 
     def _reference(self, ref: str, source: str, indent: str) -> str:
         file, _, pointer = ref.partition("#")

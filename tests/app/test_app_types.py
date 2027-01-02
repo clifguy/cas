@@ -115,6 +115,11 @@ def test_a_property_is_optional_exactly_when_it_is_not_required(render: Any) -> 
         ({"enum": ["x", "y"]}, "'x' | 'y'"),
         ({"type": "boolean", "enum": [True]}, "true"),
         ({"const": "x"}, "'x'"),
+        ({"type": "number", "enum": [0, 0.5, 1]}, "0 | 0.5 | 1"),
+        ({"type": "number", "const": 1}, "1"),
+        ({"type": "integer", "enum": [1, 2]}, "1 | 2"),
+        ({"type": ["string", "null"], "enum": ["x", "y"]}, "'x' | 'y'"),
+        ({"type": ["string", "null"], "enum": ["x", None]}, "'x' | null"),
         ({}, "unknown"),
         ({"type": "object"}, "Record<string, unknown>"),
         ({"type": "object", "additionalProperties": {"type": "integer"}}, "Record<string, number>"),
@@ -273,7 +278,6 @@ def test_a_listed_type_may_combine_only_its_own_properties(
         pytest.param({"$ref": "#/components/schemas/Id", "type": "null"}, id="type beside $ref"),
         pytest.param({"anyOf": [{"type": "string"}], "type": "null"}, id="type beside anyOf"),
         pytest.param({"anyOf": [{}], "oneOf": [{}]}, id="anyOf beside oneOf"),
-        pytest.param({"enum": ["x"], "type": ["string", "null"]}, id="type wider than enum"),
         pytest.param({"enum": ["x"], "type": "integer"}, id="type other than enum"),
         pytest.param({"const": "x", "type": "integer"}, id="type other than const"),
         pytest.param({"enum": ["x"], "const": "x"}, id="enum beside const"),
@@ -287,6 +291,41 @@ def test_a_form_that_would_go_unwritten_is_refused(
     used = schema if place == "property" else _ref("Used")
     with pytest.raises(generator.UnsupportedSchemaError):
         render(Row=_object(p=used), Used=schema, Id={"type": "string"})
+
+
+@pytest.mark.parametrize(
+    ("schema", "value"),
+    [
+        ({"type": "integer", "enum": [1, 0.5]}, "0.5"),
+        ({"type": "number", "enum": [1, True]}, "True"),
+        ({"type": "string", "enum": ["x", None]}, "None"),
+        ({"type": "array", "const": ["x"]}, "['x']"),
+        ({"const": ["x"]}, "['x']"),
+        ({"enum": ["x", {"a": 1}]}, "{'a': 1}"),
+    ],
+)
+def test_a_value_that_cannot_be_written_is_named(
+    render: Any, schema: dict[str, Any], value: str
+) -> None:
+    with pytest.raises(generator.UnsupportedSchemaError, match=re.escape(f"the value {value}")):
+        render(Row=_object(p=schema))
+
+
+@pytest.mark.parametrize("keyword", ["deprecated", "readOnly", "$comment", "multipleOf"])
+@pytest.mark.parametrize("component", [False, True])
+def test_a_refused_keyword_says_what_to_do(
+    render: Any, monkeypatch: pytest.MonkeyPatch, keyword: str, component: bool
+) -> None:
+    """Following the message is enough: listed, the keyword changes nothing."""
+    plain = _object(q={"type": "string"}) if component else {"type": "number"}
+    marked = plain | {keyword: 1}
+    expected = rf"{re.escape(keyword)}.*add it to _NOT_WRITTEN.*rendering"
+    with pytest.raises(generator.UnsupportedSchemaError, match=expected):
+        render(Row=marked if component else _object(p=marked))
+    monkeypatch.setattr(generator, "_NOT_WRITTEN", generator._NOT_WRITTEN | {keyword})
+    assert render(Row=marked if component else _object(p=marked)) == render(
+        Row=plain if component else _object(p=plain)
+    )
 
 
 def test_a_nullable_object_is_written_in_place_and_refused_as_a_component(render: Any) -> None:
