@@ -1,0 +1,74 @@
+# The settings of the invented vault. Everything in it is made up.
+vault:
+  id: harbour_library
+  name: Harbour Library
+  owner: Librarian
+  storage_root: <place vaults>/harbour_library/sources
+  brain_root: <place vaults>/harbour_library/brain
+  visibility: personal
+document_types:
+  doc_types:
+    - {value: policy, label: Policy}
+    - value: request
+      label: Request
+      metadata_schema:
+        type: object
+        properties:
+          request_id: {type: string}
+          due: {type: string, format: date}
+        required: [request_id]
+        additionalProperties: false
+      unique_keys: [request_id]
+    - {value: notice, label: Notice}
+    - {value: misc, label: Other}
+lifecycle:
+  base_states_required: true
+  states:
+    - {value: active, label: Active}
+    - {value: completed, label: Completed}
+    - {value: archived, label: Archived, is_terminal: true}
+    - {value: relocated, label: Relocated, is_terminal: true}
+    - {value: withdrawn, label: Withdrawn, doc_types: [notice]}
+  transitions:
+    - {from_state: (new), action: ingest, to_state: active}
+    - from_state: active
+      action: supersede
+      to_state: archived
+      creates_edge: supersedes
+      doc_types: [policy, request, misc]
+    - from_state: completed
+      action: supersede
+      to_state: archived
+      creates_edge: supersedes
+      doc_types: [policy, request, misc]
+    # A replaced notice is withdrawn instead of archived.
+    - from_state: active
+      action: supersede
+      to_state: withdrawn
+      creates_edge: supersedes
+      doc_types: [notice]
+    - {from_state: active, action: complete, to_state: completed}
+    - {from_state: active, action: archive, to_state: archived}
+    - {from_state: completed, action: archive, to_state: archived}
+    - {from_state: archived, action: reactivate, to_state: active}
+    - {from_state: active, action: relocate, to_state: relocated}
+    - {from_state: completed, action: relocate, to_state: relocated}
+abstraction:
+  # The document whose text the stand-in model refuses would otherwise wait between attempts.
+  retry_backoff_base_seconds: 0.0
+metadata_extraction:
+  filename_extraction:
+    separator: _
+    known_code_patterns: ['^REQ-\d{3}$']
+edge_inference:
+  tier_assignments:
+    - edge_type: supersedes
+      tier: 1
+      inference_rules: [{method: version_chain}]
+    - edge_type: references
+      tier: 2
+      inference_rules:
+        - method: identifier_mention
+          patterns:
+            - regex: '\bREQ-\d{3}\b'
+              target_tier3: {request_id: '{id}'}

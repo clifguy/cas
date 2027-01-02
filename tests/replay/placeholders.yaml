@@ -1,0 +1,95 @@
+# The one list of what the replay check replaces. Everything else is compared exactly.
+#
+# A value of a listed kind is replaced by a placeholder such as
+# <document opening3> or <time new 1>. The same value always gets the same
+# placeholder, and two values never share one.
+#
+# Before the first call, and again after every call, the values the run stored are
+# named from the source files and from the run's own database. An answer must
+# then show the value its placeholder stands for.
+#
+# What the check cannot prove:
+#
+# - Values that are never stored and are seen for the first time in an answer:
+#   transfer tokens and ids, the expiry of a transfer, error references, the start
+#   and finish of maintenance work, the time a dry run shows, and hashes of text the
+#   server generates. They are checked for their kind and for agreement with every
+#   later use. A time must also fall within the run, or, in a field listed under
+#   future_times, at most one day after it.
+# - What a write did beyond the documents, links and staged links. A sequence that
+#   changes them must afterwards read every one of them back, in every vault, or the
+#   check fails. Other stored data, such as passages and settings, is checked only as
+#   far as a call shows it. In a sequence that changes nothing, so is everything.
+# - Columns that no answer shows, such as a document's is_chain_head and a link's notes.
+# - Response headers listed under ignored_headers, and the framing of an event stream
+#   beyond "one data line, one blank line". The line ": keepalive" is passed over: it is
+#   sent after a silence, so whether and how often it comes is a matter of time.
+# - The fingerprint of the vault's settings. It is read from the server under test,
+#   so a server that always gives the same wrong fingerprint passes.
+# - A stored time that is wrong but plausible. Stored times must fall within the run,
+#   must not be later than now, must carry a fraction of a second, and a document's
+#   times must be in order. A wrong time that meets all four, and is then reported
+#   faithfully, passes. No other check of the stored data is known to catch it.
+
+kinds:
+  # In order: where two patterns could match the same text, the first one wins.
+  # The group in each pattern is the part that is replaced.
+  token:
+    replaces: The transfer id and the secret of a transfer token, each on its own.
+    patterns:
+      - '(?<![A-Za-z0-9_.-])([A-Za-z0-9_-]{11})(?=\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))'
+      - '(?<=\.)([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])'
+      - '(?<=/download/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])'
+    fields: {transfer_id: '[A-Za-z0-9_-]{11}'}
+    example: 'AbCdEfGhIjK.0123456789012345678901234567890123456789abc'
+    near_miss: 'AbCdEfGhIjK.0123456789012345678901234567890123456789ab'
+  hash:
+    replaces: 64 hexadecimal characters. A "sha256:" in front is compared.
+    patterns: ['\b(?:sha256:)?([0-9a-f]{64})\b']
+    example: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    near_miss: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde'
+  edge:
+    replaces: The id of a link or a staged link. The all-zero id of a dry run is compared.
+    patterns: ['\b(?!0{8}-)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b']
+    example: '11111111-2222-3333-4444-555555555555'
+    near_miss: '00000000-0000-0000-0000-000000000000'
+  time:
+    replaces: The date and time of an instant. Its offset, Z or +00:00, is compared.
+    patterns: ['\b(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)(?=Z|[+-]\d\d:\d\d|\b)']
+    example: '2001-02-03T04:05:06.789012Z'
+    near_miss: '2001-02-03'
+  reference:
+    replaces: The 32 hexadecimal characters that identify an internal error.
+    patterns: ['\b([0-9a-f]{32})\b']
+    example: '0123456789abcdef0123456789abcdef'
+    near_miss: '0123456789abcdef0123456789abcde'
+  document:
+    replaces: The 8 characters that begin a document id. The rest of the id is compared.
+    patterns: ['\b([0-9a-f]{8})(?=_[a-z0-9])']
+    example: '0a1b2c3d_opening_hours'
+    near_miss: '0a1b2c3_opening_hours'
+  build:
+    replaces: This run's build number and release number, known beforehand.
+    patterns: []
+  place:
+    replaces: >-
+      This run's own folders, server address and database name, known beforehand, and
+      the database host and user, which may be ordinary words and so are replaced only
+      as the whole value of the fields "host" and "user".
+    patterns: []
+
+# Fields that may hold a time after the end of the run.
+future_times: [expires_at]
+
+# Response headers that are not compared. They say when and how the answer was sent, and
+# its length, which the comparison of the body covers.
+ignored_headers: [date, server, content-length, transfer-encoding, connection]
+
+# Numbers that differ between two runs of the same code. Each entry has an operation,
+# the exact path and the reason. The recording then holds <integer> or <number>, and
+# the answer must have a number of that type there that is not negative.
+varying_numbers: []
+
+# Lists whose order is not promised. Each entry has an operation, the exact path and
+# the reason. The order of every other list is compared.
+unordered: []

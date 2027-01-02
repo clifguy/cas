@@ -1,0 +1,25 @@
+{
+  "body": {
+    "detail": {
+      "existing_document_id": "<document store_request_mcp>_lamp_request",
+      "matched_hash_field": "source_content_hash",
+      "source_content_hash": "sha256:<hash file lamp-request.md>"
+    },
+    "error": "duplicate_content",
+    "message": "Duplicate content detected"
+  },
+  "expect": {
+    "refused": "duplicate_content"
+  },
+  "operation": "ingest_document",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "arguments": {
+      "source": "<place files>/lamp-request.md",
+      "vault_id": "harbour_library"
+    },
+    "mount": "/mcp",
+    "tool": "ingest_document"
+  },
+  "status": "ok"
+}

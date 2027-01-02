@@ -1,0 +1,12 @@
+documents/01_read_chain_rest
+documents/02_read_chain_mcp
+documents/03_store_version_rest
+documents/04_store_request_mcp
+documents/05_refuse_duplicate_rest
+documents/06_refuse_duplicate_mcp
+documents/07_read_back_documents
+documents/08_read_back_links
+documents/09_read_back_staged_links
+documents/10_read_back_replaced
+documents/11_read_back_version
+documents/12_read_back_request

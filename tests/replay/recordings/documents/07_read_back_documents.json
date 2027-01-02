@@ -1,0 +1,357 @@
+{
+  "body": {
+    "mode": "catalog",
+    "read_meta": {
+      "body_present": false,
+      "server_build": "<build full>",
+      "success": true,
+      "vault_config_fingerprint": "sha256:<hash vault settings>"
+    },
+    "results": [
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "request",
+          "id": "<document store_request_mcp>_lamp_request",
+          "lifecycle_status": "active",
+          "tier3_metadata": {
+            "request_id": "REQ-009"
+          },
+          "title": "Lamp request",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document store_version_rest>_opening_hours",
+          "lifecycle_status": "active",
+          "title": "Opening hours",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "notice",
+          "id": "<document closure2>_closure_notice",
+          "lifecycle_status": "active",
+          "title": "Closure notice",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document torn>_torn_page",
+          "lifecycle_status": "active",
+          "title": "Torn page",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "misc",
+          "id": "<document review>_quiet_hours",
+          "lifecycle_status": "active",
+          "title": "Quiet hours",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document menu2>_cafe_menu",
+          "lifecycle_status": "active",
+          "title": "Cafe menu",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document menu1>_cafe_menu",
+          "lifecycle_status": "active",
+          "title": "Cafe menu",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document drill2>_fire_drill",
+          "lifecycle_status": "active",
+          "title": "Fire drill",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document drill1>_fire_drill",
+          "lifecycle_status": "active",
+          "title": "Fire drill",
+          "version_token": "3"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document lending3>_lending_rules",
+          "lifecycle_status": "active",
+          "title": "Lending rules",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document lending2>_lending_rules",
+          "lifecycle_status": "active",
+          "title": "Lending rules",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document mention>_shelf_note",
+          "lifecycle_status": "active",
+          "title": "Shelf note",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "request",
+          "id": "<document request>_shelf_request",
+          "lifecycle_status": "active",
+          "tier3_metadata": {
+            "due": "2001-05-06",
+            "request_id": "REQ-001"
+          },
+          "title": "Shelf request",
+          "version_token": "1"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "notice",
+          "id": "<document closure1>_closure_notice",
+          "lifecycle_status": "withdrawn",
+          "title": "Closure notice",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document roof>_roof_repair",
+          "lifecycle_status": "completed",
+          "title": "Roof repair",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document map>_old_map",
+          "lifecycle_status": "archived",
+          "title": "Old map",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document lending1>_lending_rules",
+          "lifecycle_status": "archived",
+          "title": "Lending rules",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document opening3>_opening_hours",
+          "lifecycle_status": "archived",
+          "title": "Opening hours",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document opening2>_opening_hours",
+          "lifecycle_status": "archived",
+          "title": "Opening hours",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      },
+      {
+        "available_passage_count": 1,
+        "document": {
+          "coverage_summary": {
+            "attempt": 1,
+            "complete": true
+          },
+          "doc_type": "policy",
+          "id": "<document opening1>_opening_hours",
+          "lifecycle_status": "archived",
+          "title": "Opening hours",
+          "version_token": "2"
+        },
+        "embedded_passage_count": 1,
+        "keyword_indexed_passage_count": 1
+      }
+    ],
+    "target": "documents",
+    "total_available": 20
+  },
+  "expect": {
+    "succeeded": true
+  },
+  "operation": "search",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "json": {
+      "limit": 100,
+      "mode": "catalog",
+      "response_mode": "light"
+    },
+    "method": "POST",
+    "path": "/sage_vaults/harbour_library/discover"
+  },
+  "status": 200
+}

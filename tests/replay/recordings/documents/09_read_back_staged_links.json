@@ -1,0 +1,32 @@
+{
+  "body": {
+    "count": 1,
+    "items": [
+      {
+        "confidence_tier": 2,
+        "created_at": "<time mention references request staged.created_at>Z",
+        "edge_type": "references",
+        "id": "<edge mention references request staged.id>",
+        "inference_evidence": "[references_mention] 'REQ-001' mentioned in body",
+        "source_id": "<document mention>_shelf_note",
+        "target_id": "<document request>_shelf_request"
+      }
+    ],
+    "read_meta": {
+      "body_present": false,
+      "server_build": "<build full>",
+      "success": true,
+      "vault_config_fingerprint": "sha256:<hash vault settings>"
+    }
+  },
+  "expect": {
+    "succeeded": true
+  },
+  "operation": "list_staging_edges",
+  "recorded_from": "db87ae2fec45c8f7e5d7979973d8a7e27d0070e5",
+  "request": {
+    "method": "GET",
+    "path": "/sage_vaults/harbour_library/staging-edges"
+  },
+  "status": 200
+}

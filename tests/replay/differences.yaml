@@ -1,0 +1,23 @@
+# Every accepted difference from version 3. Nothing else may differ.
+#
+# - call: documents/01_read_chain_rest   # the recording
+#   at: /is_linear                       # the exact path in the body, or: status
+#   becomes: {absent: true}              # or {value: ...}
+#   required_by:
+#     source: SAGE v4 Contract           # or the rename list, response examples, ingest schema, or a CAS-ADR
+#     section: "4"
+#     text: The shortest sentence that settles the difference.
+#
+# An entry excuses one finding: at exactly this path, with exactly this new value. A
+# wildcard, a missing citation or an entry that nothing uses fails the check. For a
+# header, the path is headers/<name>.
+#
+# A value of a replaced kind is written as the placeholder of that very value, such as
+# <time opening3.updated_at>Z. A bare <time> is refused, because any time would pass. A
+# placeholder named "new" is allowed only if a recording of the same sequence holds it.
+#
+# This file is public. Before adding an entry, read its text for people, vaults,
+# products and internal decisions. If the sentence that settles the difference holds
+# any of these, cite another sentence. If there is none, stop and report. The check
+# requires a citation but cannot confirm its words, so a reviewer must compare them.
+differences: []
